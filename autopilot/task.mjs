@@ -5,8 +5,8 @@
 //   task.mjs list | next | show T05
 //   task.mjs submit T05            builder: ready for checking
 //   task.mjs block T05 "reason"    builder: cannot go on without a person
-//   task.mjs pass T05 "notes"      verifier only
-//   task.mjs fail T05 "notes"      verifier only
+//   task.mjs pass T05 "notes"      verifier (done) or agy pre-check (on to the Claude verifier)
+//   task.mjs fail T05 "notes"      verifier or agy pre-check
 //   task.mjs retry T05             you: put a blocked task back in the queue
 import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -68,23 +68,28 @@ function main([cmd, id, ...rest]) {
     case 'next': console.log(nextTask()?.id ?? 'none'); return;
     case 'show': console.log(JSON.stringify({ ...loadTasks().find((t) => t.id === id), state: get(id) }, null, 2)); return;
     case 'submit':
-      if (role === 'verifier') die('the verifier does not submit');
+      if (role === 'verifier' || role === 'precheck') die('the verifier does not submit');
       if (!treeClean()) die('commit your work first: the tree is not clean');
       if (!verifiedHead()) die('run autopilot/verify.sh on the committed tree first');
       if (!existsSync(join(ROOT, `autopilot/evidence/${id}.md`))) die(`write autopilot/evidence/${id}.md first`);
       set(id, { status: 'review' }); break;
     case 'block':
+      if (role === 'verifier' || role === 'precheck') die('the verifier gives a verdict: pass or fail');
       if (text.length < 20) die('say what is needed, from whom, and what you tried');
       set(id, { status: 'blocked', notes: text }); break;
     case 'pass':
-      if (process.env.AUTOPILOT === '1' && role !== 'verifier') die('only the verifier can pass a task');
+      if (process.env.AUTOPILOT === '1' && role !== 'verifier' && role !== 'precheck') die('only the verifier can pass a task');
       if (!treeClean()) die('the tree is not clean');
       if (!verifiedHead()) die('run autopilot/verify.sh first');
+      if (get(id).status !== 'review') die(`${id} is not waiting for a check`);
+      // An agy pre-check pass only lets the task through to the Claude verifier, for this exact tree.
+      if (role === 'precheck') { set(id, { prechecked: headTree(), precheckNotes: text }); console.log(`${id}: pre-check passed, a Claude verifier checks it next`); return; }
       set(id, { status: 'done', notes: text }); break;
     case 'fail':
-      if (process.env.AUTOPILOT === '1' && role !== 'verifier') die('only the verifier can fail a task');
+      if (process.env.AUTOPILOT === '1' && role !== 'verifier' && role !== 'precheck') die('only the verifier can fail a task');
+      if (get(id).status !== 'review') die(`${id} is not waiting for a check`);
       if (text.length < 20) die('say exactly what is wrong');
-      bounce(id, text); break;
+      bounce(id, role === 'precheck' ? `agy pre-check: ${text}` : text); break;
     case 'retry':
       if (process.env.AUTOPILOT === '1') die('only a person can retry a blocked task');
       set(id, { status: 'todo', attempts: 0 }); break;

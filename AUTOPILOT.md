@@ -4,7 +4,8 @@ PRD.md phases 0-8, turned into 39 tasks that Claude works through with nobody pr
 
     cd ~/job-match-engine-autopilot && autopilot/start.sh     # run until nothing is left
     autopilot/start.sh --once                                # one task, then stop
-    NO_AGY=1 autopilot/start.sh                              # Claude only, no Gemini builds
+    NO_AGY=1 autopilot/start.sh                              # Claude only, no Gemini at all
+    AGY_FALLBACK=claude autopilot/start.sh                   # use Claude while agy is out of quota, instead of waiting
     touch .autopilot/STOP                                    # stop after the current session
     node autopilot/task.mjs list                             # where things stand
     node autopilot/task.mjs retry T05                        # put a blocked task back
@@ -28,14 +29,23 @@ on it. Nothing counts as done until `autopilot/verify.sh` passes on the committe
 strict mypy, migrations up/down/up and pytest on a throwaway Postgres, the smoke eval once it exists, and the hard rules a
 script can check: no LLM import on the search path, no model names in code, no secrets, corpus, model or data files tracked.
 
-Tasks marked `"model": "sonnet"` are built on Sonnet; the rest on Opus. Opus does every check, and takes over any build
-that fails its first attempt.
+**Claude usage is kept low by giving agy everything it can do.** agy is Gemini through Google's Antigravity CLI. It uses
+none of the Claude allowance and sends the code it reads to Google. The same limits apply to it through `.agents/hooks.json`.
 
-Tasks marked `"builder": "agy"` are first built by agy (Gemini through Google's Antigravity CLI), which uses none of the
-Claude allowance and sends the code it reads to Google. These are routine: CI, adapters, pages, Docker files, the
-labeller, the recall sweep, the HN adapter, metrics and MCP. Claude Opus still checks every one, and takes over if the work
-fails or agy is missing, signed out or out of quota. The same limits apply through `.agents/hooks.json`. Retrieval, eval,
-privacy, LLM and agent tasks stay with Claude. To run without agy: `NO_AGY=1 autopilot/start.sh`.
+| Step | Who | Claude usage |
+|---|---|---|
+| Build, attempts 1 and 2 | agy (every task is marked `"builder": "agy"`) | none |
+| Gate before any check | the runner reruns `verify.sh` itself; a failing tree goes back to the builder | none |
+| Pre-check | agy, with the verifier's instructions; a fail goes back to the builder with notes | none |
+| Final check | Claude Opus, only for work agy passed; decides every pass | one session |
+| Build, attempt 3 | Claude Opus, only after agy failed twice | one session |
+
+So a task agy gets right costs one Claude session (the final check). When agy is out of quota or fails to start, it
+rests for 30 minutes and the runner waits instead of building on Claude (`AGY_FALLBACK=claude` changes that); checks
+during that time go straight to the Claude verifier. If agy says a task is blocked, Claude gets the next attempt,
+because agy's permissions are tighter. `"model": "sonnet"` in a task only applies when Claude builds a first attempt,
+which happens only with `NO_AGY=1` or `AGY_FALLBACK=claude`. Other settings: `AGY_BUILD_ATTEMPTS` (default 2),
+`NO_AGY_PRECHECK=1`, `MAX_AGY_WAITS` (default 24).
 
 **Where the work goes.** Work happens in `~/job-match-engine-autopilot` on branch `autopilot/build`. That clone's only
 remote is your local repo, `~/Downloads/job-match-engine`. After the verifier passes a task, the runner (never a session)

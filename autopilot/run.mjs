@@ -4,8 +4,13 @@
 //   autopilot/start.sh --once     one task, then stop
 // Each task gets a fresh builder session, then a separate verifier session.
 // To stop after the current session: touch .autopilot/STOP
-// Tasks marked "builder": "agy" are first built by agy (Gemini) to save Claude usage. Claude always checks them,
-// and takes over if agy is missing, out of quota, or its work fails the check. NO_AGY=1 turns agy off.
+// To save Claude usage, agy (Gemini) does as much as it can:
+//   - builds: tasks marked "builder": "agy" get AGY_BUILD_ATTEMPTS (default 2) agy attempts before Claude Opus rebuilds;
+//   - pre-check: a submitted task is first checked by agy; only work it passes reaches the Claude Opus verifier, which
+//     still decides every pass (NO_AGY_PRECHECK=1 skips this step);
+//   - the runner itself reruns verify.sh before any check, so a broken tree never costs a session;
+//   - when agy is out of quota, the runner waits for it (AGY_FALLBACK=claude switches to Claude instead).
+// NO_AGY=1 turns agy off entirely.
 // Publishing: this clone's only remote is the local repo (~/Downloads/job-match-engine). After a task is verified the
 // runner (never a session) copies autopilot/build there, and from there to GitHub.
 import { spawn, execFileSync } from 'node:child_process';
@@ -13,7 +18,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { ROOT, RUN, bounce, get, loadTasks, nextTask, set, treeClean } from './task.mjs';
+import { MAX_ATTEMPTS, ROOT, RUN, bounce, get, headTree, loadTasks, nextTask, set, treeClean, verifiedHead } from './task.mjs';
 
 const ONCE = process.argv.includes('--once');
 const SESSION_MS = Number(process.env.SESSION_MINUTES ?? 120) * 60_000;
@@ -82,12 +87,23 @@ function agyGuardWorks(env) {
     return ask('git push origin x').decision === 'deny' && ask('make eval-test').decision === 'deny' && ask('git status').decision === undefined;
   } catch { return false; }
 }
-const useAgy = (task, role) => role === 'builder' && task.builder === 'agy' && get(task.id).attempts === 0 && !process.env.NO_AGY && Date.now() > agyOffUntil && existsSync(AGY);
+const AGY_BUILD_ATTEMPTS = Math.min(Number(process.env.AGY_BUILD_ATTEMPTS ?? 2), MAX_ATTEMPTS - 1);
+const AGY_FALLBACK = process.env.AGY_FALLBACK ?? 'wait';
+const MAX_AGY_WAITS = Number(process.env.MAX_AGY_WAITS ?? 24);
+const agyInstalled = () => !process.env.NO_AGY && existsSync(AGY);
+const agyBuilds = (task) => agyInstalled() && task.builder === 'agy' && get(task.id).attempts < AGY_BUILD_ATTEMPTS;
+const agyUp = () => Date.now() > agyOffUntil;
+
+// The runner reruns the gate itself, so a check never starts on a tree that fails it.
+function gate() {
+  try { execFileSync('autopilot/verify.sh', [], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 45 * 60_000 }); return { ok: verifiedHead() }; }
+  catch (e) { return { ok: false, tail: String(e.stdout ?? '').split('\n').slice(-30).join('\n') + String(e.stderr ?? '').slice(-500) }; }
+}
 
 function session(task, role, engine, resume) {
-  const agent = role === 'verifier' ? 'jm-verifier' : task.agent;
+  const agent = role === 'builder' ? task.agent : 'jm-verifier';
   const agy = engine === 'agy';
-  const prompt = resume ? `The session ended but ${task.id} is not handed over. Carry on from where you were, following autopilot/PROTOCOL.md, until it is submitted or blocked.` : `${agy ? `Read .claude/agents/${agent}.md first: it is your role. ` : ''}${role === 'verifier' ? 'Check' : 'Do'} task ${task.id}: ${task.title}. Start by reading autopilot/PROTOCOL.md. This is an unattended run.`;
+  const prompt = resume ? `The session ended but ${task.id} is not handed over. Carry on from where you were, following autopilot/PROTOCOL.md, until it is submitted or blocked.` : `${agy ? `Read .claude/agents/${agent}.md first: it is your role. ` : ''}${role === 'builder' ? 'Do' : 'Check'} task ${task.id}: ${task.title}. ${role === 'precheck' ? 'You are the first check: if you pass it, a Claude verifier checks it again; if you fail it, it goes back to the builder with your notes. ' : ''}Start by reading autopilot/PROTOCOL.md. This is an unattended run.`;
   const env = { ...process.env, AUTOPILOT: '1', AUTOPILOT_ROLE: role, AUTOPILOT_TASK: task.id, CI: '1' };
   for (const k of Object.keys(env)) if (k === 'CLAUDECODE' || (k.startsWith('CLAUDE_CODE_') && k !== 'CLAUDE_CODE_OAUTH_TOKEN') || k.startsWith('CMUX_')) delete env[k];
   // No real keys, tokens or database in a session: hard rule 1 and 5 hold because the means are absent.
@@ -143,28 +159,49 @@ async function main() {
   writeFileSync(LOCK, String(process.pid)); process.on('exit', () => rmSync(LOCK, { force: true }));
   rmSync(STOP, { force: true });
   const seal = harness();
-  let waits = 0; let doneOne = false;
+  let waits = 0; let agyWaits = 0; let doneOne = false;
   log('started');
   for (let n = 0; n < MAX_SESSIONS; n++) {
     if (existsSync(STOP)) { log('stopped: .autopilot/STOP was found'); break; }
     const task = nextTask();
     if (!task || (ONCE && doneOne)) break;
-    const role = get(task.id).status === 'review' ? 'verifier' : 'builder';
+    const st = get(task.id);
+    let role = st.status === 'review' ? 'verifier' : 'builder';
+    if (role === 'verifier') {
+      if (!verifiedHead()) {
+        const g = gate();
+        if (!g.ok) { const b = bounce(task.id, `autopilot/verify.sh fails on the submitted tree:\n${g.tail ?? 'the tree changed after verify.sh passed'}`); log(`${task.id} gate failed before checking -> ${b.status}`); n--; continue; }
+      }
+      if (agyInstalled() && agyUp() && !process.env.NO_AGY_PRECHECK && st.prechecked !== headTree() && st.precheckTried !== headTree()) role = 'precheck';
+    }
+    if (role === 'builder' && agyBuilds(task) && !agyUp() && AGY_FALLBACK === 'wait' && agyWaits < MAX_AGY_WAITS) {
+      agyWaits++;
+      log(`agy is resting until ${new Date(agyOffUntil).toLocaleTimeString('en-IN')}; waiting for it instead of building ${task.id} on Claude`);
+      n--; await sleep(agyOffUntil - Date.now() + 5_000); continue;
+    }
     if (role === 'builder') set(task.id, { status: 'doing' });
-    const engine = useAgy(task, role) ? 'agy' : 'claude';
+    if (role === 'precheck') set(task.id, { precheckTried: headTree() });
+    const engine = role === 'precheck' || (role === 'builder' && agyBuilds(task) && agyUp()) ? 'agy' : 'claude';
     log(`${task.id} ${role}${engine === 'agy' ? ' (agy)' : role === 'builder' && task.model && get(task.id).attempts === 0 ? ` (${task.model})` : ''}: ${task.title}`);
     let r = await session(task, role, engine);
+    const unfinished = () => (role === 'builder' ? get(task.id).status === 'doing' : get(task.id).status === 'review' && get(task.id).prechecked !== headTree());
     // agy can end its turn early, for example after a refused tool call. Pick the same conversation up again.
-    for (let i = 0; i < 3 && engine === 'agy' && r.conversation && !r.failed && !r.timedOut && get(task.id).status === 'doing' && harness() === seal && !existsSync(STOP); i++) {
+    for (let i = 0; i < 3 && engine === 'agy' && r.conversation && !r.failed && !r.timedOut && unfinished() && harness() === seal && !existsSync(STOP); i++) {
       log(`${task.id} agy stopped early, resuming`);
       r = await session(task, role, engine, r.conversation);
     }
     if (harness() !== seal) { log('stopped: harness or author-owned files changed during a session. Check git diff.'); notify('Stopped: protected files changed'); process.exitCode = 1; return; }
     tidy(task.id);
-    if (engine === 'agy' && r.failed && get(task.id).status === 'doing') {
-      // Not the task's fault, so it costs no attempt. Claude carries on from whatever was committed.
-      agyOffUntil = Date.now() + 60 * 60_000;
-      log(`agy could not finish, using Claude for the next hour: ${r.text.slice(0, 200).replace(/\n/g, ' ')}`); n--; continue;
+    if (engine === 'agy' && r.failed && unfinished()) {
+      // Not the task's fault, so it costs no attempt. The next turn waits for agy or, for a check, goes to Claude.
+      agyOffUntil = Date.now() + 30 * 60_000;
+      log(`agy could not finish (${role}); agy rests for 30 minutes: ${r.text.slice(0, 200).replace(/\n/g, ' ')}`); n--; continue;
+    }
+    if (role === 'precheck') {
+      const s2 = get(task.id);
+      log(`${task.id} agy pre-check: ${s2.status === 'review' ? (s2.prechecked === headTree() ? 'passed, Claude verifies next' : 'no verdict, Claude verifies next') : `failed -> ${s2.status}`}`);
+      if (s2.status === 'blocked') { checkpoint(`autopilot: ${task.id} blocked. ${task.title}`, false); notify(`${task.id} is blocked: ${task.title}`); doneOne = true; }
+      continue;
     }
     if (r.signin) { log(`stopped: Claude needs signing in again. ${r.text.slice(0, 200)}`); notify('Stopped: Claude needs signing in'); process.exitCode = 1; return; }
     if (r.outside) {
@@ -174,7 +211,7 @@ async function main() {
     waits = 0;
     let { status } = get(task.id);
     // agy has tighter permissions than Claude, so let Claude try before a task is parked for a person.
-    if (engine === 'agy' && status === 'blocked') status = bounce(task.id, `agy (Gemini) said it was blocked; check whether you are too: ${get(task.id).notes}`).status;
+    if (engine === 'agy' && status === 'blocked') status = set(task.id, { status: 'todo', attempts: AGY_BUILD_ATTEMPTS, notes: `agy (Gemini) said it was blocked; check whether you are too: ${get(task.id).notes}` }).status;
     if ((role === 'builder' && status === 'doing') || (role === 'verifier' && status === 'review')) {
       status = bounce(task.id, `${get(task.id).notes}\n${role} session ended ${r.timedOut ? 'at the time limit' : 'without finishing'}: ${r.text.slice(-400)}`.trim()).status;
       // A verifier that died says nothing about the work, so check it again instead of rebuilding.
