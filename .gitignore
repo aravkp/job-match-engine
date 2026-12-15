@@ -7,9 +7,9 @@ __pycache__/
 .mypy_cache/
 node_modules/
 
-# model files and bulk data
-models/
-data/
+# model files and bulk data (anchored at repo root so src/jobmatch/models/ is tracked)
+/models/
+/data/
 
 # Third-party posting text is not ours to republish: keep it out of the public repo
 eval/private/
