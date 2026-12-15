@@ -5,9 +5,12 @@ description = "Hybrid job search and recommendation service with an LLM agent"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "alembic>=1.20.1",
+    "psycopg[binary,pool]>=3.3.10",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
     "pyyaml>=6.0.5",
+    "sqlalchemy>=2.1.10",
     "typer>=0.29.3",
 ]
 
