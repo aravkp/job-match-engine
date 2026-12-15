@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 from psycopg import Connection
 from psycopg.rows import TupleRow
@@ -83,3 +85,21 @@ def test_set_hnsw_search_params_sets_local_gucs(db_conn: Connection[TupleRow]) -
 def test_set_hnsw_search_params_validates_inputs(db_conn: Connection[TupleRow]) -> None:
     with pytest.raises(ValueError, match="ef_search"):
         set_hnsw_search_params(db_conn, ef_search=0)
+
+
+def test_pool_sessions_use_utc(db_pool: ConnectionPool[Connection[TupleRow]]) -> None:
+    with db_pool.connection() as conn:
+        row = conn.execute("SELECT current_setting('TimeZone'), now()").fetchone()
+    assert row is not None
+    assert row[0] == "UTC"
+    assert row[1].utcoffset() == timedelta(0)
+
+
+def test_utc_session_options_keeps_existing_options() -> None:
+    from jobmatch.db.pool import utc_session_options
+
+    assert utc_session_options("postgresql://u@h/db") == "-c TimeZone=UTC"
+    assert (
+        utc_session_options("postgresql://u@h/db?options=-c%20search_path%3Dapp")
+        == "-c search_path=app -c TimeZone=UTC"
+    )

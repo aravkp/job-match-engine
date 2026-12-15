@@ -7,6 +7,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import psycopg
 from psycopg import Connection, sql
+from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import TupleRow
 from psycopg_pool import ConnectionPool, PoolTimeout
 
@@ -69,6 +70,16 @@ def check_connection(database_url: str | None = None, *, timeout: float = 3.0) -
         raise DatabaseUnavailableError(f"Database at {sanitize_database_url(dsn)} is unreachable: {exc}") from exc
 
 
+def utc_session_options(dsn: str) -> str:
+    """Return libpq `options` for dsn with the session TimeZone pinned to UTC, keeping any existing options."""
+    existing = conninfo_to_dict(dsn).get("options")
+    # Without this the session follows the server or host zone, and SQL like ::date shifts with it.
+    pinned = "-c TimeZone=UTC"
+    if existing is None or not str(existing).strip():
+        return pinned
+    return f"{existing} {pinned}"
+
+
 def create_pool(
     database_url: str | None = None,
     *,
@@ -85,6 +96,7 @@ def create_pool(
     dsn = resolve_database_url(database_url)
     pool: ConnectionPool[Connection[TupleRow]] = ConnectionPool(
         conninfo=dsn,
+        kwargs={"options": utc_session_options(dsn)},
         min_size=min_size,
         max_size=max_size,
         timeout=timeout,
