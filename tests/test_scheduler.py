@@ -13,17 +13,20 @@ from psycopg import Connection
 from psycopg.rows import TupleRow
 from psycopg_pool import ConnectionPool
 
-from jobmatch.config import load_boards, load_limits
+from jobmatch.config import QueueConfig, load_boards, load_limits
 from jobmatch.ingest.adapters.base import BoardConfig
 from jobmatch.ingest.http import PoliteHttpClient
 from jobmatch.ingest.runs import ensure_source
+from jobmatch.models.posting import NormalizedPosting, RawPosting
 from jobmatch.queue.schedule import (
     INGEST_ADVISORY_LOCK_KEY,
     CronSchedule,
     DailyScheduler,
+    get_last_ingest_attempt_at,
     get_last_successful_ingest_at,
     trigger_ingest,
 )
+from jobmatch.worker import HandlerRegistry, Worker
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "adapters"
 
@@ -242,3 +245,129 @@ lever:
     assert loaded[1].kind == "lever"
     assert loaded[1].region == "eu"
     assert loaded[1].enabled is False
+
+
+def test_failed_ingest_does_not_retry_storm_same_day_or_across_restarts(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+    tmp_path: Path,
+) -> None:
+    boards = [BoardConfig(kind="greenhouse", slug="examplecorp", name="Examplecorp")]
+    clock = FakeClock(datetime(2026, 12, 16, 1, 17, 0, tzinfo=UTC))
+    scheduler = DailyScheduler("17 1 * * *", clock=clock)
+
+    def _advance_sleep(seconds: float) -> None:
+        clock.advance(timedelta(seconds=seconds))
+
+    with respx.mock(assert_all_called=True) as mock_router:
+        route = mock_router.get("https://boards-api.greenhouse.io/v1/boards/examplecorp/jobs?content=true").mock(
+            return_value=httpx.Response(404)
+        )
+        with PoliteHttpClient(sleep=lambda _: None) as client:
+            worker = Worker(
+                db_pool,
+                registry=HandlerRegistry(),
+                worker_id="storm-test-worker",
+                kinds=(),
+                queue_config=QueueConfig(poll_interval_seconds=5.0),
+                clock=clock,
+                scheduler=scheduler,
+                ingest_runner=lambda: trigger_ingest(db_pool, boards=boards, client=client, clock=clock),
+                sleep_fn=_advance_sleep,
+            )
+            worker.run(max_cycles=121, install_signals=False)
+
+    assert route.call_count == 1
+    with db_pool.connection() as conn:
+        rows = conn.execute("SELECT status, started_at FROM source_runs ORDER BY id").fetchall()
+        assert len(rows) == 1
+        assert rows[0][0] == "failed"
+        assert get_last_ingest_attempt_at(conn) == datetime(2026, 12, 16, 1, 17, 0, tzinfo=UTC)
+        assert get_last_successful_ingest_at(conn) is None
+
+    # A restarted scheduler on the same UTC day still sees the failed attempt and does not re-fetch.
+    clock.now = datetime(2026, 12, 16, 9, 0, 0, tzinfo=UTC)
+    restarted = DailyScheduler("17 1 * * *", clock=clock)
+    assert restarted.run_if_due(db_pool, lambda: pytest.fail("must not re-run on same day")) is False
+
+
+def test_missing_boards_yaml_does_not_retry_storm_in_worker(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+    tmp_path: Path,
+) -> None:
+    missing_boards_calls = 0
+    clock_missing = FakeClock(datetime(2026, 12, 16, 1, 17, 0, tzinfo=UTC))
+
+    def _advance_sleep(seconds: float) -> None:
+        clock_missing.advance(timedelta(seconds=seconds))
+
+    def _run_missing_boards() -> object:
+        nonlocal missing_boards_calls
+        missing_boards_calls += 1
+        return trigger_ingest(db_pool, boards_path=tmp_path / "missing_boards.yaml", clock=clock_missing)
+
+    worker_missing = Worker(
+        db_pool,
+        registry=HandlerRegistry(),
+        worker_id="missing-boards-worker",
+        kinds=(),
+        queue_config=QueueConfig(poll_interval_seconds=5.0),
+        clock=clock_missing,
+        scheduler=DailyScheduler("17 1 * * *", clock=clock_missing),
+        ingest_runner=_run_missing_boards,
+        sleep_fn=_advance_sleep,
+    )
+    worker_missing.run(max_cycles=121, install_signals=False)
+    assert missing_boards_calls == 1
+
+
+def test_partial_ingest_does_not_refetch_same_day_after_restart(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = json.loads((FIXTURES_DIR / "greenhouse.json").read_text(encoding="utf-8"))
+    boards = [BoardConfig(kind="greenhouse", slug="examplecorp", name="Examplecorp")]
+
+    with db_pool.connection() as conn, conn.transaction():
+        _seed_source_run(conn, started_at=datetime(2026, 12, 15, 1, 17, 0, tzinfo=UTC), status="success")
+
+    from jobmatch.ingest import runs as ingest_runs
+
+    real_normalize_batch = ingest_runs._normalize_batch
+
+    def _partial_normalize_batch(raw_postings: list[RawPosting]) -> tuple[list[NormalizedPosting], list[str]]:
+        normalized, errors = real_normalize_batch(raw_postings)
+        return normalized, [*errors, "ValueError"]
+
+    monkeypatch.setattr(ingest_runs, "_normalize_batch", _partial_normalize_batch)
+
+    clock = FakeClock(datetime(2026, 12, 16, 1, 17, 0, tzinfo=UTC))
+    scheduler = DailyScheduler("17 1 * * *", clock=clock)
+    with respx.mock(assert_all_called=True) as mock_router:
+        route = mock_router.get("https://boards-api.greenhouse.io/v1/boards/examplecorp/jobs?content=true").mock(
+            return_value=httpx.Response(200, json=payload)
+        )
+        with PoliteHttpClient(sleep=lambda _: None) as client:
+            did_run = scheduler.run_if_due(
+                db_pool,
+                lambda: trigger_ingest(db_pool, boards=boards, client=client, clock=clock),
+            )
+            assert did_run is True
+            assert route.call_count == 1
+
+            # Fresh scheduler instances later on the same UTC day must NOT re-ingest after a partial run.
+            for hour in (3, 9, 15):
+                clock.now = datetime(2026, 12, 16, hour, 0, 0, tzinfo=UTC)
+                restarted = DailyScheduler("17 1 * * *", clock=clock)
+                assert (
+                    restarted.run_if_due(
+                        db_pool,
+                        lambda: trigger_ingest(db_pool, boards=boards, client=client, clock=clock),
+                    )
+                    is False
+                )
+
+    with db_pool.connection() as conn:
+        dec16_runs = conn.execute(
+            "SELECT status FROM source_runs WHERE started_at >= '2026-12-16T00:00:00Z' ORDER BY id"
+        ).fetchall()
+        assert dec16_runs == [("partial",)]

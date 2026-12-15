@@ -2,6 +2,7 @@
 
 from jobmatch.queue.jobs import (
     DEFAULT_LOCK_TIMEOUT_SECONDS,
+    DEFAULT_MAX_ATTEMPTS,
     ClaimedJob,
     Clock,
     FailureOutcome,
@@ -15,6 +16,7 @@ from jobmatch.queue.jobs import (
     fail_job,
     format_job_error,
     get_job,
+    has_job_lock,
     release_job,
     release_worker_jobs,
     utc_now,
@@ -24,6 +26,7 @@ from jobmatch.queue.schedule import (
     CronSchedule,
     DailyScheduler,
     IngestTriggerResult,
+    get_last_ingest_attempt_at,
     get_last_successful_ingest_at,
     trigger_ingest,
 )
@@ -33,6 +36,7 @@ __all__ = [
     "Clock",
     "CronSchedule",
     "DEFAULT_LOCK_TIMEOUT_SECONDS",
+    "DEFAULT_MAX_ATTEMPTS",
     "DailyScheduler",
     "FailureOutcome",
     "INGEST_ADVISORY_LOCK_KEY",
@@ -47,7 +51,9 @@ __all__ = [
     "fail_job",
     "format_job_error",
     "get_job",
+    "get_last_ingest_attempt_at",
     "get_last_successful_ingest_at",
+    "has_job_lock",
     "release_job",
     "release_worker_jobs",
     "trigger_ingest",

@@ -175,6 +175,17 @@ def get_last_successful_ingest_at(conn: Connection[TupleRow]) -> datetime | None
     return ensure_utc(ts)
 
 
+def get_last_ingest_attempt_at(conn: Connection[TupleRow]) -> datetime | None:
+    """Return the latest started_at timestamp across all source_runs rows, or None."""
+    row = conn.execute(get_query("get_last_source_run_attempt", "queue.sql")).fetchone()
+    if row is None or row[0] is None:
+        return None
+    ts = row[0]
+    if not isinstance(ts, datetime):
+        raise TypeError(f"Expected datetime from source_runs.started_at, got {type(ts).__name__}")
+    return ensure_utc(ts)
+
+
 def trigger_ingest(
     pool: ConnectionPool[Connection[TupleRow]],
     *,
@@ -277,7 +288,7 @@ def trigger_ingest(
 
 def _run_result_succeeded(result: object) -> bool:
     if isinstance(result, IngestTriggerResult):
-        return result.status == "completed"
+        return result.status == "completed" and (result.boards_attempted == 0 or result.boards_succeeded > 0)
     if isinstance(result, Sequence) and not isinstance(result, (str, bytes)):
         reports = [item for item in result if isinstance(item, BoardRunReport)]
         if reports:
@@ -303,6 +314,7 @@ class DailyScheduler:
         start_time = clock() if started_at is None else started_at
         self._started_at_minute = ensure_utc(start_time).replace(second=0, microsecond=0)
         self._last_run_date: date | None = None
+        self._last_attempt_date: date | None = None
 
     @property
     def cron(self) -> CronSchedule:
@@ -315,35 +327,71 @@ class DailyScheduler:
         *,
         now: datetime | None = None,
         last_success_at: datetime | None = None,
+        last_attempt_at: datetime | None = None,
     ) -> bool:
         """Return True if an ingestion run should execute now (scheduled or catch-up)."""
         current = ensure_utc(self._clock() if now is None else now)
         today = current.date()
 
-        db_last_at: datetime | None = None
+        db_last_success_at: datetime | None = None
         if last_success_at is not None:
-            db_last_at = ensure_utc(last_success_at)
+            db_last_success_at = ensure_utc(last_success_at)
         elif conn is not None:
-            db_last_at = get_last_successful_ingest_at(conn)
+            db_last_success_at = get_last_successful_ingest_at(conn)
 
-        candidate_dates = [d for d in (db_last_at.date() if db_last_at is not None else None, self._last_run_date) if d]
-        effective_last_date = max(candidate_dates) if candidate_dates else None
+        db_last_attempt_at: datetime | None = None
+        if last_attempt_at is not None:
+            db_last_attempt_at = ensure_utc(last_attempt_at)
+        elif conn is not None:
+            db_last_attempt_at = get_last_ingest_attempt_at(conn)
 
-        # Never run more than once for the same UTC calendar day.
-        if effective_last_date is not None and effective_last_date >= today:
+        attempt_dates = [
+            d
+            for d in (
+                db_last_attempt_at.date() if db_last_attempt_at is not None else None,
+                db_last_success_at.date() if db_last_success_at is not None else None,
+                self._last_attempt_date,
+                self._last_run_date,
+            )
+            if d is not None
+        ]
+        effective_last_attempt_date = max(attempt_dates) if attempt_dates else None
+
+        # Never run more than once for the same UTC calendar day (including failed or partial attempts).
+        if effective_last_attempt_date is not None and effective_last_attempt_date >= today:
             return False
 
+        success_dates = [
+            d
+            for d in (
+                db_last_success_at.date() if db_last_success_at is not None else None,
+                self._last_run_date,
+            )
+            if d is not None
+        ]
+        effective_last_success_date = max(success_dates) if success_dates else None
+
         latest_slot = self._cron.latest_occurrence_at_or_before(current)
-        if effective_last_date is not None:
-            return effective_last_date < latest_slot.date()
+        if effective_last_success_date is not None:
+            return effective_last_success_date < latest_slot.date()
 
         # With no prior successful run in source_runs, wait for the first scheduled slot >= start time.
         return latest_slot >= self._started_at_minute
 
+    def record_attempt(self, *, at: datetime | None = None) -> None:
+        """Record that an ingestion run was attempted on the UTC date of `at` (defaults to clock())."""
+        when = ensure_utc(self._clock() if at is None else at)
+        attempt_day = when.date()
+        if self._last_attempt_date is None or attempt_day > self._last_attempt_date:
+            self._last_attempt_date = attempt_day
+
     def record_success(self, *, at: datetime | None = None) -> None:
         """Record that a run succeeded on the UTC date of `at` (defaults to clock())."""
         when = ensure_utc(self._clock() if at is None else at)
-        self._last_run_date = when.date()
+        success_day = when.date()
+        if self._last_run_date is None or success_day > self._last_run_date:
+            self._last_run_date = success_day
+        self.record_attempt(at=when)
 
     def run_if_due(
         self,
@@ -358,10 +406,21 @@ class DailyScheduler:
             return False
 
         log_event("scheduler.ingest.triggered", triggered_at=now.isoformat(), cron=self._cron.expression)
-        result = run_fn()
-        if _run_result_succeeded(result):
+        succeeded = False
+        skipped_locked = False
+        try:
+            result = run_fn()
+            skipped_locked = isinstance(result, IngestTriggerResult) and result.status == "skipped_locked"
+            succeeded = _run_result_succeeded(result)
+        finally:
+            if not skipped_locked:
+                self.record_attempt(at=now)
+
+        if succeeded:
             self.record_success(at=now)
             log_event("scheduler.ingest.completed", triggered_at=now.isoformat())
+        elif skipped_locked:
+            log_event("scheduler.ingest.skipped_locked", triggered_at=now.isoformat())
         else:
             log_event("scheduler.ingest.did_not_succeed", level=logging.WARNING, triggered_at=now.isoformat())
         return True

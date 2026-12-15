@@ -7,6 +7,38 @@ VALUES (%(kind)s, %(dedupe_key)s, %(payload)s::jsonb, COALESCE(%(run_after)s::ti
 ON CONFLICT (kind, dedupe_key) WHERE status IN ('queued', 'running') DO NOTHING
 RETURNING id;
 
+-- name: dead_letter_stale_jobs
+UPDATE jobs
+SET status = 'dead',
+    locked_at = NULL,
+    locked_by = NULL,
+    last_error = COALESCE(last_error, 'Lock timeout exceeded max attempts')
+WHERE id IN (
+    SELECT id FROM jobs
+    WHERE kind = %(kind)s
+      AND status = 'running'
+      AND attempts >= %(max_attempts)s
+      AND locked_at < now() - make_interval(secs => %(lock_timeout_seconds)s)
+    FOR UPDATE SKIP LOCKED
+)
+RETURNING id;
+
+-- name: dead_letter_stale_jobs_at
+UPDATE jobs
+SET status = 'dead',
+    locked_at = NULL,
+    locked_by = NULL,
+    last_error = COALESCE(last_error, 'Lock timeout exceeded max attempts')
+WHERE id IN (
+    SELECT id FROM jobs
+    WHERE kind = %(kind)s
+      AND status = 'running'
+      AND attempts >= %(max_attempts)s
+      AND locked_at < %(now)s::timestamptz - make_interval(secs => %(lock_timeout_seconds)s)
+    FOR UPDATE SKIP LOCKED
+)
+RETURNING id;
+
 -- name: claim_jobs_at
 UPDATE jobs
 SET status = 'running',
@@ -16,6 +48,7 @@ SET status = 'running',
 WHERE id IN (
     SELECT id FROM jobs
     WHERE kind = %(kind)s
+      AND attempts < %(max_attempts)s
       AND ((status = 'queued' AND run_after <= %(now)s::timestamptz)
            OR (status = 'running'
                AND locked_at < %(now)s::timestamptz - make_interval(secs => %(lock_timeout_seconds)s)))
@@ -24,6 +57,13 @@ WHERE id IN (
     LIMIT %(n)s
 )
 RETURNING id, payload, attempts;
+
+-- name: has_job_lock
+SELECT 1
+FROM jobs
+WHERE id = %(job_id)s
+  AND status = 'running'
+  AND locked_by = %(worker)s;
 
 -- name: complete_job
 UPDATE jobs
@@ -97,6 +137,10 @@ WHERE id = %(job_id)s;
 SELECT max(started_at)
 FROM source_runs
 WHERE status = 'success';
+
+-- name: get_last_source_run_attempt
+SELECT max(started_at)
+FROM source_runs;
 
 -- name: try_advisory_lock
 SELECT pg_try_advisory_lock(%(key)s::bigint);
