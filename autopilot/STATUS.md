@@ -1,11 +1,11 @@
 # Autopilot status
 
-Updated 16/12/2026, 12:42:06 am. 1 of 31 done, 0 blocked.
+Updated 16/12/2026, 12:57:09 am. 2 of 31 done, 0 blocked.
 
 | Task | Phase | What | Status | Notes |
 |---|---|---|---|---|
 | T01 | 0 Setup | Project skeleton, config, logging, Makefile | done | Final check on 031540d. Ran autopilot/verify.sh: ruff check, ruff format --check, mypy strict (10 files) and pytest (16 passed) all pass. uv.lock is committed. make check runs exactly those four commands in order. In a scratch copy with a bad file added, it failed (make exit 2) at the first step and |
-| T02 | 0 Setup | Database layer, first migration from db/schema.sql, and CI | todo |  |
+| T02 | 0 Setup | Database layer, first migration from db/schema.sql, and CI | done | Final check. Ran autopilot/verify.sh: ruff, mypy, migrations up/down/up and 34 tests all passed. Read the diff against the acceptance lines. The migration is explicit DDL with a full downgrade. tests/test_db_schema.py snapshots tables, columns, indexes, constraints, functions and extensions from the |
 | T03 | 0 Setup | Phase 0 probe scripts and phase report | todo |  |
 | T04 | 1 Ingestion | Normalise, redact and hash postings | todo |  |
 | T05 | 1 Ingestion | Source adapters: protocol, polite HTTP client, Greenhouse, Ashby and Lever | todo |  |
