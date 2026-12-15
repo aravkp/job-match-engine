@@ -126,6 +126,7 @@ SET status = 'queued',
     attempts = GREATEST(attempts - 1, 0)
 WHERE status = 'running'
   AND locked_by = %(worker)s
+  AND NOT (id = ANY(%(exclude_ids)s::bigint[]))
 RETURNING id;
 
 -- name: get_job

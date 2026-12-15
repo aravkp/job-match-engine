@@ -16,7 +16,7 @@ from psycopg_pool import ConnectionPool
 from jobmatch.config import QueueConfig
 from jobmatch.ingest.adapters.base import BoardConfig
 from jobmatch.ingest.runs import ensure_source
-from jobmatch.queue import ClaimedJob, DailyScheduler, enqueue_job, get_job
+from jobmatch.queue import ClaimedJob, DailyScheduler, FailureOutcome, claim_jobs, enqueue_job, fail_job, get_job
 from jobmatch.worker import (
     DEFAULT_JOB_KINDS,
     HandlerRegistry,
@@ -342,3 +342,179 @@ def test_lost_lock_rolls_back_handler_writes_and_skips_unowned_batch_jobs(
         rec2 = get_job(conn, second_id)
         assert rec1 is not None and rec1.status == "done"
         assert rec2 is not None and rec2.status == "running" and rec2.locked_by == "other"
+
+
+@pytest.mark.parametrize("bad_text", ["bad model output: \x00", "bad model output: \ud800"])
+def test_unstorable_error_text_still_retries_and_dead_letters_without_blocking_kind(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+    bad_text: str,
+) -> None:
+    # Regression: a NUL in the handler error made recording the failure raise; the job was released
+    # with its attempt refunded, so it crash-looped the worker, never dead-lettered, and blocked its kind.
+    clock = FakeClock(datetime(2026, 12, 16, 3, 0, 0, tzinfo=UTC))
+    poison_calls: list[int] = []
+    healthy_done: list[int] = []
+
+    def _handle_embed(conn: Connection[TupleRow], job: ClaimedJob) -> None:
+        del conn
+        if job.payload.get("name") == "poison":
+            poison_calls.append(job.attempts)
+            raise ValueError(bad_text)
+        healthy_done.append(job.id)
+
+    registry = HandlerRegistry()
+    registry.register("embed", _handle_embed)
+    with db_pool.connection() as conn, conn.transaction():
+        poison_id = enqueue_job(conn, kind="embed", dedupe_key="poison", payload={"name": "poison"}, run_after=clock())
+        healthy_id = enqueue_job(
+            conn, kind="embed", dedupe_key="healthy", payload={"name": "healthy"}, run_after=clock()
+        )
+        assert poison_id is not None and healthy_id is not None
+
+    q_cfg = QueueConfig(
+        max_attempts=3,
+        lock_timeout_seconds=900,
+        base_backoff_seconds=30.0,
+        max_backoff_seconds=3600.0,
+        poll_interval_seconds=0.0,
+        batch_size=10,
+    )
+    worker = Worker(db_pool, registry=registry, worker_id="w-poison", queue_config=q_cfg, clock=clock)
+
+    worker.run(max_cycles=1, install_signals=False)
+    assert healthy_done == [healthy_id]
+    with db_pool.connection() as conn:
+        rec = get_job(conn, poison_id)
+        assert rec is not None
+        assert (rec.status, rec.attempts) == ("queued", 1)
+        assert rec.run_after == clock() + timedelta(seconds=30)
+        assert rec.last_error == "ValueError: bad model output:"
+
+    clock.advance(timedelta(seconds=30))
+    worker.run(max_cycles=1, install_signals=False)
+    with db_pool.connection() as conn:
+        rec = get_job(conn, poison_id)
+        assert rec is not None
+        assert (rec.status, rec.attempts) == ("queued", 2)
+        assert rec.run_after == clock() + timedelta(seconds=60)
+
+    clock.advance(timedelta(seconds=60))
+    worker.run(max_cycles=1, install_signals=False)
+    with db_pool.connection() as conn:
+        rec = get_job(conn, poison_id)
+        assert rec is not None
+        assert (rec.status, rec.attempts, rec.locked_by) == ("dead", 3, None)
+
+    clock.advance(timedelta(hours=2))
+    worker.run(max_cycles=1, install_signals=False)
+    assert poison_calls == [1, 2, 3]
+
+
+def test_failure_that_cannot_be_recorded_is_not_refunded(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # If even the fallback write fails, the job must stay locked (not released with attempts - 1), so
+    # the lock-timeout reclaim counts the attempt and a poison job still reaches max_attempts.
+    import jobmatch.worker as worker_module
+
+    clock = FakeClock(datetime(2026, 12, 16, 3, 0, 0, tzinfo=UTC))
+    fail_calls: list[str] = []
+
+    def _broken_fail_job(conn: Connection[TupleRow], job_id: int, **kwargs: object) -> None:
+        del conn, job_id
+        fail_calls.append(str(kwargs["error"]))
+        raise psycopg.OperationalError("simulated write failure")
+
+    monkeypatch.setattr(worker_module, "fail_job", _broken_fail_job)
+
+    def _always_fail(conn: Connection[TupleRow], job: ClaimedJob) -> None:
+        del conn, job
+        raise ValueError("handler failed")
+
+    registry = HandlerRegistry()
+    registry.register("embed", _always_fail)
+    with db_pool.connection() as conn, conn.transaction():
+        job_id = enqueue_job(conn, kind="embed", dedupe_key="unrecordable", run_after=clock())
+        assert job_id is not None
+
+    q_cfg = QueueConfig(
+        max_attempts=3,
+        lock_timeout_seconds=900,
+        base_backoff_seconds=30.0,
+        max_backoff_seconds=3600.0,
+        poll_interval_seconds=0.0,
+        batch_size=10,
+    )
+    worker = Worker(db_pool, registry=registry, worker_id="w-unrec", queue_config=q_cfg, clock=clock)
+    worker.run(max_cycles=1, install_signals=False)
+
+    # Tried once with the real error, once with the fixed fallback text; neither raised out of run().
+    assert len(fail_calls) == 2
+    assert fail_calls[1] == "ValueError: error text could not be stored"
+    with db_pool.connection() as conn:
+        rec = get_job(conn, job_id)
+        assert rec is not None
+        assert (rec.status, rec.attempts, rec.locked_by) == ("running", 1, "w-unrec")
+
+    # After the lock timeout another worker reclaims it and the attempt counts.
+    clock.advance(timedelta(seconds=901))
+    with db_pool.connection() as conn, conn.transaction():
+        reclaimed = claim_jobs(conn, kind="embed", worker="w-other", now=clock())
+    assert [(j.id, j.attempts) for j in reclaimed] == [(job_id, 2)]
+
+
+def test_fallback_error_text_is_recorded_when_first_write_fails(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import jobmatch.worker as worker_module
+
+    real_fail_job = fail_job
+    calls: list[int] = []
+
+    def _flaky_fail_job(
+        conn: Connection[TupleRow],
+        job_id: int,
+        *,
+        error: BaseException | str,
+        worker: str | None = None,
+        max_attempts: int = 3,
+        base_backoff_seconds: float = 30.0,
+        max_backoff_seconds: float = 3600.0,
+        now: datetime | None = None,
+    ) -> FailureOutcome | None:
+        calls.append(job_id)
+        if len(calls) == 1:
+            raise psycopg.errors.DataError("simulated unstorable text")
+        return real_fail_job(
+            conn,
+            job_id,
+            error=error,
+            worker=worker,
+            max_attempts=max_attempts,
+            base_backoff_seconds=base_backoff_seconds,
+            max_backoff_seconds=max_backoff_seconds,
+            now=now,
+        )
+
+    monkeypatch.setattr(worker_module, "fail_job", _flaky_fail_job)
+
+    def _always_fail(conn: Connection[TupleRow], job: ClaimedJob) -> None:
+        del conn, job
+        raise ValueError("handler failed")
+
+    registry = HandlerRegistry()
+    registry.register("embed", _always_fail)
+    clock = FakeClock(datetime(2026, 12, 16, 3, 0, 0, tzinfo=UTC))
+    with db_pool.connection() as conn, conn.transaction():
+        job_id = enqueue_job(conn, kind="embed", dedupe_key="fallback", run_after=clock())
+        assert job_id is not None
+
+    worker = Worker(db_pool, registry=registry, worker_id="w-fallback", clock=clock)
+    worker.run(max_cycles=1, install_signals=False)
+    with db_pool.connection() as conn:
+        rec = get_job(conn, job_id)
+        assert rec is not None
+        assert (rec.status, rec.attempts) == ("queued", 1)
+        assert rec.last_error == "ValueError: error text could not be stored"

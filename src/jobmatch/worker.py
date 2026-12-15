@@ -22,6 +22,7 @@ from jobmatch.logging import configure_logging, log_event, request_id_context
 from jobmatch.queue.jobs import (
     ClaimedJob,
     Clock,
+    FailureOutcome,
     claim_jobs,
     complete_job,
     fail_job,
@@ -148,6 +149,8 @@ class Worker:
         self._ingest_runner = ingest_runner
         self._stop_event = threading.Event()
         self._sleep = self._default_wait if sleep_fn is None else sleep_fn
+        # Jobs whose failure could not be recorded; left locked for the lock-timeout reclaim.
+        self._held_job_ids: set[int] = set()
 
     def _default_wait(self, seconds: float) -> None:
         self._stop_event.wait(timeout=seconds)
@@ -198,7 +201,7 @@ class Worker:
     def _release_owned_jobs(self) -> list[int]:
         try:
             with self._pool.connection() as conn, conn.transaction():
-                released_ids = release_worker_jobs(conn, worker=self._worker_id)
+                released_ids = release_worker_jobs(conn, worker=self._worker_id, exclude_ids=self._held_job_ids)
         except Exception as exc:
             log_event(
                 "worker.shutdown.release_failed",
@@ -281,17 +284,7 @@ class Worker:
             )
             return False
         except Exception as exc:
-            with self._pool.connection() as conn, conn.transaction():
-                outcome = fail_job(
-                    conn,
-                    job.id,
-                    error=exc,
-                    worker=self._worker_id,
-                    max_attempts=self._max_attempts_for(job.kind),
-                    base_backoff_seconds=self._queue_config.base_backoff_seconds,
-                    max_backoff_seconds=self._queue_config.max_backoff_seconds,
-                    now=self._sql_now(),
-                )
+            outcome = self._record_failure(job, exc)
             log_event(
                 "worker.job.failed",
                 level=logging.ERROR if outcome is not None and outcome.dead_lettered else logging.WARNING,
@@ -304,6 +297,53 @@ class Worker:
                 delay_seconds=outcome.delay_seconds if outcome is not None else None,
             )
             return True
+
+    def _fail_job(self, job: ClaimedJob, error: BaseException | str) -> FailureOutcome | None:
+        with self._pool.connection() as conn, conn.transaction():
+            return fail_job(
+                conn,
+                job.id,
+                error=error,
+                worker=self._worker_id,
+                max_attempts=self._max_attempts_for(job.kind),
+                base_backoff_seconds=self._queue_config.base_backoff_seconds,
+                max_backoff_seconds=self._queue_config.max_backoff_seconds,
+                now=self._sql_now(),
+            )
+
+    def _record_failure(self, job: ClaimedJob, exc: Exception) -> FailureOutcome | None:
+        """Record a handler failure; never hand the attempt back if recording itself fails.
+
+        If the failure cannot be written even with a fixed error text, the job stays locked and is
+        excluded from the shutdown release, so the lock-timeout reclaim counts the attempt and a
+        poison job still reaches max_attempts instead of being retried for free.
+        """
+        try:
+            return self._fail_job(job, exc)
+        except Exception as record_exc:
+            log_event(
+                "worker.job.fail_record_failed",
+                level=logging.ERROR,
+                job_id=job.id,
+                kind=job.kind,
+                worker_id=self._worker_id,
+                error_type=type(record_exc).__name__,
+                fallback=False,
+            )
+        try:
+            return self._fail_job(job, f"{type(exc).__name__}: error text could not be stored")
+        except Exception as record_exc:
+            self._held_job_ids.add(job.id)
+            log_event(
+                "worker.job.fail_record_failed",
+                level=logging.ERROR,
+                job_id=job.id,
+                kind=job.kind,
+                worker_id=self._worker_id,
+                error_type=type(record_exc).__name__,
+                fallback=True,
+            )
+            return None
 
     def run(self, *, max_cycles: int | None = None, install_signals: bool = True) -> None:
         """Run the scheduler and queue consumer loop until stop is requested or max_cycles completes."""
@@ -373,7 +413,7 @@ def main() -> None:
             registry=create_default_handler_registry(),
             queue_config=cfg.limits.queue,
             scheduler=scheduler,
-            ingest_runner=lambda: trigger_ingest(pool, ingest_config=cfg.limits.ingest),
+            ingest_runner=lambda: trigger_ingest(pool, ingest_config=cfg.limits.ingest, only_if=scheduler.is_due),
         )
         worker.run()
     finally:

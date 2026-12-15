@@ -17,6 +17,7 @@ from jobmatch.queue import (
     compute_backoff_seconds,
     enqueue_job,
     fail_job,
+    format_job_error,
     get_job,
     release_job,
     release_worker_jobs,
@@ -354,3 +355,44 @@ def test_poison_job_dead_letters_with_db_now_path(db_conn: Connection[TupleRow])
     assert rec.attempts == 3
     assert rec.locked_at is None
     assert rec.locked_by is None
+
+
+class _UnprintableError(Exception):
+    def __str__(self) -> str:
+        raise RuntimeError("cannot render")
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (ValueError("bad model output: \x00 end"), "ValueError: bad model output: end"),
+        (ValueError("lone surrogate \ud800 here"), "ValueError: lone surrogate here"),
+        (ValueError("bell\x07and\x1bescape"), "ValueError: bell and escape"),
+        (_UnprintableError(), "_UnprintableError: <unprintable error>"),
+        ("\x00\x00", "UnknownError"),
+    ],
+)
+def test_format_job_error_is_always_storable(
+    db_conn: Connection[TupleRow], error: BaseException | str, expected: str
+) -> None:
+    # Regression: a NUL in the error text made fail_job's UPDATE raise, so the failure was never recorded.
+    assert format_job_error(error) == expected
+    job_id = enqueue_job(db_conn, kind="embed", dedupe_key="storable-error")
+    assert job_id is not None
+    assert len(claim_jobs(db_conn, kind="embed", worker="w-err")) == 1
+    outcome = fail_job(db_conn, job_id, error=error, worker="w-err", max_attempts=3)
+    assert outcome is not None and outcome.status == "queued"
+    rec = get_job(db_conn, job_id)
+    assert rec is not None and rec.last_error == expected
+
+
+def test_release_worker_jobs_skips_excluded_ids(db_conn: Connection[TupleRow]) -> None:
+    j1 = enqueue_job(db_conn, kind="embed", dedupe_key="excl-1")
+    j2 = enqueue_job(db_conn, kind="embed", dedupe_key="excl-2")
+    assert j1 is not None and j2 is not None
+    assert len(claim_jobs(db_conn, kind="embed", worker="w-excl", limit=2)) == 2
+
+    assert release_worker_jobs(db_conn, worker="w-excl", exclude_ids={j1}) == [j2]
+    held = get_job(db_conn, j1)
+    assert held is not None
+    assert (held.status, held.attempts, held.locked_by) == ("running", 1, "w-excl")

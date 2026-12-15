@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+import unicodedata
+from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
@@ -123,10 +124,23 @@ def _require_job_status(value: object) -> JobStatus:
     raise ValueError(f"Unexpected jobs.status value: {value!r}")
 
 
+def _storable_text(raw: str) -> str:
+    # Postgres text rejects NUL and UTF-8 cannot encode lone surrogates; either one would make
+    # recording the failure itself fail, so control and surrogate characters become spaces.
+    return "".join(" " if unicodedata.category(ch) in ("Cc", "Cs") else ch for ch in raw)
+
+
 def format_job_error(error: BaseException | str) -> str:
-    """Format an exception or error string into a bounded single-line summary."""
-    raw = f"{type(error).__name__}: {error}" if isinstance(error, BaseException) else error
-    collapsed = " ".join(raw.split())
+    """Format an exception or error string into a bounded single-line summary that Postgres can store."""
+    if isinstance(error, BaseException):
+        try:
+            message = str(error)
+        except Exception:
+            message = "<unprintable error>"
+        raw = f"{type(error).__name__}: {message}"
+    else:
+        raw = error
+    collapsed = " ".join(_storable_text(raw).split())
     if not collapsed:
         return "UnknownError"
     if len(collapsed) <= _MAX_ERROR_LENGTH:
@@ -390,14 +404,19 @@ def release_job(
     return row is not None
 
 
-def release_worker_jobs(conn: Connection[TupleRow], *, worker: str) -> list[int]:
-    """Release all running jobs currently locked by `worker` back to queued."""
+def release_worker_jobs(
+    conn: Connection[TupleRow],
+    *,
+    worker: str,
+    exclude_ids: Collection[int] = (),
+) -> list[int]:
+    """Release running jobs locked by `worker` back to queued, except `exclude_ids` (left for lock-timeout reclaim)."""
     cleaned_worker = worker.strip()
     if not cleaned_worker:
         raise ValueError("worker must not be empty")
     rows = conn.execute(
         get_query("release_worker_jobs", "queue.sql"),
-        {"worker": cleaned_worker},
+        {"worker": cleaned_worker, "exclude_ids": sorted(exclude_ids)},
     ).fetchall()
     return [_require_int(row[0], "jobs.id") for row in rows]
 
