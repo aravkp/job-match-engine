@@ -1,0 +1,23 @@
+[
+  {
+    "id": "lever-eu-001",
+    "text": "Distributed Systems Engineer",
+    "hostedUrl": "https://jobs.eu.lever.co/eurocorp/lever-eu-001",
+    "applyUrl": "https://jobs.eu.lever.co/eurocorp/lever-eu-001/apply",
+    "workplaceType": "unspecified",
+    "country": "DE",
+    "categories": {
+      "allLocations": [
+        "Berlin"
+      ]
+    },
+    "description": "<p>SYNTHETIC: European ingestion and indexing systems at Eurocorp.</p>",
+    "lists": [
+      {
+        "text": "Requirements",
+        "content": "<li>Python and C# interoperability</li>"
+      }
+    ],
+    "additional": "<p>Relocation support in Germany.</p>"
+  }
+]

@@ -1,0 +1,44 @@
+{
+  "_synthetic": "SYNTHETIC made-up fixture data for Examplecorp. No real company text.",
+  "jobs": [
+    {
+      "id": 900101,
+      "title": "Backend Engineer (Search)",
+      "updated_at": "2026-12-10T14:30:00Z",
+      "first_published": "2026-12-01T09:00:00-05:00",
+      "location": {
+        "name": "Bengaluru, India"
+      },
+      "absolute_url": "https://job-boards.greenhouse.io/examplecorp/jobs/900101",
+      "content": "&lt;p&gt;SYNTHETIC: Build hybrid job search APIs at Examplecorp.&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Python 3.12 &amp;amp; FastAPI&lt;/li&gt;&lt;li&gt;PostgreSQL and pgvector&lt;/li&gt;&lt;/ul&gt;",
+      "departments": [
+        {"id": 11, "name": "Engineering"}
+      ],
+      "offices": [
+        {"id": 21, "name": "Bengaluru", "location": "Bengaluru, India"}
+      ],
+      "metadata": null
+    },
+    {
+      "id": 900102,
+      "title": "Platform &amp; Data Engineer",
+      "updated_at": "2026-12-12T18:00:00Z",
+      "location": {
+        "name": ""
+      },
+      "absolute_url": "https://job-boards.greenhouse.io/examplecorp/jobs/900102",
+      "content": "&amp;lt;h2&amp;gt;Overview&amp;lt;/h2&amp;gt;&amp;lt;p&amp;gt;SYNTHETIC: Join Examplecorp &amp;amp;amp; partners on data pipelines.&amp;lt;/p&amp;gt;&amp;lt;ul&amp;gt;&amp;lt;li&amp;gt;3+ years C++17 or Python&amp;lt;/li&amp;gt;&amp;lt;li&amp;gt;Distributed ingestion systems&amp;lt;/li&amp;gt;&amp;lt;/ul&amp;gt;",
+      "departments": [
+        {"id": 12, "name": "Data"}
+      ],
+      "offices": [
+        {"id": 22, "name": "Hyderabad", "location": "Hyderabad, India"},
+        {"id": 23, "name": "Remote - India", "location": "Remote, India"}
+      ],
+      "metadata": []
+    }
+  ],
+  "meta": {
+    "total": 2
+  }
+}

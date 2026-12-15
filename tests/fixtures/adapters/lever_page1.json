@@ -1,0 +1,60 @@
+[
+  {
+    "id": "lever-job-001",
+    "text": "Senior Search Engineer",
+    "createdAt": 1764585600000,
+    "hostedUrl": "https://jobs.lever.co/examplecorp/lever-job-001",
+    "applyUrl": "https://jobs.lever.co/examplecorp/lever-job-001/apply",
+    "workplaceType": "hybrid",
+    "country": "IN",
+    "categories": {
+      "commitment": "Full-time",
+      "department": "Engineering",
+      "location": "Bengaluru",
+      "allLocations": [
+        "Bengaluru"
+      ],
+      "team": "Search"
+    },
+    "description": "<p>SYNTHETIC: Build retrieval infrastructure at Examplecorp.</p>",
+    "lists": [
+      {
+        "text": "Requirements",
+        "content": "<li>5+ years Python</li><li>Experience with PostgreSQL full-text search</li>"
+      },
+      {
+        "text": "Nice to have",
+        "content": "<li>ONNX Runtime familiarity</li>"
+      }
+    ],
+    "additional": "<p>Competitive benefits and learning budget.</p>",
+    "salaryRange": {
+      "min": 2800000,
+      "max": 4200000,
+      "currency": "INR",
+      "interval": "per-year-salary"
+    }
+  },
+  {
+    "id": "lever-job-002",
+    "text": "Infrastructure Engineer",
+    "hostedUrl": "https://jobs.lever.co/examplecorp/lever-job-002",
+    "workplaceType": "onsite",
+    "country": "IN",
+    "categories": {
+      "location": "Mumbai",
+      "allLocations": [
+        "Mumbai",
+        "Pune"
+      ]
+    },
+    "description": "<p>SYNTHETIC: Maintain Postgres and deployment automation.</p>",
+    "lists": [
+      {
+        "text": "Core Skills",
+        "content": "<li>Linux administration</li><li>Backup and restore drills</li>"
+      }
+    ],
+    "additional": ""
+  }
+]

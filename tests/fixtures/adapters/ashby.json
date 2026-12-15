@@ -1,0 +1,120 @@
+{
+  "_synthetic": "SYNTHETIC made-up fixture data for Acme Labs. No real company text.",
+  "apiVersion": "1",
+  "jobs": [
+    {
+      "id": "ashby-job-101",
+      "title": "Staff Retrieval Engineer",
+      "department": "Engineering",
+      "team": "Search",
+      "employmentType": "FullTime",
+      "location": "Bengaluru",
+      "secondaryLocations": [
+        {
+          "location": "Mumbai",
+          "address": {
+            "postalAddress": {
+              "addressLocality": "Mumbai",
+              "addressRegion": "MH",
+              "addressCountry": "India"
+            }
+          }
+        },
+        {
+          "location": "Pune"
+        }
+      ],
+      "publishedAt": "2026-12-05T11:30:00.000+05:30",
+      "isListed": true,
+      "isRemote": true,
+      "workplaceType": "Hybrid",
+      "address": {
+        "postalAddress": {
+          "addressLocality": "Bengaluru",
+          "addressRegion": "KA",
+          "addressCountry": "India"
+        }
+      },
+      "jobUrl": "https://jobs.ashbyhq.com/acmelabs/ashby-job-101",
+      "applyUrl": "https://jobs.ashbyhq.com/acmelabs/ashby-job-101/application",
+      "descriptionHtml": "<p>SYNTHETIC: Design ranking pipelines at Acme Labs.</p><ul><li>ONNX Runtime inference</li><li>Postgres full-text tuning</li></ul>",
+      "descriptionPlain": "SYNTHETIC: Design ranking pipelines at Acme Labs.",
+      "compensation": {
+        "compensationTierSummary": "INR 35L - 50L + Equity + Signing Bonus",
+        "compensationTiers": [
+          {
+            "id": "tier-base",
+            "title": "Total Package",
+            "components": [
+              {
+                "id": "comp-salary",
+                "summary": "INR 35,00,000 - 50,00,000",
+                "compensationType": "Salary",
+                "interval": "1 YEAR",
+                "currencyCode": "INR",
+                "minValue": 3500000,
+                "maxValue": 5000000
+              },
+              {
+                "id": "comp-equity",
+                "summary": "0.15% Equity",
+                "compensationType": "EquityPercentage",
+                "interval": "NONE",
+                "currencyCode": null,
+                "minValue": 0.15,
+                "maxValue": 0.15
+              },
+              {
+                "id": "comp-bonus",
+                "summary": "INR 5,00,000 Sign-On",
+                "compensationType": "Bonus",
+                "interval": "NONE",
+                "currencyCode": "INR",
+                "minValue": 500000,
+                "maxValue": 500000
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "title": "ML Systems Engineer",
+      "location": "Remote - India",
+      "isListed": true,
+      "isRemote": true,
+      "workplaceType": "Remote",
+      "jobUrl": "https://jobs.ashbyhq.com/acmelabs/9f8e7d6c-1234-4321-9999-abcdef123456/",
+      "descriptionPlain": "SYNTHETIC: Remote ML systems engineering role at Acme Labs.",
+      "compensation": {
+        "compensationTierSummary": "Equity grant included",
+        "compensationTiers": [
+          {
+            "id": "tier-equity-only",
+            "components": [
+              {
+                "id": "comp-eq-cash",
+                "summary": "USD 50,000 Equity",
+                "compensationType": "EquityCashValue",
+                "interval": "NONE",
+                "currencyCode": "USD",
+                "minValue": 50000,
+                "maxValue": 50000
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "ashby-unlisted-999",
+      "title": "Confidential Direct-Link Role",
+      "location": "Bengaluru",
+      "isListed": false,
+      "isRemote": false,
+      "workplaceType": "OnSite",
+      "jobUrl": "https://jobs.ashbyhq.com/acmelabs/ashby-unlisted-999",
+      "descriptionPlain": "SYNTHETIC: Should be skipped because isListed is false."
+    }
+  ]
+}

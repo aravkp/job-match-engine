@@ -1,0 +1,20 @@
+[
+  {
+    "id": "lever-job-003",
+    "text": "Product Engineer (Remote)",
+    "createdAt": 1764672000000,
+    "hostedUrl": "https://jobs.lever.co/examplecorp/lever-job-003",
+    "workplaceType": "remote",
+    "categories": {
+      "location": "Remote"
+    },
+    "description": "<p>SYNTHETIC: Full-stack server-rendered web features.</p>",
+    "lists": [
+      {
+        "text": "Requirements",
+        "content": "<li>FastAPI and Jinja2</li>"
+      }
+    ],
+    "additional": "<p>Async-first engineering culture.</p>"
+  }
+]
