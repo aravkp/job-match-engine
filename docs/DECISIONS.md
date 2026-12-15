@@ -19,6 +19,7 @@ One entry per decision: what, why, what would change it. Claude Code adds entrie
 | 13 | Eval harness written by hand, `ranx` for metrics | It is the point of the project | |
 | 14 | Jinja + HTMX pages inside the API | One container, works on phones, fits 512 MB. Streamlit is used only for the labelling app | |
 | 15 | Accounts are a random key | Nothing to leak, no email service needed | Users keep losing keys |
+| 16 | Local Postgres 18.3 + pgvector 0.8.1 vs prod/CI Postgres 17 + pgvector 1.0.0 (`pgvector/pgvector:1.0.0-pg17`); write PG17-compatible SQL and always set `hnsw.iterative_scan = strict_order` explicitly | Postgres.app locally is 18.3 with pgvector 0.8.1, while CI and production use `pgvector/pgvector:1.0.0-pg17`. In pgvector 0.8.1 `hnsw.iterative_scan` defaults to `off` (causing filtered HNSW queries to return fewer than `k` rows), whereas pgvector 1.0 defaults it to `strict_order`. Setting both `hnsw.ef_search` and `hnsw.iterative_scan` via `set_hnsw_search_params()` in the query transaction and keeping DDL/SQL compatible with PG 17+ keeps behaviour identical across both environments | Local dev upgrades to pgvector 1.0+ or production moves to Postgres 18 |
 
 ## Phase 0 probe results
 
