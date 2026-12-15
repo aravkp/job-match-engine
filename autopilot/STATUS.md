@@ -1,6 +1,6 @@
 # Autopilot status
 
-Updated 16/12/2026, 1:23:46 am. 4 of 31 done, 0 blocked.
+Updated 16/12/2026, 1:36:27 am. 5 of 31 done, 0 blocked.
 
 | Task | Phase | What | Status | Notes |
 |---|---|---|---|---|
@@ -8,7 +8,7 @@ Updated 16/12/2026, 1:23:46 am. 4 of 31 done, 0 blocked.
 | T02 | 0 Setup | Database layer, first migration from db/schema.sql, and CI | done | Final check. Ran autopilot/verify.sh: ruff, mypy, migrations up/down/up and 34 tests all passed. Read the diff against the acceptance lines. The migration is explicit DDL with a full downgrade. tests/test_db_schema.py snapshots tables, columns, indexes, constraints, functions and extensions from the |
 | T03 | 0 Setup | Phase 0 probe scripts and phase report | done | Ran autopilot/verify.sh (ruff, mypy, migrations, 55 tests, all pass). Ran all 6 probe CLIs: --help works, and each refuses with exit 2 and a clear message when the key or board token is missing. Read the diff: probes read the model from config/limits.yaml, the judge probe refuses if judge_model is n |
 | T04 | 1 Ingestion | Normalise, redact and hash postings | done | Final check on ec128ee. Ran autopilot/verify.sh: ruff, mypy, migrations up/down/up and 132 pytest all pass. Read the full diff since bb3b3e5 (models/posting.py, privacy/redact.py, ingest/normalize.py, tests, .gitignore). Acceptance 1: test_html_to_text_double_escaped_greenhouse, the paragraphs/lists |
-| T05 | 1 Ingestion | Source adapters: protocol, polite HTTP client, Greenhouse, Ashby and Lever | todo |  |
+| T05 | 1 Ingestion | Source adapters: protocol, polite HTTP client, Greenhouse, Ashby and Lever | done | Final check on 5eed95e. autopilot/verify.sh passes (ruff, mypy, migrations, 153 tests). I read the diff and tests against all 7 acceptance lines. The http tests use a real injected clock and assert exact sleeps: 0.75 s and 1.0 s spacing per host, Retry-After of 4 and an HTTP-date giving [4.0, 7.0],  |
 | T06 | 1 Ingestion | Idempotent upsert, source runs and safe expiry | todo |  |
 | T07 | 1 Ingestion | Job queue, worker and daily schedule | todo |  |
 | T08 | 1 Ingestion | Rules extractor and field precedence | todo |  |
