@@ -1,0 +1,37 @@
+# Autopilot status
+
+Updated 16/12/2026, 12:42:06 am. 1 of 31 done, 0 blocked.
+
+| Task | Phase | What | Status | Notes |
+|---|---|---|---|---|
+| T01 | 0 Setup | Project skeleton, config, logging, Makefile | done | Final check on 031540d. Ran autopilot/verify.sh: ruff check, ruff format --check, mypy strict (10 files) and pytest (16 passed) all pass. uv.lock is committed. make check runs exactly those four commands in order. In a scratch copy with a bad file added, it failed (make exit 2) at the first step and |
+| T02 | 0 Setup | Database layer, first migration from db/schema.sql, and CI | todo |  |
+| T03 | 0 Setup | Phase 0 probe scripts and phase report | todo |  |
+| T04 | 1 Ingestion | Normalise, redact and hash postings | todo |  |
+| T05 | 1 Ingestion | Source adapters: protocol, polite HTTP client, Greenhouse, Ashby and Lever | todo |  |
+| T06 | 1 Ingestion | Idempotent upsert, source runs and safe expiry | todo |  |
+| T07 | 1 Ingestion | Job queue, worker and daily schedule | todo |  |
+| T08 | 1 Ingestion | Rules extractor and field precedence | todo |  |
+| T09 | 1 Ingestion | ONNX embedder with pinned model files | todo |  |
+| T10 | 1 Ingestion | Deduplication with MinHash and embedding check | todo |  |
+| T11 | 1 Ingestion | Ingest command, boards check, dev seed, and Phase 1 report | todo |  |
+| T12 | 2 Search | Search core: full-text and vector retrieval, filters, RRF fusion, the search service and reasons | todo |  |
+| T13 | 2 Search | API service: keys, auth, errors, health, search and admin | todo |  |
+| T14 | 2 Search | Web pages: sign-up, search, job card and job page | todo |  |
+| T15 | 2 Search | Dockerfile, Caddy, backup and restore, query plans, and Phase 2 report | todo |  |
+| T16 | 3 Eval v0 | Corpus snapshot, synthetic smoke corpus, and pooling for blind labelling | todo |  |
+| T17 | 3 Eval v0 | Streamlit labelling app | todo |  |
+| T18 | 3 Eval v0 | Metrics, statistics, systems, make eval, and Phase 3 report | todo |  |
+| T19 | 4 Rerank and gate | Cross-encoder reranking with a time budget, and the HNSW recall sweep | todo |  |
+| T20 | 4 Rerank and gate | CI eval gate, and Phase 4 report | todo |  |
+| T21 | 5 LLM extraction | LLM client, shared quota, cache and call log | todo |  |
+| T22 | 5 LLM extraction | LLM extractor in batches of 8, and the Hacker News adapter | todo |  |
+| T23 | 5 LLM extraction | Extraction eval and filter eval, and Phase 5 report | todo |  |
+| T24 | 6 Profiles | Profiles, local resume parsing that stores nothing, erasure, export and the privacy page | todo |  |
+| T25 | 6 Profiles | Feedback, feedback shift, recommendations and cold start | todo |  |
+| T26 | 7 Agent | Agent tools and the tool loop | todo |  |
+| T27 | 7 Agent | Answer validation, memory, chat endpoints and chat page | todo |  |
+| T28 | 7 Agent | Agent eval and judge harness, and Phase 7 report | todo |  |
+| T29 | 8 Scale and launch | 100k benchmark | todo |  |
+| T30 | 8 Scale and launch | Operator extras: metrics endpoint, status page and MCP server | todo |  |
+| T31 | 8 Scale and launch | Final pass: README honesty, runbooks, release queue, and Phase 8 report | todo |  |
