@@ -47,6 +47,15 @@ def evaluate_expiry_gate(
     if run_status != "success":
         return False, "run_status_not_success", None
 
+    if fetched == 0:
+        min_required = (
+            math.ceil(float(previous_fetched) * min_fetch_ratio_for_expiry)
+            if previous_fetched is not None and previous_fetched > 0
+            else None
+        )
+        reason = "below_min_fetch_ratio" if min_required is not None else "empty_fetch"
+        return False, reason, min_required
+
     if previous_fetched is None:
         return True, "first_successful_run", None
 

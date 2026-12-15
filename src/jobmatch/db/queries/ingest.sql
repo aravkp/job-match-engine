@@ -32,6 +32,7 @@ SELECT id, fetched, started_at
 FROM source_runs
 WHERE source_id = %(source_id)s
   AND status = 'success'
+  AND expiry_skipped = false
   AND id <> %(current_run_id)s
 ORDER BY started_at DESC, id DESC
 LIMIT 1;
