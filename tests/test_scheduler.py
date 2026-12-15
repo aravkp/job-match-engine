@@ -134,12 +134,11 @@ def test_scheduler_runs_once_a_day_at_configured_time(
 def test_scheduler_catches_up_immediately_after_missed_day_and_never_twice_same_day(
     db_pool: ConnectionPool[Connection[TupleRow]],
 ) -> None:
-    # Last successful run was Dec 14; Dec 15 was missed.
+    # Last successful run was Dec 14; Dec 15 was missed (the worker was down, so no attempt at all).
     with db_pool.connection() as conn, conn.transaction():
         _seed_source_run(conn, started_at=datetime(2026, 12, 14, 1, 17, 0, tzinfo=UTC), status="success")
-        # A failed run on Dec 15 must NOT suppress catch-up.
-        _seed_source_run(conn, started_at=datetime(2026, 12, 15, 1, 17, 0, tzinfo=UTC), status="failed")
         assert get_last_successful_ingest_at(conn) == datetime(2026, 12, 14, 1, 17, 0, tzinfo=UTC)
+        assert get_last_ingest_attempt_at(conn) == datetime(2026, 12, 14, 1, 17, 0, tzinfo=UTC)
 
     # Start worker on Dec 16 at 00:10 UTC (before 01:17 UTC). Should catch up at once!
     clock = FakeClock(datetime(2026, 12, 16, 0, 10, 0, tzinfo=UTC))
@@ -171,6 +170,95 @@ def test_scheduler_catches_up_immediately_after_missed_day_and_never_twice_same_
     clock.now = datetime(2026, 12, 17, 1, 17, 0, tzinfo=UTC)
     assert restarted_day2.run_if_due(db_pool, _catch_up_run) is True
     assert len(runs) == 2
+
+
+@pytest.mark.parametrize("bad_status", ["partial", "failed"])
+def test_attempted_but_unsuccessful_day_keeps_configured_time(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+    bad_status: str,
+) -> None:
+    # Regression: a partial or failed day used to count as missed, so every later run moved to 00:00 UTC.
+    with db_pool.connection() as conn, conn.transaction():
+        _seed_source_run(conn, started_at=datetime(2026, 12, 14, 1, 17, 0, tzinfo=UTC), status="success")
+
+    clock = FakeClock(datetime(2026, 12, 15, 0, 0, 0, tzinfo=UTC))
+    scheduler = DailyScheduler("17 1 * * *", clock=clock)
+    runs: list[datetime] = []
+
+    def _unsuccessful_run() -> bool:
+        runs.append(clock())
+        with db_pool.connection() as conn, conn.transaction():
+            _seed_source_run(conn, started_at=clock(), status=bad_status)
+        return False
+
+    end = datetime(2026, 12, 22, 0, 0, 0, tzinfo=UTC)
+    while clock.now < end:
+        scheduler.run_if_due(db_pool, _unsuccessful_run)
+        clock.advance(timedelta(minutes=1))
+
+    assert runs == [datetime(2026, 12, day, 1, 17, 0, tzinfo=UTC) for day in range(15, 22)]
+
+    # A restart just after midnight following an unsuccessful day does not run early either.
+    clock.now = datetime(2026, 12, 22, 0, 5, 0, tzinfo=UTC)
+    assert DailyScheduler("17 1 * * *", clock=clock).run_if_due(db_pool, _unsuccessful_run) is False
+    clock.now = datetime(2026, 12, 22, 1, 17, 0, tzinfo=UTC)
+    assert DailyScheduler("17 1 * * *", clock=clock).run_if_due(db_pool, _unsuccessful_run) is True
+
+
+def test_unsuccessful_day_then_missed_day_still_catches_up_at_once(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+) -> None:
+    # Dec 15 was attempted (partial); the worker was then down for all of Dec 16, so Dec 16 is missed.
+    with db_pool.connection() as conn, conn.transaction():
+        _seed_source_run(conn, started_at=datetime(2026, 12, 14, 1, 17, 0, tzinfo=UTC), status="success")
+        _seed_source_run(conn, started_at=datetime(2026, 12, 15, 1, 17, 0, tzinfo=UTC), status="partial")
+
+    clock = FakeClock(datetime(2026, 12, 17, 0, 5, 0, tzinfo=UTC))
+    scheduler = DailyScheduler("17 1 * * *", clock=clock)
+    runs: list[datetime] = []
+
+    def _run() -> None:
+        runs.append(clock())
+        with db_pool.connection() as conn, conn.transaction():
+            _seed_source_run(conn, started_at=clock(), status="success")
+
+    assert scheduler.run_if_due(db_pool, _run) is True
+    clock.now = datetime(2026, 12, 17, 1, 17, 0, tzinfo=UTC)
+    assert scheduler.run_if_due(db_pool, _run) is False
+    assert runs == [datetime(2026, 12, 17, 0, 5, 0, tzinfo=UTC)]
+
+
+def test_only_if_is_rechecked_under_the_advisory_lock(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+) -> None:
+    # Two schedulers can both see the day as due before either takes the lock; the one that gets the
+    # lock second must re-check under it and skip, without fetching and without recording an attempt.
+    with db_pool.connection() as conn, conn.transaction():
+        _seed_source_run(conn, started_at=datetime(2026, 12, 15, 1, 17, 0, tzinfo=UTC), status="success")
+
+    clock = FakeClock(datetime(2026, 12, 16, 1, 17, 0, tzinfo=UTC))
+    first = DailyScheduler("17 1 * * *", clock=clock)
+    second = DailyScheduler("17 1 * * *", clock=clock)
+    with db_pool.connection() as conn:
+        assert first.is_due(conn) is True
+        assert second.is_due(conn) is True
+
+    # The first scheduler's run lands in source_runs before the second takes the lock.
+    with db_pool.connection() as conn, conn.transaction():
+        _seed_source_run(conn, started_at=clock(), status="success")
+
+    boards = [BoardConfig(kind="greenhouse", slug="examplecorp", name="Examplecorp")]
+    with respx.mock(assert_all_called=False) as mock_router:
+        route = mock_router.get("https://boards-api.greenhouse.io/v1/boards/examplecorp/jobs?content=true").mock(
+            return_value=httpx.Response(500)
+        )
+        with PoliteHttpClient(sleep=lambda _: None) as client:
+            result = trigger_ingest(db_pool, boards=boards, client=client, clock=clock, only_if=second.is_due)
+    assert result.status == "skipped_not_due"
+    assert route.call_count == 0
+    with db_pool.connection() as conn:
+        count = conn.execute("SELECT count(*) FROM source_runs").fetchone()
+        assert count == (2,)
 
 
 def test_scheduler_never_runs_twice_after_manual_trigger_same_day(

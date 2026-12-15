@@ -153,7 +153,7 @@ class IngestTriggerResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     triggered_at: datetime
-    status: Literal["completed", "skipped_locked", "failed"]
+    status: Literal["completed", "skipped_locked", "skipped_not_due", "failed"]
     boards_attempted: int = Field(ge=0)
     boards_succeeded: int = Field(ge=0)
     boards_partial: int = Field(ge=0)
@@ -195,8 +195,13 @@ def trigger_ingest(
     registry: AdapterRegistry | None = None,
     ingest_config: IngestConfig | None = None,
     clock: Clock | None = None,
+    only_if: Callable[[Connection[TupleRow]], bool] | None = None,
 ) -> IngestTriggerResult:
-    """Run one full enabled-board ingestion pass under a Postgres advisory lock."""
+    """Run one full enabled-board ingestion pass under a Postgres advisory lock.
+
+    `only_if` is checked while the lock is held (the scheduler passes its `is_due`), so two schedulers
+    that both saw the day as due before taking the lock cannot both run it.
+    """
     if pool.max_size < 2:
         raise ValueError("trigger_ingest requires a connection pool with max_size >= 2")
 
@@ -215,11 +220,16 @@ def trigger_ingest(
                 {"key": INGEST_ADVISORY_LOCK_KEY},
             ).fetchone()
             acquired = bool(lock_row and lock_row[0])
+            skip_status: Literal["skipped_locked", "skipped_not_due"] | None = None
             if not acquired:
-                log_event("ingest.trigger.skipped_locked", triggered_at=triggered_at.isoformat())
+                skip_status = "skipped_locked"
+            elif only_if is not None and not only_if(lock_conn):
+                skip_status = "skipped_not_due"
+            if skip_status is not None:
+                log_event(f"ingest.trigger.{skip_status}", triggered_at=triggered_at.isoformat())
                 return IngestTriggerResult(
                     triggered_at=triggered_at,
-                    status="skipped_locked",
+                    status=skip_status,
                     boards_attempted=0,
                     boards_succeeded=0,
                     boards_partial=0,
@@ -361,21 +371,14 @@ class DailyScheduler:
         if effective_last_attempt_date is not None and effective_last_attempt_date >= today:
             return False
 
-        success_dates = [
-            d
-            for d in (
-                db_last_success_at.date() if db_last_success_at is not None else None,
-                self._last_run_date,
-            )
-            if d is not None
-        ]
-        effective_last_success_date = max(success_dates) if success_dates else None
-
         latest_slot = self._cron.latest_occurrence_at_or_before(current)
-        if effective_last_success_date is not None:
-            return effective_last_success_date < latest_slot.date()
+        if effective_last_attempt_date is not None:
+            # A slot attempted on its own day (even if it failed or was partial) is not a missed day;
+            # only a slot whose day passed with no attempt at all is caught up at once. Otherwise one
+            # bad board would drag every later run from the configured time to just after midnight.
+            return effective_last_attempt_date < latest_slot.date()
 
-        # With no prior successful run in source_runs, wait for the first scheduled slot >= start time.
+        # With no prior attempt in source_runs, wait for the first scheduled slot >= start time.
         return latest_slot >= self._started_at_minute
 
     def record_attempt(self, *, at: datetime | None = None) -> None:
@@ -410,7 +413,10 @@ class DailyScheduler:
         skipped_locked = False
         try:
             result = run_fn()
-            skipped_locked = isinstance(result, IngestTriggerResult) and result.status == "skipped_locked"
+            skipped_locked = isinstance(result, IngestTriggerResult) and result.status in (
+                "skipped_locked",
+                "skipped_not_due",
+            )
             succeeded = _run_result_succeeded(result)
         finally:
             if not skipped_locked:
