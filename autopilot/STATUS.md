@@ -1,6 +1,6 @@
 # Autopilot status
 
-Updated 16/12/2026, 1:36:27 am. 5 of 31 done, 0 blocked.
+Updated 16/12/2026, 2:09:17 am. 6 of 31 done, 0 blocked.
 
 | Task | Phase | What | Status | Notes |
 |---|---|---|---|---|
@@ -9,7 +9,7 @@ Updated 16/12/2026, 1:36:27 am. 5 of 31 done, 0 blocked.
 | T03 | 0 Setup | Phase 0 probe scripts and phase report | done | Ran autopilot/verify.sh (ruff, mypy, migrations, 55 tests, all pass). Ran all 6 probe CLIs: --help works, and each refuses with exit 2 and a clear message when the key or board token is missing. Read the diff: probes read the model from config/limits.yaml, the judge probe refuses if judge_model is n |
 | T04 | 1 Ingestion | Normalise, redact and hash postings | done | Final check on ec128ee. Ran autopilot/verify.sh: ruff, mypy, migrations up/down/up and 132 pytest all pass. Read the full diff since bb3b3e5 (models/posting.py, privacy/redact.py, ingest/normalize.py, tests, .gitignore). Acceptance 1: test_html_to_text_double_escaped_greenhouse, the paragraphs/lists |
 | T05 | 1 Ingestion | Source adapters: protocol, polite HTTP client, Greenhouse, Ashby and Lever | done | Final check on 5eed95e. autopilot/verify.sh passes (ruff, mypy, migrations, 153 tests). I read the diff and tests against all 7 acceptance lines. The http tests use a real injected clock and assert exact sleeps: 0.75 s and 1.0 s spacing per host, Retry-After of 4 and an HTTP-date giving [4.0, 7.0],  |
-| T06 | 1 Ingestion | Idempotent upsert, source runs and safe expiry | todo |  |
+| T06 | 1 Ingestion | Idempotent upsert, source runs and safe expiry | done | Final check on 61483e6. verify.sh passes: ruff, format, mypy strict on 43 files, migrations up/down/up, 178 tests. I read the whole diff since 12fd030 (ingest.sql, upsert.py, expire.py, runs.py, pool.py, the tests, DECISIONS #18-20, WHAT_BROKE). Acceptance tests 1-7 run run_board_ingest against real |
 | T07 | 1 Ingestion | Job queue, worker and daily schedule | todo |  |
 | T08 | 1 Ingestion | Rules extractor and field precedence | todo |  |
 | T09 | 1 Ingestion | ONNX embedder with pinned model files | todo |  |
