@@ -7,6 +7,7 @@ import signal
 import threading
 from datetime import UTC, datetime, timedelta
 
+import psycopg
 import pytest
 from psycopg import Connection
 from psycopg.rows import TupleRow
@@ -276,3 +277,68 @@ def test_worker_runs_due_scheduler_in_loop(db_pool: ConnectionPool[Connection[Tu
     # Scheduler fired once on cycle 1 and did NOT fire again on cycle 2; worker consumed the queued job.
     assert triggered == [datetime(2026, 12, 16, 1, 17, 0, tzinfo=UTC)]
     assert len(processed) == 1
+
+
+def test_lost_lock_rolls_back_handler_writes_and_skips_unowned_batch_jobs(
+    migrated_db_url: str,
+    db_pool: ConnectionPool[Connection[TupleRow]],
+) -> None:
+    with db_pool.connection() as conn, conn.transaction():
+        stolen_mid_run_id = enqueue_job(conn, kind="embed", dedupe_key="lost-mid-run")
+        assert stolen_mid_run_id is not None
+
+    def _handler_loses_lock(conn: Connection[TupleRow], job: ClaimedJob) -> None:
+        conn.execute("INSERT INTO lexeme_df (lexeme, ndoc) VALUES ('lost_lock_write', 1)")
+        with psycopg.connect(migrated_db_url, autocommit=True) as other_conn:
+            other_conn.execute("UPDATE jobs SET locked_by = 'other' WHERE id = %s", (job.id,))
+
+    registry = HandlerRegistry()
+    registry.register("embed", _handler_loses_lock)
+    worker = Worker(
+        db_pool,
+        registry=registry,
+        worker_id="worker-1",
+        queue_config=QueueConfig(batch_size=1, poll_interval_seconds=0.0),
+    )
+    assert worker.run_once() == 0
+
+    with db_pool.connection() as conn:
+        df_row = conn.execute("SELECT count(*) FROM lexeme_df WHERE lexeme = 'lost_lock_write'").fetchone()
+        assert df_row == (0,)
+        job_row = get_job(conn, stolen_mid_run_id)
+        assert job_row is not None
+        assert job_row.status == "running"
+        assert job_row.locked_by == "other"
+
+    # Also verify a job in a claimed batch whose lock is already stolen before it starts is never executed.
+    with db_pool.connection() as conn, conn.transaction():
+        conn.execute("DELETE FROM jobs")
+        first_id = enqueue_job(conn, kind="embed", dedupe_key="batch-1")
+        second_id = enqueue_job(conn, kind="embed", dedupe_key="batch-2")
+        assert first_id is not None and second_id is not None
+
+    executed_ids: list[int] = []
+
+    def _batch_handler(conn: Connection[TupleRow], job: ClaimedJob) -> None:
+        del conn
+        executed_ids.append(job.id)
+        if job.id == first_id:
+            with psycopg.connect(migrated_db_url, autocommit=True) as other_conn:
+                other_conn.execute("UPDATE jobs SET locked_by = 'other' WHERE id = %s", (second_id,))
+
+    reg_batch = HandlerRegistry()
+    reg_batch.register("embed", _batch_handler)
+    batch_worker = Worker(
+        db_pool,
+        registry=reg_batch,
+        worker_id="worker-1",
+        queue_config=QueueConfig(batch_size=2, poll_interval_seconds=0.0),
+    )
+    assert batch_worker.run_once() == 1
+    assert executed_ids == [first_id]
+
+    with db_pool.connection() as conn:
+        rec1 = get_job(conn, first_id)
+        rec2 = get_job(conn, second_id)
+        assert rec1 is not None and rec1.status == "done"
+        assert rec2 is not None and rec2.status == "running" and rec2.locked_by == "other"

@@ -25,6 +25,7 @@ from jobmatch.queue.jobs import (
     claim_jobs,
     complete_job,
     fail_job,
+    has_job_lock,
     release_job,
     release_worker_jobs,
     utc_now,
@@ -38,6 +39,15 @@ _SignalHandler = Callable[[int, FrameType | None], object] | int | None
 
 class UnknownJobKindError(KeyError):
     """Raised when no handler is registered for a requested job kind."""
+
+
+class _JobLockLostError(RuntimeError):
+    """Raised inside a job transaction when lock ownership is lost, forcing rollback."""
+
+    def __init__(self, job_id: int, phase: str) -> None:
+        super().__init__(f"Lock lost for job {job_id} ({phase})")
+        self.job_id = job_id
+        self.phase = phase
 
 
 def _unimplemented_handler(kind: str) -> JobHandler:
@@ -220,6 +230,7 @@ class Worker:
                     limit=self._queue_config.batch_size,
                     now=self._sql_now(),
                     lock_timeout_seconds=self._queue_config.lock_timeout_seconds,
+                    max_attempts=self._max_attempts_for(kind),
                 )
 
             if not claimed:
@@ -231,29 +242,44 @@ class Worker:
                     if self._stop_event.is_set():
                         break
                     with request_id_context():
-                        self._execute_one(job)
+                        if self._execute_one(job):
+                            processed += 1
                     remaining_ids.remove(job.id)
-                    processed += 1
             finally:
                 if remaining_ids:
                     self._release_remaining(remaining_ids)
 
         return processed
 
-    def _execute_one(self, job: ClaimedJob) -> None:
+    def _execute_one(self, job: ClaimedJob) -> bool:
         try:
             handler = self._registry.get(job.kind)
             with self._pool.connection() as conn, conn.transaction():
+                if not has_job_lock(conn, job.id, worker=self._worker_id):
+                    raise _JobLockLostError(job.id, "before_handler")
                 handler(conn, job)
-                completed = complete_job(conn, job.id, worker=self._worker_id)
+                if not complete_job(conn, job.id, worker=self._worker_id):
+                    raise _JobLockLostError(job.id, "on_complete")
             log_event(
                 "worker.job.completed",
                 job_id=job.id,
                 kind=job.kind,
                 attempts=job.attempts,
                 worker_id=self._worker_id,
-                lock_retained=completed,
+                lock_retained=True,
             )
+            return True
+        except _JobLockLostError as exc:
+            log_event(
+                "worker.job.lock_lost",
+                level=logging.WARNING,
+                job_id=job.id,
+                kind=job.kind,
+                attempts=job.attempts,
+                worker_id=self._worker_id,
+                phase=exc.phase,
+            )
+            return False
         except Exception as exc:
             with self._pool.connection() as conn, conn.transaction():
                 outcome = fail_job(
@@ -277,6 +303,7 @@ class Worker:
                 dead_lettered=outcome.dead_lettered if outcome is not None else None,
                 delay_seconds=outcome.delay_seconds if outcome is not None else None,
             )
+            return True
 
     def run(self, *, max_cycles: int | None = None, install_signals: bool = True) -> None:
         """Run the scheduler and queue consumer loop until stop is requested or max_cycles completes."""

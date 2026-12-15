@@ -17,6 +17,7 @@ Clock = Callable[[], datetime]
 JobStatus = Literal["queued", "running", "done", "dead"]
 
 DEFAULT_LOCK_TIMEOUT_SECONDS = 900
+DEFAULT_MAX_ATTEMPTS = 3
 _MAX_ERROR_LENGTH = 500
 
 
@@ -192,8 +193,9 @@ def claim_jobs(
     limit: int = 1,
     now: datetime | None = None,
     lock_timeout_seconds: int = DEFAULT_LOCK_TIMEOUT_SECONDS,
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
 ) -> list[ClaimedJob]:
-    """Claim up to `limit` due jobs of `kind`, reclaiming locks older than `lock_timeout_seconds`."""
+    """Claim up to `limit` due jobs of `kind`, dead-lettering exhausted stale locks and reclaiming active ones."""
     cleaned_kind = kind.strip()
     cleaned_worker = worker.strip()
     if not cleaned_kind:
@@ -204,14 +206,33 @@ def claim_jobs(
         raise ValueError("limit must be > 0")
     if lock_timeout_seconds <= 0:
         raise ValueError("lock_timeout_seconds must be > 0")
+    if max_attempts <= 0:
+        raise ValueError("max_attempts must be > 0")
 
     if now is None and lock_timeout_seconds == DEFAULT_LOCK_TIMEOUT_SECONDS:
+        conn.execute(
+            get_query("dead_letter_stale_jobs", "queue.sql"),
+            {
+                "kind": cleaned_kind,
+                "lock_timeout_seconds": lock_timeout_seconds,
+                "max_attempts": max_attempts,
+            },
+        )
         rows = conn.execute(
             get_query("claim_jobs", "key_queries.sql"),
             {"kind": cleaned_kind, "worker": cleaned_worker, "n": limit},
         ).fetchall()
     else:
         effective_now = ensure_utc(now) if now is not None else utc_now()
+        conn.execute(
+            get_query("dead_letter_stale_jobs_at", "queue.sql"),
+            {
+                "kind": cleaned_kind,
+                "now": effective_now,
+                "lock_timeout_seconds": lock_timeout_seconds,
+                "max_attempts": max_attempts,
+            },
+        )
         rows = conn.execute(
             get_query("claim_jobs_at", "queue.sql"),
             {
@@ -220,6 +241,7 @@ def claim_jobs(
                 "n": limit,
                 "now": effective_now,
                 "lock_timeout_seconds": lock_timeout_seconds,
+                "max_attempts": max_attempts,
             },
         ).fetchall()
 
@@ -232,6 +254,25 @@ def claim_jobs(
         )
         for row in rows
     ]
+
+
+def has_job_lock(
+    conn: Connection[TupleRow],
+    job_id: int,
+    *,
+    worker: str,
+) -> bool:
+    """Return True if `job_id` is currently running and locked by `worker`."""
+    if job_id <= 0:
+        raise ValueError("job_id must be > 0")
+    cleaned_worker = worker.strip()
+    if not cleaned_worker:
+        raise ValueError("worker must not be empty")
+    row = conn.execute(
+        get_query("has_job_lock", "queue.sql"),
+        {"job_id": job_id, "worker": cleaned_worker},
+    ).fetchone()
+    return row is not None
 
 
 def complete_job(

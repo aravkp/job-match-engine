@@ -304,3 +304,53 @@ def test_release_job_and_release_worker_jobs(db_conn: Connection[TupleRow]) -> N
     assert rec2.attempts == 0
     assert rec2.locked_at is None
     assert rec2.locked_by is None
+
+
+def test_poison_job_reclaimed_past_max_attempts_dead_letters(db_conn: Connection[TupleRow]) -> None:
+    clock = FakeClock(datetime(2026, 12, 16, 4, 0, 0, tzinfo=UTC))
+    job_id = enqueue_job(db_conn, kind="embed", dedupe_key="poison-embed-1", run_after=clock())
+    assert job_id is not None
+
+    claimed_attempts: list[int] = []
+    for step in range(12):
+        batch = claim_jobs(
+            db_conn,
+            kind="embed",
+            worker=f"oom-worker-{step}",
+            limit=1,
+            now=clock(),
+            max_attempts=3,
+        )
+        claimed_attempts.extend(item.attempts for item in batch)
+        clock.advance(timedelta(minutes=16))
+
+    assert claimed_attempts == [1, 2, 3]
+    rec = get_job(db_conn, job_id)
+    assert rec is not None
+    assert rec.status == "dead"
+    assert rec.attempts == 3
+    assert rec.locked_at is None
+    assert rec.locked_by is None
+    assert rec.last_error is not None
+
+
+def test_poison_job_dead_letters_with_db_now_path(db_conn: Connection[TupleRow]) -> None:
+    row = db_conn.execute(
+        """
+        INSERT INTO jobs (kind, dedupe_key, payload, status, attempts, locked_at, locked_by)
+        VALUES ('embed', 'poison-db-now', '{}', 'running', 3, now() - interval '20 minutes', 'dead-w')
+        RETURNING id
+        """
+    ).fetchone()
+    assert row is not None
+    job_id = int(row[0])
+
+    claimed = claim_jobs(db_conn, kind="embed", worker="live-w", limit=5, now=None, max_attempts=3)
+    assert claimed == []
+
+    rec = get_job(db_conn, job_id)
+    assert rec is not None
+    assert rec.status == "dead"
+    assert rec.attempts == 3
+    assert rec.locked_at is None
+    assert rec.locked_by is None
