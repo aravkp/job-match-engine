@@ -40,6 +40,7 @@ ingest:
   seconds_between_requests: 1.0     # per host
   expire_after_missing_runs: 2
   min_fetch_ratio_for_expiry: 0.5
+  user_agent_contact: https://github.com/aravkp/job-match-engine
 
 retrieval:
   candidates_per_retriever: 100

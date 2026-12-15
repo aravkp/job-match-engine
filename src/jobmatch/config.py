@@ -1,0 +1,206 @@
+"""Central configuration loader for config/limits.yaml and environment variables."""
+
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_LIMITS_PATH = PROJECT_ROOT / "config" / "limits.yaml"
+
+LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+GeminiTier = Literal["free", "paid"]
+BudgetMode = Literal["backfill", "steady"]
+
+
+class ModelLimits(BaseModel):
+    """Per-model rate limits and pricing from config/limits.yaml."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    rpm: int = Field(gt=0)
+    rpd: int = Field(gt=0)
+    input_tpm: int = Field(gt=0)
+    checked_on: date | None
+    paid_input_usd: float = Field(ge=0.0)
+    paid_output_usd: float = Field(ge=0.0)
+
+
+class PurposeBudgets(BaseModel):
+    """Daily request budget split across purposes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    extract: int = Field(ge=0)
+    agent: int = Field(ge=0)
+    judge: int = Field(ge=0)
+
+
+class BudgetsConfig(BaseModel):
+    """Budget profiles for backfill vs steady-state operation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    backfill: PurposeBudgets
+    steady: PurposeBudgets
+
+
+class LLMConfig(BaseModel):
+    """LLM model selection, limits, and daily budgets."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    default_model: str = Field(min_length=1)
+    judge_model: str | None
+    models: dict[str, ModelLimits] = Field(min_length=1)
+    rpd_reset_timezone: str = Field(min_length=1)
+    safety_margin: float = Field(gt=0.0, le=1.0)
+    budget_mode: BudgetMode
+    budgets: BudgetsConfig
+
+    @model_validator(mode="after")
+    def _validate_configured_models(self) -> LLMConfig:
+        if self.default_model not in self.models:
+            raise ValueError(f"llm.default_model '{self.default_model}' is missing from llm.models")
+        if self.judge_model is not None and self.judge_model not in self.models:
+            raise ValueError(f"llm.judge_model '{self.judge_model}' is missing from llm.models")
+        return self
+
+    @property
+    def default_model_limits(self) -> ModelLimits:
+        """Return limits for the configured default_model."""
+        return self.models[self.default_model]
+
+    def get_model_limits(self, model_name: str | None = None) -> ModelLimits:
+        """Look up limits for the given model name, or default_model when omitted."""
+        target = self.default_model if model_name is None else model_name
+        if target not in self.models:
+            raise KeyError(f"Model '{target}' not found in llm.models")
+        return self.models[target]
+
+    @property
+    def active_budgets(self) -> PurposeBudgets:
+        """Return the purpose budgets for the configured budget_mode."""
+        return self.budgets.backfill if self.budget_mode == "backfill" else self.budgets.steady
+
+
+class ExtractionConfig(BaseModel):
+    """Structured extraction parameters."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    batch_size: int = Field(gt=0)
+    max_chars_per_posting: int = Field(gt=0)
+    max_attempts: int = Field(gt=0)
+
+
+class AgentConfig(BaseModel):
+    """Agent loop and daily turn limits."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_model_calls_per_turn: int = Field(gt=0)
+    max_parallel_tool_calls: int = Field(gt=0)
+    history_turns: int = Field(ge=0)
+    max_turns_per_user_per_day: int = Field(gt=0)
+    max_user_message_chars: int = Field(gt=0)
+
+
+class IngestConfig(BaseModel):
+    """Ingestion schedule, politeness, and expiry thresholds."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    daily_cron_utc: str = Field(min_length=1)
+    seconds_between_requests: float = Field(ge=0.0)
+    expire_after_missing_runs: int = Field(gt=0)
+    min_fetch_ratio_for_expiry: float = Field(gt=0.0, le=1.0)
+    user_agent_contact: str = Field(min_length=1)
+
+
+class RetrievalConfig(BaseModel):
+    """Search, fusion, and reranking parameters."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    candidates_per_retriever: int = Field(gt=0)
+    rrf_k: int = Field(gt=0)
+    ef_search: int = Field(gt=0)
+    fts_max_df_ratio: float = Field(gt=0.0, le=1.0)
+    rerank_depth: int = Field(gt=0)
+    rerank_timeout_ms: int = Field(gt=0)
+    rerank_doc_tokens: int = Field(gt=0)
+
+
+class LimitsConfig(BaseModel):
+    """Typed representation of config/limits.yaml."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    llm: LLMConfig
+    extraction: ExtractionConfig
+    agent: AgentConfig
+    ingest: IngestConfig
+    retrieval: RetrievalConfig
+
+
+class Settings(BaseSettings):
+    """Environment-backed runtime settings."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    gemini_tier: GeminiTier = "free"
+    gemini_api_key: SecretStr | None = None
+    database_url: str | None = None
+    admin_api_key: SecretStr | None = None
+    public_base_url: str = "http://localhost:8000"
+    log_level: LogLevel = "INFO"
+
+    @field_validator("gemini_tier", mode="before")
+    @classmethod
+    def _normalize_gemini_tier(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _normalize_log_level(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().upper()
+        return value
+
+
+class AppConfig(BaseModel):
+    """Combined runtime settings and limits configuration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    settings: Settings
+    limits: LimitsConfig
+
+
+def load_limits(path: Path | None = None) -> LimitsConfig:
+    """Load and validate limits configuration from YAML."""
+    target = DEFAULT_LIMITS_PATH if path is None else path
+    if not target.is_file():
+        raise FileNotFoundError(f"Limits config file not found: {target}")
+    with target.open("r", encoding="utf-8") as handle:
+        raw: object = yaml.safe_load(handle)
+    if not isinstance(raw, dict):
+        raise ValueError(f"Expected mapping in limits config file: {target}")
+    return LimitsConfig.model_validate(raw)
+
+
+def load_config(limits_path: Path | None = None) -> AppConfig:
+    """Load environment settings and limits configuration together."""
+    return AppConfig(settings=Settings(), limits=load_limits(limits_path))
