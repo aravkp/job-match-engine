@@ -1,0 +1,26 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+node_modules/
+
+# model files and bulk data
+models/
+data/
+
+# Third-party posting text is not ours to republish: keep it out of the public repo
+eval/private/
+*.parquet
+
+# Your earlier project, copied in for Claude Code to read
+reference/
+
+# macOS
+.DS_Store
+
+# Autopilot run state, logs and screenshots (see AUTOPILOT.md)
+.autopilot/
+.playwright-mcp/

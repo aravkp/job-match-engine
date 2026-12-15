@@ -1,0 +1,51 @@
+# Every number that depends on a provider's free tier lives here, never in code.
+
+llm:
+  default_model: gemini-3.5-flash-lite
+  judge_model: null            # chosen in Phase 0; must be a different model family from default_model
+  models:
+    gemini-3.5-flash-lite:
+      # UNCONFIRMED: from third-party readings of AI Studio (Oct 2026). Google does not publish them.
+      # Replace with your own numbers: AI Studio > your project > rate limits.
+      rpm: 15
+      rpd: 500
+      input_tpm: 250000
+      checked_on: null         # fill in the date you read it
+      # Paid-tier prices in USD per million tokens, used only to report "what this would cost"
+      paid_input_usd: 0.30
+      paid_output_usd: 2.50
+  rpd_reset_timezone: America/Los_Angeles
+  safety_margin: 0.9           # use at most 90 percent of each limit
+
+  # Share of rpd per purpose. Switch to 'steady' when the first backfill is done.
+  budget_mode: backfill
+  budgets:
+    backfill: {extract: 350, agent: 60, judge: 40}
+    steady:   {extract: 100, agent: 300, judge: 50}
+
+extraction:
+  batch_size: 8                # compare 1 with 8 in the extraction eval before trusting 8
+  max_chars_per_posting: 6000
+  max_attempts: 3
+
+agent:
+  max_model_calls_per_turn: 4
+  max_parallel_tool_calls: 3
+  history_turns: 8
+  max_turns_per_user_per_day: 10
+  max_user_message_chars: 1000
+
+ingest:
+  daily_cron_utc: "17 1 * * *"
+  seconds_between_requests: 1.0     # per host
+  expire_after_missing_runs: 2
+  min_fetch_ratio_for_expiry: 0.5
+
+retrieval:
+  candidates_per_retriever: 100
+  rrf_k: 60
+  ef_search: 100
+  fts_max_df_ratio: 0.2             # drop query terms found in more than 20 percent of postings
+  rerank_depth: 40                  # lower it if the latency target is missed on the real host
+  rerank_timeout_ms: 2500
+  rerank_doc_tokens: 256

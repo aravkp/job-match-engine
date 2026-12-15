@@ -1,0 +1,33 @@
+# Decisions
+
+One entry per decision: what, why, what would change it. Claude Code adds entries here as the build goes on.
+
+| # | Decision | Why | Revisit if |
+|---|---|---|---|
+| 1 | `gemini-3.5-flash-lite` for all LLM work | Google's replacement for 2.5 Flash. [Supports function calling and structured outputs](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite) | Its own limits or quality are worse than 3.1 Flash-Lite |
+| 2 | `generate_content`, not the Interactions API | The loop and state stay in our code. The SDK still supports it | Google announces its removal. Newer docs lead with Interactions |
+| 3 | `final_answer` as a tool | Avoids relying on combined tools and JSON schema, which the docs name for other models | Phase 0 probe shows the combination works here |
+| 4 | Resumes are parsed locally with rules | Free-tier terms forbid personal information | Billing is on and users consent |
+| 5 | Postgres for data, vectors, full-text, queue and quota | One service to run, back up and explain | Measured limits at real load |
+| 6 | pgvector 1.0.0, `halfvec(384)`, partial index per model | Half the storage of `vector`; models can be swapped without downtime | HNSW recall against exact search is under 0.95 |
+| 7 | `bge-small-en-v1.5` | MIT licence, 384 dimensions, light on CPU | A challenger wins by more than noise on our test set |
+| 8 | `ms-marco-MiniLM-L6-v2` reranker | Small, Apache-2.0. One CPU benchmark took 2.2 s for 40 candidates, against 32.6 s for bge-reranker-v2-m3 | Phase 4 sweep |
+| 9 | RRF with k=60 | No training needed. The original paper found the exact k not critical | A weighted sum tuned on dev wins on test |
+| 10 | `bm25s` for the BM25 row | Real BM25 without a database extension | BM25 wins clearly; then consider `pg_textsearch` |
+| 11 | CI gate uses exact search on dev | HNSW rebuilds change results; using test for daily checks would spend it | |
+| 12 | Human labels are the only ground truth | LLM judging of an LLM-assisted system is circular. Soboroff (arXiv:2409.15133) argues against it | |
+| 13 | Eval harness written by hand, `ranx` for metrics | It is the point of the project | |
+| 14 | Jinja + HTMX pages inside the API | One container, works on phones, fits 512 MB. Streamlit is used only for the labelling app | |
+| 15 | Accounts are a random key | Nothing to leak, no email service needed | Users keep losing keys |
+
+## Phase 0 probe results
+
+| Probe | Result | Date |
+|---|---|---|
+| RPM / RPD / input TPM for `gemini-3.5-flash-lite` | TBD | |
+| Function calling returns a call and accepts its response | TBD | |
+| `response_json_schema` output validates with Pydantic | TBD | |
+| Tools and JSON schema together | TBD | |
+| Judge model returns valid JSON on 20 of 20 tries | TBD | |
+| Ashby job objects include `id` | TBD | |
+| Greenhouse list includes `first_published` | TBD | |

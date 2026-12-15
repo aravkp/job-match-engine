@@ -1,0 +1,14 @@
+# Copy to config/boards.yaml and fill with companies you would actually apply to.
+# The token is the last part of the careers page address:
+#   https://job-boards.greenhouse.io/<token>   https://jobs.ashbyhq.com/<token>   https://jobs.lever.co/<token>
+# `jobmatch boards check` calls each board once and reports dead tokens and posting counts.
+# Aim for 150-300 boards and roughly 20-30k postings. Flag companies that hire in India.
+
+greenhouse:
+  - {token: stripe, name: Stripe, hires_in_india: null}    # example; confirm with `boards check`
+ashby:
+  - {token: ramp, name: Ramp, hires_in_india: null}        # example; confirm with `boards check`
+lever:
+  - {token: REPLACE_ME, name: REPLACE_ME, hires_in_india: null, region: global}   # global | eu
+hn:
+  - {token: whoishiring, name: "Hacker News: Who is hiring"}

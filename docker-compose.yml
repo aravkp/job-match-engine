@@ -1,0 +1,64 @@
+# Local:  docker compose up -d db            (database only, while developing)
+#         docker compose up --build          (db + api + worker)
+# Server: docker compose --profile prod up -d --build    (adds HTTPS through Caddy)
+# The Dockerfile, Caddyfile and app code are created in the build phases, see PRD.md.
+
+services:
+  db:
+    image: pgvector/pgvector:1.0.0-pg17
+    environment:
+      POSTGRES_USER: jobmatch
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: jobmatch
+    command: >
+      postgres
+      -c shared_buffers=${PG_SHARED_BUFFERS:-512MB}
+      -c maintenance_work_mem=${PG_MAINTENANCE_WORK_MEM:-512MB}
+    shm_size: 1gb          # parallel HNSW builds need more than Docker's 64 MB default
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"   # never expose Postgres publicly
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jobmatch -d jobmatch"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  api:
+    build: .
+    command: uvicorn jobmatch.api.main:app --host 0.0.0.0 --port 8000
+    env_file: .env
+    environment: &dburl
+      DATABASE_URL: postgresql://jobmatch:${POSTGRES_PASSWORD}@db:5432/jobmatch
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+    restart: unless-stopped
+
+  worker:                       # queue consumer and daily scheduler
+    build: .
+    command: python -m jobmatch.worker
+    env_file: .env
+    environment: *dburl
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2
+    profiles: ["prod"]
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on: [api]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  caddy_data:

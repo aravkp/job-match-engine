@@ -1,0 +1,14 @@
+# Static exchange rates to INR, used only to make salary filters comparable.
+# Fill in from one public source and record the date. A currency left null gives an unknown salary.
+as_of: null
+source: null
+inr_per:
+  INR: 1
+  USD: null
+  EUR: null
+  GBP: null
+  SGD: null
+  CAD: null
+  AUD: null
+# Multipliers to annual pay
+periods: {hour: 2080, day: 260, week: 52, month: 12, year: 1}

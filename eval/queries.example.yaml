@@ -1,0 +1,29 @@
+# Format for eval/queries.yaml. YOU write these 40 (later 75) queries by hand, before looking at any
+# search results. These three only show the format. Do not let an AI write the real set.
+#
+# kind:  persona = a synthetic job seeker | adhoc = something typed in a search box | hard = a trap
+# split: dev = may be used for tuning | test = run only at milestones (docs/EVAL.md)
+
+- id: p001
+  kind: persona
+  split: dev
+  profile:                      # same shape as the Profile model
+    skills: [python, pytorch, sql]
+    years_experience: 0
+    seniority: [entry, intern]
+    locations: {countries: [IN], cities: [Bengaluru], remote_ok: true}
+    min_salary_inr: 800000
+  intent: "First ML engineering job after a 2026 CS degree"
+  notes: "Remote-US-only postings are grade 0: this person cannot take them."
+
+- id: a001
+  kind: adhoc
+  split: test
+  query: "llm evaluation engineer remote"
+  notes: "Must involve evaluating models. General QA or test engineering is at most grade 1."
+
+- id: h001
+  kind: hard
+  split: test
+  query: "C++ engineer, not embedded"
+  notes: "C# and C postings are a known failure mode; embedded roles are grade 0."
