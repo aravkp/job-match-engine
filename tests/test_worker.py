@@ -1,0 +1,278 @@
+"""Tests for jobmatch.worker: handler registry, consumer loop, backoff, and SIGTERM shutdown."""
+
+from __future__ import annotations
+
+import os
+import signal
+import threading
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from psycopg import Connection
+from psycopg.rows import TupleRow
+from psycopg_pool import ConnectionPool
+
+from jobmatch.config import QueueConfig
+from jobmatch.ingest.adapters.base import BoardConfig
+from jobmatch.ingest.runs import ensure_source
+from jobmatch.queue import ClaimedJob, DailyScheduler, enqueue_job, get_job
+from jobmatch.worker import (
+    DEFAULT_JOB_KINDS,
+    HandlerRegistry,
+    UnknownJobKindError,
+    Worker,
+    create_default_handler_registry,
+)
+
+
+class FakeClock:
+    """Mutable UTC clock for deterministic worker tests."""
+
+    def __init__(self, initial: datetime) -> None:
+        self.now = initial
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, delta: timedelta) -> datetime:
+        self.now = self.now + delta
+        return self.now
+
+
+def test_handler_registry_has_default_kinds_and_validates_registrations() -> None:
+    registry = create_default_handler_registry()
+    assert set(registry.kinds()) == set(DEFAULT_JOB_KINDS) == {"embed", "extract", "dedup"}
+
+    with pytest.raises(ValueError, match="already registered"):
+        registry.register("embed", lambda conn, job: None)
+
+    registry.register("embed", lambda conn, job: None, replace=True)
+    with pytest.raises(UnknownJobKindError):
+        registry.get("nonexistent")
+
+
+def test_worker_processes_registered_kinds_and_retries_until_dead_letter(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+) -> None:
+    clock = FakeClock(datetime(2026, 12, 16, 3, 0, 0, tzinfo=UTC))
+    handled: list[tuple[str, int]] = []
+    registry = HandlerRegistry()
+
+    def _ok_handler(kind: str) -> None:
+        del kind
+
+    def _handle_embed(conn: Connection[TupleRow], job: ClaimedJob) -> None:
+        del conn
+        handled.append(("embed", job.id))
+
+    def _handle_dedup(conn: Connection[TupleRow], job: ClaimedJob) -> None:
+        del conn
+        handled.append(("dedup", job.id))
+
+    def _always_fail_extract(conn: Connection[TupleRow], job: ClaimedJob) -> None:
+        # Also test that partial DB writes inside a failed handler roll back cleanly.
+        conn.execute("INSERT INTO lexeme_df (lexeme, ndoc) VALUES ('should_rollback', 1) ON CONFLICT DO NOTHING")
+        raise RuntimeError(f"boom on attempt {job.attempts}")
+
+    registry.register("embed", _handle_embed)
+    registry.register("dedup", _handle_dedup)
+    registry.register("extract", _always_fail_extract)
+
+    with db_pool.connection() as conn, conn.transaction():
+        embed_id = enqueue_job(conn, kind="embed", dedupe_key="e-1", run_after=clock())
+        dedup_id = enqueue_job(conn, kind="dedup", dedupe_key="d-1", run_after=clock())
+        extract_id = enqueue_job(conn, kind="extract", dedupe_key="x-1", run_after=clock())
+        assert embed_id is not None and dedup_id is not None and extract_id is not None
+
+    q_cfg = QueueConfig(
+        max_attempts=3,
+        lock_timeout_seconds=900,
+        base_backoff_seconds=10.0,
+        max_backoff_seconds=60.0,
+        poll_interval_seconds=0.0,
+        batch_size=10,
+    )
+    worker = Worker(
+        db_pool,
+        registry=registry,
+        worker_id="test-worker",
+        queue_config=q_cfg,
+        max_attempts_by_kind={"extract": 2},
+        clock=clock,
+    )
+
+    # Cycle 1: embed & dedup succeed; extract fails attempt 1 -> queued with +10s backoff.
+    assert worker.run_once() == 3
+    assert set(handled) == {("embed", embed_id), ("dedup", dedup_id)}
+
+    with db_pool.connection() as conn:
+        embed_rec = get_job(conn, embed_id)
+        dedup_rec = get_job(conn, dedup_id)
+        assert embed_rec is not None and embed_rec.status == "done"
+        assert dedup_rec is not None and dedup_rec.status == "done"
+        ex_1 = get_job(conn, extract_id)
+        assert ex_1 is not None
+        assert ex_1.status == "queued"
+        assert ex_1.attempts == 1
+        assert ex_1.run_after == clock() + timedelta(seconds=10)
+        rollback_check = conn.execute("SELECT count(*) FROM lexeme_df WHERE lexeme = 'should_rollback'").fetchone()
+        assert rollback_check == (0,)
+
+    # Before backoff expires: nothing claimed.
+    clock.advance(timedelta(seconds=9))
+    assert worker.run_once() == 0
+
+    # At +10s: attempt 2 fails -> dead-lettered because max_attempts_by_kind["extract"] == 2.
+    clock.advance(timedelta(seconds=1))
+    assert worker.run_once() == 1
+    with db_pool.connection() as conn:
+        ex_2 = get_job(conn, extract_id)
+        assert ex_2 is not None
+        assert ex_2.status == "dead"
+        assert ex_2.attempts == 2
+        assert ex_2.locked_at is None
+        assert ex_2.locked_by is None
+
+
+def test_sigterm_graceful_shutdown_leaves_no_claimed_job_locked(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+) -> None:
+    with db_pool.connection() as conn, conn.transaction():
+        job_ids = [enqueue_job(conn, kind="embed", dedupe_key=f"sigterm-{i}", payload={"i": i}) for i in range(3)]
+    assert all(jid is not None for jid in job_ids)
+    j1, j2, j3 = (jid for jid in job_ids if jid is not None)
+
+    started_first = threading.Event()
+    proceed_first = threading.Event()
+    processed_ids: list[int] = []
+
+    def _slow_embed(conn: Connection[TupleRow], job: ClaimedJob) -> None:
+        del conn
+        processed_ids.append(job.id)
+        if job.id == j1:
+            started_first.set()
+            assert proceed_first.wait(timeout=5.0)
+
+    registry = HandlerRegistry()
+    registry.register("embed", _slow_embed)
+    worker = Worker(
+        db_pool,
+        registry=registry,
+        worker_id="sigterm-worker",
+        queue_config=QueueConfig(batch_size=3, poll_interval_seconds=0.05),
+    )
+
+    def _send_sigterm() -> None:
+        assert started_first.wait(timeout=5.0)
+        os.kill(os.getpid(), signal.SIGTERM)
+        # Allow the active job to complete cleanly after SIGTERM was delivered.
+        proceed_first.set()
+
+    killer = threading.Thread(target=_send_sigterm)
+    killer.start()
+    prev_handler = signal.getsignal(signal.SIGTERM)
+    try:
+        worker.run(install_signals=True)
+    finally:
+        killer.join(timeout=5.0)
+    # Signal handler must be restored after Worker.run exits.
+    assert signal.getsignal(signal.SIGTERM) is prev_handler
+
+    assert worker.stop_requested is True
+    assert processed_ids == [j1]
+
+    with db_pool.connection() as conn:
+        locked_row = conn.execute(
+            "SELECT count(*) FROM jobs WHERE status = 'running' OR locked_at IS NOT NULL OR locked_by IS NOT NULL"
+        ).fetchone()
+        assert locked_row == (0,)
+
+        rec1 = get_job(conn, j1)
+        rec2 = get_job(conn, j2)
+        rec3 = get_job(conn, j3)
+        assert rec1 is not None and rec1.status == "done"
+        assert rec2 is not None and rec2.status == "queued" and rec2.attempts == 0
+        assert rec3 is not None and rec3.status == "queued" and rec3.attempts == 0
+
+
+def test_sigterm_while_idle_wakes_worker_and_base_exception_releases_active_job(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+) -> None:
+    # 1. Idle SIGTERM wakes the sleep wait immediately.
+    registry = HandlerRegistry()
+    registry.register("embed", lambda conn, job: None)
+    idle_worker = Worker(
+        db_pool,
+        registry=registry,
+        worker_id="idle-worker",
+        queue_config=QueueConfig(poll_interval_seconds=30.0),
+    )
+    timer = threading.Timer(0.05, lambda: os.kill(os.getpid(), signal.SIGTERM))
+    timer.start()
+    try:
+        idle_worker.run(install_signals=True)
+    finally:
+        timer.cancel()
+    assert idle_worker.stop_requested is True
+
+    # 2. If a handler exits via BaseException (e.g. KeyboardInterrupt), the active claim is still unlocked.
+    with db_pool.connection() as conn, conn.transaction():
+        job_id = enqueue_job(conn, kind="embed", dedupe_key="interrupt-1")
+        assert job_id is not None
+
+    def _interrupting_handler(conn: Connection[TupleRow], job: ClaimedJob) -> None:
+        del conn, job
+        raise KeyboardInterrupt("simulated abrupt interrupt")
+
+    reg2 = HandlerRegistry()
+    reg2.register("embed", _interrupting_handler)
+    interrupt_worker = Worker(db_pool, registry=reg2, worker_id="interrupt-worker")
+
+    with pytest.raises(KeyboardInterrupt):
+        interrupt_worker.run(max_cycles=1, install_signals=False)
+
+    with db_pool.connection() as conn:
+        locked_row = conn.execute(
+            "SELECT count(*) FROM jobs WHERE status = 'running' OR locked_at IS NOT NULL OR locked_by IS NOT NULL"
+        ).fetchone()
+        assert locked_row == (0,)
+        rec = get_job(conn, job_id)
+        assert rec is not None and rec.status == "queued" and rec.attempts == 0
+
+
+def test_worker_runs_due_scheduler_in_loop(db_pool: ConnectionPool[Connection[TupleRow]]) -> None:
+    clock = FakeClock(datetime(2026, 12, 16, 1, 17, 0, tzinfo=UTC))
+    scheduler = DailyScheduler("17 1 * * *", clock=clock)
+    triggered: list[datetime] = []
+
+    def _fake_ingest() -> None:
+        triggered.append(clock())
+        with db_pool.connection() as conn, conn.transaction():
+            source_id = ensure_source(conn, BoardConfig(kind="greenhouse", slug="examplecorp", name="Examplecorp"))
+            conn.execute(
+                """
+                INSERT INTO source_runs (source_id, started_at, finished_at, status, fetched)
+                VALUES (%s, %s, %s, 'success', 1)
+                """,
+                (source_id, clock(), clock()),
+            )
+            enqueue_job(conn, kind="extract", dedupe_key="sched-job-1", run_after=clock())
+
+    processed: list[int] = []
+    registry = HandlerRegistry()
+    registry.register("extract", lambda conn, job: processed.append(job.id))
+
+    worker = Worker(
+        db_pool,
+        registry=registry,
+        worker_id="sched-worker",
+        queue_config=QueueConfig(poll_interval_seconds=0.0),
+        clock=clock,
+        scheduler=scheduler,
+        ingest_runner=_fake_ingest,
+    )
+    worker.run(max_cycles=2, install_signals=False)
+
+    # Scheduler fired once on cycle 1 and did NOT fire again on cycle 2; worker consumed the queued job.
+    assert triggered == [datetime(2026, 12, 16, 1, 17, 0, tzinfo=UTC)]
+    assert len(processed) == 1
