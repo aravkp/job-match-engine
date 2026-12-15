@@ -14,7 +14,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from jobmatch.config import IngestConfig, load_limits
 from jobmatch.db.sql import get_query
 from jobmatch.ingest.adapters.base import BoardConfig
-from jobmatch.ingest.expire import ExpiryResult, SourceRunStatus, expire_missing_postings
+from jobmatch.ingest.expire import (
+    ExpiryResult,
+    SourceRunStatus,
+    count_active_postings,
+    expire_missing_postings,
+)
 from jobmatch.ingest.http import PoliteHttpClient
 from jobmatch.ingest.normalize import normalize_posting
 from jobmatch.ingest.registry import DEFAULT_REGISTRY, AdapterRegistry
@@ -257,14 +262,17 @@ def run_board_ingest(
         )
 
         with pool.connection() as conn, conn.transaction():
+            active_before = count_active_postings(conn, source_id=source_id)
             upsert_summary = upsert_postings(conn, source_id, normalized)
+            # The gate counts distinct postings: duplicate IDs in one fetch must not make it look complete.
             expiry = expire_missing_postings(
                 conn,
                 source_id=source_id,
                 run_id=opened_run.id,
                 run_started_at=opened_run.started_at,
                 run_status=run_status,
-                fetched=fetched,
+                fetched=upsert_summary.fetched,
+                active_before=active_before,
                 ingest_config=active_config,
             )
             finished_run = finish_source_run(

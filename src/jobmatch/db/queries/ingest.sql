@@ -55,3 +55,8 @@ INSERT INTO jobs (kind, dedupe_key, payload)
 VALUES (%(kind)s, %(dedupe_key)s, %(payload)s::jsonb)
 ON CONFLICT (kind, dedupe_key) WHERE status IN ('queued', 'running') DO NOTHING
 RETURNING id;
+
+-- name: count_active_postings
+SELECT count(*)
+FROM postings
+WHERE source_id = %(source_id)s AND status = 'active';

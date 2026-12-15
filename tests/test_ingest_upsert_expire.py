@@ -18,6 +18,7 @@ from jobmatch.config import IngestConfig, load_limits
 from jobmatch.db import get_query, load_queries
 from jobmatch.ingest import (
     BoardConfig,
+    BoardRunReport,
     PoliteHttpClient,
     create_default_registry,
     evaluate_expiry_gate,
@@ -109,6 +110,7 @@ def test_ingest_sql_queries_loadable() -> None:
         "record_run_expiry",
         "mark_missing_with_threshold",
         "enqueue_posting_job",
+        "count_active_postings",
     }
     assert set(queries.keys()) == expected
     for name in expected:
@@ -120,6 +122,7 @@ def test_evaluate_expiry_gate_unit() -> None:
         run_status="failed",
         fetched=10,
         previous_fetched=10,
+        active_before=0,
         min_fetch_ratio_for_expiry=0.5,
     ) == (False, "run_status_not_success", None)
 
@@ -127,6 +130,7 @@ def test_evaluate_expiry_gate_unit() -> None:
         run_status="partial",
         fetched=10,
         previous_fetched=10,
+        active_before=0,
         min_fetch_ratio_for_expiry=0.5,
     ) == (False, "run_status_not_success", None)
 
@@ -134,6 +138,7 @@ def test_evaluate_expiry_gate_unit() -> None:
         run_status="success",
         fetched=10,
         previous_fetched=None,
+        active_before=0,
         min_fetch_ratio_for_expiry=0.5,
     ) == (True, "first_successful_run", None)
 
@@ -141,6 +146,7 @@ def test_evaluate_expiry_gate_unit() -> None:
         run_status="success",
         fetched=5,
         previous_fetched=10,
+        active_before=0,
         min_fetch_ratio_for_expiry=0.5,
     ) == (True, "applied", 5)
 
@@ -148,6 +154,7 @@ def test_evaluate_expiry_gate_unit() -> None:
         run_status="success",
         fetched=4,
         previous_fetched=10,
+        active_before=0,
         min_fetch_ratio_for_expiry=0.5,
     ) == (False, "below_min_fetch_ratio", 5)
 
@@ -155,6 +162,7 @@ def test_evaluate_expiry_gate_unit() -> None:
         run_status="success",
         fetched=0,
         previous_fetched=None,
+        active_before=0,
         min_fetch_ratio_for_expiry=0.5,
     ) == (False, "empty_fetch", None)
 
@@ -162,6 +170,7 @@ def test_evaluate_expiry_gate_unit() -> None:
         run_status="success",
         fetched=0,
         previous_fetched=0,
+        active_before=0,
         min_fetch_ratio_for_expiry=0.5,
     ) == (False, "empty_fetch", None)
 
@@ -169,8 +178,58 @@ def test_evaluate_expiry_gate_unit() -> None:
         run_status="success",
         fetched=0,
         previous_fetched=5,
+        active_before=0,
         min_fetch_ratio_for_expiry=0.5,
     ) == (False, "below_min_fetch_ratio", 3)
+
+
+def test_evaluate_expiry_gate_compares_against_active_postings() -> None:
+    # No trusted run, but 10 postings already active (e.g. from partial runs): 1 is not enough.
+    assert evaluate_expiry_gate(
+        run_status="success",
+        fetched=1,
+        previous_fetched=None,
+        active_before=10,
+        min_fetch_ratio_for_expiry=0.5,
+    ) == (False, "below_min_fetch_ratio", 5)
+    assert evaluate_expiry_gate(
+        run_status="success",
+        fetched=5,
+        previous_fetched=None,
+        active_before=10,
+        min_fetch_ratio_for_expiry=0.5,
+    ) == (True, "applied", 5)
+    # A stale small trusted run does not vouch for a board that has grown since.
+    assert evaluate_expiry_gate(
+        run_status="success",
+        fetched=2,
+        previous_fetched=2,
+        active_before=10,
+        min_fetch_ratio_for_expiry=0.5,
+    ) == (False, "below_min_fetch_ratio", 5)
+    # The larger reference wins in the other direction too.
+    assert evaluate_expiry_gate(
+        run_status="success",
+        fetched=4,
+        previous_fetched=10,
+        active_before=3,
+        min_fetch_ratio_for_expiry=0.5,
+    ) == (False, "below_min_fetch_ratio", 5)
+    assert evaluate_expiry_gate(
+        run_status="success",
+        fetched=0,
+        previous_fetched=None,
+        active_before=4,
+        min_fetch_ratio_for_expiry=0.5,
+    ) == (False, "empty_fetch", 2)
+    with pytest.raises(ValueError, match="active_before"):
+        evaluate_expiry_gate(
+            run_status="success",
+            fetched=1,
+            previous_fetched=None,
+            active_before=-1,
+            min_fetch_ratio_for_expiry=0.5,
+        )
 
 
 def test_same_fixture_fetch_twice_is_idempotent_and_queues_no_jobs(
@@ -678,6 +737,7 @@ def test_upsert_and_mark_missing_reject_invalid_ids(
             run_started_at=datetime.now(UTC),
             run_status="success",
             fetched=0,
+            active_before=0,
         )
 
 
@@ -871,3 +931,156 @@ def test_ensure_source_error_does_not_stop_later_boards(
     assert reports[0].board.slug == "examplecorp"
     assert reports[0].run.status == "success"
     assert reports[0].run.inserted == 2
+
+
+class _ScriptedAdapter:
+    """Returns `valid` well-formed postings plus `bad` that fail normalisation, set per run."""
+
+    kind = "scripted"
+
+    def __init__(self) -> None:
+        self.valid = 0
+        self.bad = 0
+
+    def fetch_board(self, board: BoardConfig, client: PoliteHttpClient) -> list[RawPosting]:
+        del client
+        postings = [
+            RawPosting(
+                external_id=f"ok-{idx}",
+                url=f"https://example.invalid/{board.slug}/ok-{idx}",
+                title=f"SYNTHETIC Role {idx}",
+                company=board.name,
+                description=f"SYNTHETIC posting text number {idx}.",
+            )
+            for idx in range(self.valid)
+        ]
+        postings.extend(
+            RawPosting(
+                external_id=f"bad-{idx}",
+                url=f"https://example.invalid/{board.slug}/bad-{idx}",
+                title="<b> </b>",
+                company=board.name,
+                description="SYNTHETIC posting whose title is empty after HTML stripping.",
+            )
+            for idx in range(self.bad)
+        )
+        return postings
+
+
+def _scripted_run(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+    adapter: _ScriptedAdapter,
+    *,
+    valid: int,
+    bad: int,
+) -> BoardRunReport:
+    registry = create_default_registry()
+    registry.register(adapter)
+    board = BoardConfig(kind="scripted", slug="scripted-co", name="Scripted Co")
+    cfg = _fast_ingest_config()
+    adapter.valid = valid
+    adapter.bad = bad
+    with PoliteHttpClient(cfg) as client:
+        return run_board_ingest(db_pool, board, client=client, registry=registry, ingest_config=cfg)
+
+
+def _status_counts(db_pool: ConnectionPool[Connection[TupleRow]]) -> dict[str, int]:
+    with db_pool.connection() as conn:
+        rows = conn.execute("SELECT status, count(*) FROM postings GROUP BY status").fetchall()
+    return {str(status): int(count) for status, count in rows}
+
+
+def test_tiny_success_runs_after_only_partial_runs_expire_nothing(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+) -> None:
+    # Regression: with no trusted baseline the gate used to wave expiry through and lose 9 of 10.
+    adapter = _ScriptedAdapter()
+    for _ in range(2):
+        partial = _scripted_run(db_pool, adapter, valid=10, bad=1)
+        assert partial.run.status == "partial"
+        assert partial.run.expiry_skipped is True
+    assert _status_counts(db_pool) == {"active": 10}
+
+    for _ in range(2):
+        tiny = _scripted_run(db_pool, adapter, valid=1, bad=0)
+        assert tiny.run.status == "success"
+        assert tiny.run.expiry_skipped is True
+        assert tiny.run.expired == 0
+        assert tiny.expiry is not None
+        assert tiny.expiry.reason == "below_min_fetch_ratio"
+        assert tiny.expiry.previous_fetched is None
+        assert tiny.expiry.active_before == 10
+        assert tiny.expiry.min_required_fetched == 5
+
+    with db_pool.connection() as conn:
+        rows = conn.execute("SELECT status, missing_runs FROM postings").fetchall()
+    assert rows == [("active", 0)] * 10
+
+    # A believable full listing afterwards is trusted and expiry proceeds normally.
+    full = _scripted_run(db_pool, adapter, valid=9, bad=0)
+    assert full.run.status == "success"
+    assert full.run.expiry_skipped is False
+    assert full.expiry is not None and full.expiry.reason == "applied"
+    with db_pool.connection() as conn:
+        missing = conn.execute(
+            "SELECT external_id, status, missing_runs FROM postings WHERE missing_runs > 0"
+        ).fetchall()
+    assert missing == [("ok-9", "active", 1)]
+
+
+def test_tiny_success_after_growth_through_partial_runs_expires_nothing(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+) -> None:
+    # A small trusted baseline must not vouch for a board that has since grown through partial runs.
+    adapter = _ScriptedAdapter()
+    first = _scripted_run(db_pool, adapter, valid=2, bad=0)
+    assert first.run.status == "success" and first.run.expiry_skipped is False
+
+    grown = _scripted_run(db_pool, adapter, valid=10, bad=1)
+    assert grown.run.status == "partial"
+    assert _status_counts(db_pool) == {"active": 10}
+
+    for _ in range(2):
+        tiny = _scripted_run(db_pool, adapter, valid=2, bad=0)
+        assert tiny.run.status == "success"
+        assert tiny.run.expiry_skipped is True
+        assert tiny.expiry is not None
+        assert tiny.expiry.previous_fetched == 2
+        assert tiny.expiry.active_before == 10
+        assert tiny.expiry.reason == "below_min_fetch_ratio"
+    assert _status_counts(db_pool) == {"active": 10}
+
+
+def test_expiry_gate_counts_distinct_postings_not_duplicates(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+) -> None:
+    class _DuplicatingAdapter(_ScriptedAdapter):
+        kind = "duplicating"
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.copies = 1
+
+        def fetch_board(self, board: BoardConfig, client: PoliteHttpClient) -> list[RawPosting]:
+            return super().fetch_board(board, client) * self.copies
+
+    adapter = _DuplicatingAdapter()
+    registry = create_default_registry()
+    registry.register(adapter)
+    board = BoardConfig(kind="duplicating", slug="dup-co", name="Dup Co")
+    cfg = _fast_ingest_config()
+
+    def run(valid: int, copies: int) -> BoardRunReport:
+        adapter.valid = valid
+        adapter.copies = copies
+        with PoliteHttpClient(cfg) as client:
+            return run_board_ingest(db_pool, board, client=client, registry=registry, ingest_config=cfg)
+
+    assert run(10, 1).run.expiry_skipped is False
+    # 4 distinct postings listed 3 times each: 12 raw rows, but only 4 of 10 jobs are really there.
+    for _ in range(2):
+        shrunk = run(4, 3)
+        assert shrunk.run.fetched == 12
+        assert shrunk.run.expiry_skipped is True
+        assert shrunk.expiry is not None and shrunk.expiry.reason == "below_min_fetch_ratio"
+    assert _status_counts(db_pool) == {"active": 10}

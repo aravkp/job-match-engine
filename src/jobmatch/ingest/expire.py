@@ -27,6 +27,7 @@ class ExpiryResult(BaseModel):
     expiry_skipped: bool
     reason: str
     previous_fetched: int | None = Field(default=None, ge=0)
+    active_before: int = Field(ge=0)
     min_required_fetched: int | None = Field(default=None, ge=0)
     expired_ids: list[int] = Field(default_factory=list)
 
@@ -36,38 +37,55 @@ def evaluate_expiry_gate(
     run_status: SourceRunStatus,
     fetched: int,
     previous_fetched: int | None,
+    active_before: int,
     min_fetch_ratio_for_expiry: float,
 ) -> tuple[bool, str, int | None]:
-    """Decide whether expiry is safe to run and compute the minimum required fetch count."""
+    """Decide whether expiry is safe to run and compute the minimum required fetch count.
+
+    `fetched` is the number of distinct postings this run returned. `previous_fetched` is the fetch
+    count of the last trusted run (success, expiry applied), or None if there is none.
+    `active_before` is how many of this board's postings were active before this run's upsert.
+    The fetch must reach the ratio of the larger of the two references: the trusted run can be
+    stale or missing (for example after partial runs), and the active count can lag behind a board
+    that really shrank, so either one alone can let a short fetch expire most of a board.
+    """
     if fetched < 0:
         raise ValueError("fetched must be >= 0")
+    if previous_fetched is not None and previous_fetched < 0:
+        raise ValueError("previous_fetched must be >= 0")
+    if active_before < 0:
+        raise ValueError("active_before must be >= 0")
     if not (0.0 < min_fetch_ratio_for_expiry <= 1.0):
         raise ValueError("min_fetch_ratio_for_expiry must be in (0, 1]")
 
     if run_status != "success":
         return False, "run_status_not_success", None
 
+    reference = max(previous_fetched or 0, active_before)
+    threshold = float(reference) * min_fetch_ratio_for_expiry
+    min_required = math.ceil(threshold) if reference > 0 else None
+
     if fetched == 0:
-        min_required = (
-            math.ceil(float(previous_fetched) * min_fetch_ratio_for_expiry)
-            if previous_fetched is not None and previous_fetched > 0
-            else None
-        )
-        reason = "below_min_fetch_ratio" if min_required is not None else "empty_fetch"
+        # An empty listing is never trusted, even with nothing to compare against.
+        reason = "below_min_fetch_ratio" if previous_fetched else "empty_fetch"
         return False, reason, min_required
 
-    if previous_fetched is None:
+    if reference == 0:
+        # Nothing was active before this run, so marking missing postings cannot touch any row.
         return True, "first_successful_run", None
 
-    if previous_fetched < 0:
-        raise ValueError("previous_fetched must be >= 0")
-
-    threshold = float(previous_fetched) * min_fetch_ratio_for_expiry
-    min_required = math.ceil(threshold)
     if float(fetched) < threshold:
         return False, "below_min_fetch_ratio", min_required
 
     return True, "applied", min_required
+
+
+def count_active_postings(conn: Connection[TupleRow], *, source_id: int) -> int:
+    """Count the active postings of one source; call before the run's upsert to get `active_before`."""
+    row = conn.execute(get_query("count_active_postings", "ingest.sql"), {"source_id": source_id}).fetchone()
+    if row is None:
+        raise RuntimeError("count_active_postings returned no row")
+    return int(row[0])
 
 
 def _get_previous_successful_fetched(
@@ -115,9 +133,14 @@ def expire_missing_postings(
     run_started_at: datetime,
     run_status: SourceRunStatus,
     fetched: int,
+    active_before: int,
     ingest_config: IngestConfig | None = None,
 ) -> ExpiryResult:
-    """Apply safe missing-posting expiry for one board run, or skip and mark expiry_skipped."""
+    """Apply safe missing-posting expiry for one board run, or skip and mark expiry_skipped.
+
+    `fetched` must count distinct postings, and `active_before` must come from
+    `count_active_postings` taken before this run's upsert.
+    """
     if source_id <= 0:
         raise ValueError("source_id must be > 0")
     if run_id <= 0:
@@ -133,6 +156,7 @@ def expire_missing_postings(
         run_status=run_status,
         fetched=fetched,
         previous_fetched=previous_fetched,
+        active_before=active_before,
         min_fetch_ratio_for_expiry=config.min_fetch_ratio_for_expiry,
     )
 
@@ -148,6 +172,7 @@ def expire_missing_postings(
             reason=reason,
             fetched=fetched,
             previous_fetched=previous_fetched,
+            active_before=active_before,
             min_required_fetched=min_required,
         )
         return ExpiryResult(
@@ -155,6 +180,7 @@ def expire_missing_postings(
             expiry_skipped=True,
             reason=reason,
             previous_fetched=previous_fetched,
+            active_before=active_before,
             min_required_fetched=min_required,
             expired_ids=[],
         )
@@ -177,6 +203,7 @@ def expire_missing_postings(
         reason=reason,
         fetched=fetched,
         previous_fetched=previous_fetched,
+        active_before=active_before,
         expired_count=expired_count,
     )
     return ExpiryResult(
@@ -184,6 +211,7 @@ def expire_missing_postings(
         expiry_skipped=False,
         reason=reason,
         previous_fetched=previous_fetched,
+        active_before=active_before,
         min_required_fetched=min_required,
         expired_ids=expired_ids,
     )

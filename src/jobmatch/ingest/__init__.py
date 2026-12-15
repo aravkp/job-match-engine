@@ -9,7 +9,13 @@ from jobmatch.ingest.adapters import (
     LeverAdapter,
     SourceAdapter,
 )
-from jobmatch.ingest.expire import ExpiryResult, SourceRunStatus, evaluate_expiry_gate, expire_missing_postings
+from jobmatch.ingest.expire import (
+    ExpiryResult,
+    SourceRunStatus,
+    count_active_postings,
+    evaluate_expiry_gate,
+    expire_missing_postings,
+)
 from jobmatch.ingest.http import (
     DuplicateBoardFetchError,
     HttpFetchError,
@@ -76,6 +82,7 @@ __all__ = [
     "compute_content_hash",
     "create_default_registry",
     "ensure_source",
+    "count_active_postings",
     "evaluate_expiry_gate",
     "expire_missing_postings",
     "fail_source_run",
