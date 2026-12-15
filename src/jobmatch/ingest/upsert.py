@@ -1,0 +1,147 @@
+"""Idempotent posting upsert and conditional embed/extract job enqueueing."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+
+from psycopg import Connection
+from psycopg.rows import TupleRow
+from pydantic import BaseModel, ConfigDict, Field
+
+from jobmatch.db.sql import get_query
+from jobmatch.models.posting import NormalizedPosting
+
+ENQUEUE_JOB_KINDS: tuple[str, ...] = ("extract", "embed")
+
+
+class UpsertResult(BaseModel):
+    """Outcome of upserting one normalised posting and enqueueing follow-up jobs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    posting_id: int = Field(gt=0)
+    is_new: bool
+    is_changed: bool
+    jobs_enqueued: int = Field(ge=0)
+
+
+class BatchUpsertSummary(BaseModel):
+    """Aggregated counts for a batch of normalised postings upserted in one run."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    fetched: int = Field(ge=0)
+    inserted: int = Field(ge=0)
+    changed: int = Field(ge=0)
+    unchanged: int = Field(ge=0)
+    jobs_enqueued: int = Field(ge=0)
+    results: list[UpsertResult]
+
+
+def _enqueue_follow_up_jobs(
+    conn: Connection[TupleRow],
+    *,
+    posting_id: int,
+    content_hash_hex: str,
+) -> int:
+    enqueue_sql = get_query("enqueue_posting_job", "ingest.sql")
+    dedupe_key = f"posting:{posting_id}:{content_hash_hex}"
+    payload = json.dumps(
+        {"posting_id": posting_id, "content_hash": content_hash_hex},
+        separators=(",", ":"),
+    )
+    enqueued = 0
+    for kind in ENQUEUE_JOB_KINDS:
+        row = conn.execute(
+            enqueue_sql,
+            {"kind": kind, "dedupe_key": dedupe_key, "payload": payload},
+        ).fetchone()
+        if row is not None:
+            enqueued += 1
+    return enqueued
+
+
+def upsert_posting(
+    conn: Connection[TupleRow],
+    source_id: int,
+    posting: NormalizedPosting,
+) -> UpsertResult:
+    """Upsert one posting on (source_id, external_id), advancing last_seen_at and queueing jobs if needed."""
+    if source_id <= 0:
+        raise ValueError("source_id must be > 0")
+
+    upsert_sql = get_query("upsert_posting")
+    row = conn.execute(
+        upsert_sql,
+        {
+            "source_id": source_id,
+            "external_id": posting.external_id,
+            "url": posting.url,
+            "apply_url": posting.apply_url,
+            "title": posting.title,
+            "company": posting.company,
+            "company_norm": posting.company_norm,
+            "location_raw": posting.location_raw,
+            "description": posting.description,
+            "posted_at": posting.posted_at,
+            "content_hash": posting.content_hash,
+        },
+    ).fetchone()
+    if row is None:
+        raise RuntimeError(f"upsert_posting returned no row for source_id={source_id}")
+
+    posting_id = int(row[0])
+    is_new = bool(row[1])
+    is_changed = bool(row[2])
+
+    jobs_enqueued = 0
+    if is_new or is_changed:
+        jobs_enqueued = _enqueue_follow_up_jobs(
+            conn,
+            posting_id=posting_id,
+            content_hash_hex=posting.content_hash_hex,
+        )
+
+    return UpsertResult(
+        posting_id=posting_id,
+        is_new=is_new,
+        is_changed=is_changed,
+        jobs_enqueued=jobs_enqueued,
+    )
+
+
+def upsert_postings(
+    conn: Connection[TupleRow],
+    source_id: int,
+    postings: Sequence[NormalizedPosting],
+) -> BatchUpsertSummary:
+    """Upsert a sequence of normalised postings for one source and summarise counts."""
+    if source_id <= 0:
+        raise ValueError("source_id must be > 0")
+
+    results: list[UpsertResult] = []
+    inserted = 0
+    changed = 0
+    unchanged = 0
+    jobs_enqueued = 0
+
+    for posting in postings:
+        result = upsert_posting(conn, source_id, posting)
+        results.append(result)
+        jobs_enqueued += result.jobs_enqueued
+        if result.is_new:
+            inserted += 1
+        elif result.is_changed:
+            changed += 1
+        else:
+            unchanged += 1
+
+    return BatchUpsertSummary(
+        fetched=len(postings),
+        inserted=inserted,
+        changed=changed,
+        unchanged=unchanged,
+        jobs_enqueued=jobs_enqueued,
+        results=results,
+    )

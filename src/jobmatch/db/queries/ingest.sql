@@ -1,0 +1,56 @@
+-- SQL statements for source_runs lifecycle, job enqueueing, and configurable expiry.
+-- Placeholders are psycopg named style.
+
+-- name: ensure_source
+INSERT INTO sources (kind, board_token, display_name, enabled)
+VALUES (%(kind)s, %(board_token)s, %(display_name)s, %(enabled)s)
+ON CONFLICT (kind, board_token) DO UPDATE SET
+    display_name = EXCLUDED.display_name,
+    enabled = EXCLUDED.enabled
+RETURNING id;
+
+-- name: open_source_run
+INSERT INTO source_runs (source_id, status)
+VALUES (%(source_id)s, 'running')
+RETURNING id, source_id, started_at, finished_at, status, fetched, inserted, changed, expired, expiry_skipped, error;
+
+-- name: finish_source_run
+UPDATE source_runs
+SET finished_at = now(),
+    status = %(status)s,
+    fetched = %(fetched)s,
+    inserted = %(inserted)s,
+    changed = %(changed)s,
+    expired = %(expired)s,
+    expiry_skipped = %(expiry_skipped)s,
+    error = %(error)s
+WHERE id = %(run_id)s
+RETURNING id, source_id, started_at, finished_at, status, fetched, inserted, changed, expired, expiry_skipped, error;
+
+-- name: get_previous_successful_run
+SELECT id, fetched, started_at
+FROM source_runs
+WHERE source_id = %(source_id)s
+  AND status = 'success'
+  AND id <> %(current_run_id)s
+ORDER BY started_at DESC, id DESC
+LIMIT 1;
+
+-- name: record_run_expiry
+UPDATE source_runs
+SET expired = %(expired)s,
+    expiry_skipped = %(expiry_skipped)s
+WHERE id = %(run_id)s;
+
+-- name: mark_missing_with_threshold
+UPDATE postings SET
+    missing_runs = missing_runs + 1,
+    status = CASE WHEN missing_runs + 1 >= %(expire_after_missing_runs)s THEN 'expired' ELSE status END
+WHERE source_id = %(source_id)s AND status = 'active' AND last_seen_at < %(run_started_at)s
+RETURNING id, status;
+
+-- name: enqueue_posting_job
+INSERT INTO jobs (kind, dedupe_key, payload)
+VALUES (%(kind)s, %(dedupe_key)s, %(payload)s::jsonb)
+ON CONFLICT (kind, dedupe_key) WHERE status IN ('queued', 'running') DO NOTHING
+RETURNING id;
