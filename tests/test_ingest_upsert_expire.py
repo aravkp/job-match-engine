@@ -151,6 +151,27 @@ def test_evaluate_expiry_gate_unit() -> None:
         min_fetch_ratio_for_expiry=0.5,
     ) == (False, "below_min_fetch_ratio", 5)
 
+    assert evaluate_expiry_gate(
+        run_status="success",
+        fetched=0,
+        previous_fetched=None,
+        min_fetch_ratio_for_expiry=0.5,
+    ) == (False, "empty_fetch", None)
+
+    assert evaluate_expiry_gate(
+        run_status="success",
+        fetched=0,
+        previous_fetched=0,
+        min_fetch_ratio_for_expiry=0.5,
+    ) == (False, "empty_fetch", None)
+
+    assert evaluate_expiry_gate(
+        run_status="success",
+        fetched=0,
+        previous_fetched=5,
+        min_fetch_ratio_for_expiry=0.5,
+    ) == (False, "below_min_fetch_ratio", 3)
+
 
 def test_same_fixture_fetch_twice_is_idempotent_and_queues_no_jobs(
     db_pool: ConnectionPool[Connection[TupleRow]],
@@ -658,3 +679,195 @@ def test_upsert_and_mark_missing_reject_invalid_ids(
             run_status="success",
             fetched=0,
         )
+
+
+def test_consecutive_empty_fetches_do_not_poison_baseline_or_expire(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+) -> None:
+    five_jobs = _greenhouse_payload_subset(5)
+    empty_payload = _greenhouse_payload_subset(0)
+    board = BoardConfig(kind="greenhouse", slug="examplecorp", name="Examplecorp")
+    url = "https://boards-api.greenhouse.io/v1/boards/examplecorp/jobs?content=true"
+    cfg = _fast_ingest_config()
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(url).mock(return_value=httpx.Response(200, json=five_jobs))
+        with PoliteHttpClient(cfg) as client:
+            first = run_board_ingest(db_pool, board, client=client, ingest_config=cfg)
+    assert first.run.status == "success"
+    assert first.run.inserted == 5
+    assert first.run.expiry_skipped is False
+
+    for _ in range(4):
+        with respx.mock(assert_all_called=True) as mock:
+            mock.get(url).mock(return_value=httpx.Response(200, json=empty_payload))
+            with PoliteHttpClient(cfg) as client:
+                empty_run = run_board_ingest(db_pool, board, client=client, ingest_config=cfg)
+        assert empty_run.run.status == "success"
+        assert empty_run.run.fetched == 0
+        assert empty_run.run.expiry_skipped is True
+        assert empty_run.run.expired == 0
+        assert empty_run.expiry is not None
+        assert empty_run.expiry.reason == "below_min_fetch_ratio"
+        assert empty_run.expiry.previous_fetched == 5
+
+    with db_pool.connection() as conn:
+        rows = conn.execute("SELECT status, missing_runs FROM postings ORDER BY external_id").fetchall()
+    assert rows == [("active", 0)] * 5
+
+
+def test_repeated_40_percent_fetches_do_not_poison_baseline_or_expire(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+) -> None:
+    ten_jobs = _greenhouse_payload_subset(10)
+    four_jobs = _greenhouse_payload_subset(4)
+    board = BoardConfig(kind="greenhouse", slug="examplecorp", name="Examplecorp")
+    url = "https://boards-api.greenhouse.io/v1/boards/examplecorp/jobs?content=true"
+    cfg = _fast_ingest_config()
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(url).mock(return_value=httpx.Response(200, json=ten_jobs))
+        with PoliteHttpClient(cfg) as client:
+            first = run_board_ingest(db_pool, board, client=client, ingest_config=cfg)
+    assert first.run.status == "success"
+    assert first.run.inserted == 10
+    assert first.run.expiry_skipped is False
+
+    for _ in range(4):
+        with respx.mock(assert_all_called=True) as mock:
+            mock.get(url).mock(return_value=httpx.Response(200, json=four_jobs))
+            with PoliteHttpClient(cfg) as client:
+                shrunk_run = run_board_ingest(db_pool, board, client=client, ingest_config=cfg)
+        assert shrunk_run.run.status == "success"
+        assert shrunk_run.run.fetched == 4
+        assert shrunk_run.run.expiry_skipped is True
+        assert shrunk_run.run.expired == 0
+        assert shrunk_run.expiry is not None
+        assert shrunk_run.expiry.reason == "below_min_fetch_ratio"
+        assert shrunk_run.expiry.previous_fetched == 10
+
+    with db_pool.connection() as conn:
+        rows = conn.execute("SELECT status, missing_runs FROM postings ORDER BY external_id").fetchall()
+    assert rows == [("active", 0)] * 10
+
+
+def test_empty_fetch_after_partial_run_without_trusted_baseline_does_not_expire(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+) -> None:
+    class _SwitchableAdapter:
+        kind = "switchable"
+
+        def __init__(self) -> None:
+            self.return_empty = False
+
+        def fetch_board(self, board: BoardConfig, client: PoliteHttpClient) -> list[RawPosting]:
+            if self.return_empty:
+                del client
+                return []
+            return _PartialNormalizationAdapter().fetch_board(board, client)
+
+    adapter = _SwitchableAdapter()
+    registry = create_default_registry()
+    registry.register(adapter)
+    board = BoardConfig(kind="switchable", slug="partial-then-empty", name="Partial Co")
+    cfg = _fast_ingest_config()
+
+    with PoliteHttpClient(cfg) as client:
+        partial_run = run_board_ingest(db_pool, board, client=client, registry=registry, ingest_config=cfg)
+    assert partial_run.run.status == "partial"
+    assert partial_run.run.inserted == 1
+    assert partial_run.run.expiry_skipped is True
+
+    adapter.return_empty = True
+    for _ in range(3):
+        with PoliteHttpClient(cfg) as client:
+            empty_run = run_board_ingest(db_pool, board, client=client, registry=registry, ingest_config=cfg)
+        assert empty_run.run.status == "success"
+        assert empty_run.run.fetched == 0
+        assert empty_run.run.expiry_skipped is True
+        assert empty_run.run.expired == 0
+        assert empty_run.expiry is not None
+        assert empty_run.expiry.reason == "empty_fetch"
+
+    with db_pool.connection() as conn:
+        rows = conn.execute("SELECT external_id, status, missing_runs FROM postings").fetchall()
+    assert rows == [("ok-1", "active", 0)]
+
+
+def test_duplicate_external_id_in_single_fetch_is_deduped_and_idempotent(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+) -> None:
+    class _DuplicateIdAdapter:
+        kind = "dupid"
+
+        def fetch_board(self, board: BoardConfig, client: PoliteHttpClient) -> list[RawPosting]:
+            del client
+            return [
+                RawPosting(
+                    external_id="dup-1",
+                    url=f"https://example.invalid/{board.slug}/dup-1",
+                    title="SYNTHETIC Duplicate Role",
+                    company=board.name,
+                    description="SYNTHETIC first version of description.",
+                ),
+                RawPosting(
+                    external_id="dup-1",
+                    url=f"https://example.invalid/{board.slug}/dup-1",
+                    title="SYNTHETIC Duplicate Role",
+                    company=board.name,
+                    description="SYNTHETIC second version of description.",
+                ),
+            ]
+
+    registry = create_default_registry()
+    registry.register(_DuplicateIdAdapter())
+    board = BoardConfig(kind="dupid", slug="dupco", name="Dup Co")
+    cfg = _fast_ingest_config()
+
+    with PoliteHttpClient(cfg) as client:
+        first = run_board_ingest(db_pool, board, client=client, registry=registry, ingest_config=cfg)
+    assert first.run.status == "success"
+    assert first.run.inserted == 1
+    assert first.run.changed == 0
+    assert first.jobs_enqueued == 2
+
+    with PoliteHttpClient(cfg) as client:
+        second = run_board_ingest(db_pool, board, client=client, registry=registry, ingest_config=cfg)
+    assert second.run.status == "success"
+    assert second.run.inserted == 0
+    assert second.run.changed == 0
+    assert second.jobs_enqueued == 0
+
+
+def test_ensure_source_error_does_not_stop_later_boards(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import jobmatch.ingest.runs as runs_module
+
+    real_ensure_source = runs_module.ensure_source
+
+    def flaky_ensure_source(conn: Connection[TupleRow], board: BoardConfig) -> int:
+        if board.slug == "broken-db":
+            raise RuntimeError("SYNTHETIC ensure_source failure")
+        return real_ensure_source(conn, board)
+
+    monkeypatch.setattr(runs_module, "ensure_source", flaky_ensure_source)
+
+    gh_payload = _load_json("greenhouse.json")
+    gh_url = "https://boards-api.greenhouse.io/v1/boards/examplecorp/jobs?content=true"
+    cfg = _fast_ingest_config()
+    boards = [
+        BoardConfig(kind="greenhouse", slug="broken-db", name="Broken DB Co"),
+        BoardConfig(kind="greenhouse", slug="examplecorp", name="Examplecorp"),
+    ]
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(gh_url).mock(return_value=httpx.Response(200, json=gh_payload))
+        with PoliteHttpClient(cfg) as client:
+            reports = run_boards_ingest(db_pool, boards, client=client, ingest_config=cfg)
+
+    assert len(reports) == 1
+    assert reports[0].board.slug == "examplecorp"
+    assert reports[0].run.status == "success"
+    assert reports[0].run.inserted == 2
