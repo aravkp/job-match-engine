@@ -1,6 +1,6 @@
 # Build autopilot
 
-PRD.md phases 0-8, turned into 39 tasks that Claude works through with nobody present. Written 16 December 2026.
+PRD.md phases 0-8, turned into 31 tasks that Claude works through with nobody present. Written 16 December 2026.
 
     cd ~/job-match-engine-autopilot && autopilot/start.sh     # run until nothing is left
     autopilot/start.sh --once                                # one task, then stop
@@ -37,13 +37,16 @@ none of the Claude allowance and sends the code it reads to Google. The same lim
 | Build, attempts 1 and 2 | agy (every task is marked `"builder": "agy"`) | none |
 | Gate before any check | the runner reruns `verify.sh` itself; a failing tree goes back to the builder | none |
 | Pre-check | agy, with the verifier's instructions; a fail goes back to the builder with notes | none |
-| Final check | Claude Opus, only for work agy passed; decides every pass | one session |
+| Final check | Claude, only for work agy passed; decides every pass. Sonnet for routine tasks (`"verifier": "sonnet"`), Opus for the rest | one session |
 | Build, attempt 3 | Claude Opus, only after agy failed twice | one session |
 
 So a task agy gets right costs one Claude session (the final check). When agy is out of quota or fails to start, it
 rests for 30 minutes and the runner waits instead of building on Claude (`AGY_FALLBACK=claude` changes that); checks
 during that time go straight to the Claude verifier. If agy says a task is blocked, Claude gets the next attempt,
-because agy's permissions are tighter. `"model": "sonnet"` in a task only applies when Claude builds a first attempt,
+because agy's permissions are tighter. Routine tasks (setup, adapters, queue, rules extractor, embedder, ingest command, pages, Docker files, labeller,
+rerank and recall sweep, benchmark, metrics and MCP) are checked by Sonnet. Everything touching ranking honesty, the eval,
+expiry, dedup, LLM, agent and privacy is checked by Opus, and so are redaction (T04) and the API with auth (T13).
+`"model": "sonnet"` in a task only applies when Claude builds a first attempt,
 which happens only with `NO_AGY=1` or `AGY_FALLBACK=claude`. Other settings: `AGY_BUILD_ATTEMPTS` (default 2),
 `NO_AGY_PRECHECK=1`, `MAX_AGY_WAITS` (default 24).
 
@@ -61,15 +64,18 @@ author-owned file changes. Those steps wait in the release queue.
 
 | Phase | Tasks |
 |---|---|
-| 0. Setup and probes | T01-T04 |
-| 1. Ingestion | T05-T13 |
-| 2. Search, deploy files | T14-T18 |
-| 3. Eval v0 tooling | T19-T22 |
-| 4. Rerank and CI gate | T23-T25 |
-| 5. LLM extraction | T26-T29 |
-| 6. Profiles and privacy | T30-T32 |
-| 7. Agent | T33-T35 |
-| 8. Scale and launch | T36-T39 |
+| 0. Setup and probes | T01-T03 |
+| 1. Ingestion | T04-T11 |
+| 2. Search, deploy files | T12-T15 |
+| 3. Eval v0 tooling | T16-T18 |
+| 4. Rerank and CI gate | T19-T20 |
+| 5. LLM extraction | T21-T23 |
+| 6. Profiles and privacy | T24-T25 |
+| 7. Agent | T26-T28 |
+| 8. Scale and launch | T29-T31 |
+
+Related small tasks are merged (31 rather than 39) so there are fewer sessions to start and fewer final checks. A merged
+task's spec is split into PART 1, PART 2.
 
 Each phase's last task writes `autopilot/evidence/phase-N.md`: the exit checks with evidence or "needs the author", what
 is uncertain, and three interviewer questions. Answer those yourself before you merge the phase.
@@ -103,17 +109,17 @@ To change one, edit it here before the task runs.
   `config/boards.yaml` are yours; until you fill them, salaries in other currencies stay unknown and ingestion has no boards.
 - **D8 Dependencies.** Expected set: fastapi, uvicorn, psycopg (binary, pool), alembic with sqlalchemy (migrations only),
   pydantic, pydantic-settings, typer, httpx, jinja2, onnxruntime, tokenizers, numpy, pyarrow, ranx, bm25s, datasketch,
-  google-genai, a pure-Python PDF parser, streamlit (labeller group), mcp (T38); respx and pytest for tests. No torch, no
+  google-genai, a pure-Python PDF parser, streamlit (labeller group), mcp (T30); respx and pytest for tests. No torch, no
   agent framework, no Redis or Celery. Anything that is new infrastructure needs your approved DECISIONS entry, so the
   task blocks instead.
 - **D9 Reference project.** `reference/argument-cartographer/` is not here, so sessions write the LLM client, cache and
-  parser registry fresh. Copy it in before T26 if you want them to adapt it.
+  parser registry fresh. Copy it in before T21 if you want them to adapt it.
 - **D10 Labels and evals.** Code that needs your queries, labels, scenarios or baseline stops with a message naming the
   file. Sessions never run the test split.
 
 ## Only you can do these
 
-1. Put real AI Studio limits and the date in `config/limits.yaml`; run the probe scripts (T04) and paste results into
+1. Put real AI Studio limits and the date in `config/limits.yaml`; run the probe scripts (T03) and paste results into
    `docs/DECISIONS.md`.
 2. Fill `config/boards.yaml` (150-300 boards, India hirers marked) and `config/fx.yaml`; run `jobmatch boards check`
    and `make ingest`; eyeball 10 postings per source; check 50 dedup pairs into `eval/labels/dedup_pairs.csv`.

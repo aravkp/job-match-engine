@@ -2,7 +2,7 @@
 
 Finished work that a person has to switch on. Nothing here is applied automatically. Each step gives what it is, the
 exact command or click-path, the risk and the rollback. Sessions add steps at the end, saying where each belongs in
-the order. T39 tidies everything into one ordered list.
+the order. T31 tidies everything into one ordered list.
 
 ## Facts every step relies on
 

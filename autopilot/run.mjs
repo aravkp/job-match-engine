@@ -108,9 +108,9 @@ function session(task, role, engine, resume) {
   for (const k of Object.keys(env)) if (k === 'CLAUDECODE' || (k.startsWith('CLAUDE_CODE_') && k !== 'CLAUDE_CODE_OAUTH_TOKEN') || k.startsWith('CMUX_')) delete env[k];
   // No real keys, tokens or database in a session: hard rule 1 and 5 hold because the means are absent.
   for (const k of ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'EVAL_DATA_TOKEN', 'EVAL_DATA_REPO', 'DATABASE_URL', 'GITHUB_TOKEN', 'GH_TOKEN', 'POSTGRES_PASSWORD', 'ADMIN_API_KEY']) delete env[k];
-  // Routine tasks are built on Sonnet to save usage. Opus always does the checking, and takes over a
-  // build that has already failed once, because repeated retries cost more than they save.
-  const model = role === 'builder' && get(task.id).attempts === 0 ? task.model ?? 'opus' : 'opus';
+  // A Claude build is a rebuild after agy failed, so it runs on Opus (task.model applies only to a Claude first attempt,
+  // with NO_AGY or AGY_FALLBACK=claude). The final check runs on task.verifier: Sonnet for routine tasks, else Opus.
+  const model = role === 'builder' ? (get(task.id).attempts === 0 ? task.model ?? 'opus' : 'opus') : task.verifier ?? 'opus';
   if (agy && !agyGuardWorks(env)) return Promise.resolve({ failed: true, text: 'the agy guard did not answer correctly, so agy was not started' });
   const args = agy ? ['-p', prompt, ...(resume ? ['--conversation', resume] : []), '--model', AGY_MODEL, '--mode', 'auto', '--settings', AGY_SETTINGS, '--disable-slash-commands', '--output-format', 'json'] : ['-p', prompt, '--agent', agent, '--model', model, '--effort', 'high', '--permission-mode', 'auto', '--strict-mcp-config', '--mcp-config', 'autopilot/mcp.json',
     // Token savers: no skill listings (resent every turn), compact at 200k, no nested agents.

@@ -6,7 +6,7 @@
       "agent": "jm-builder",
       "deps": [],
       "title": "Project skeleton, config, logging, Makefile",
-      "spec": "Read CLAUDE.md, PRD.md sections 6-8 and docs/ARCHITECTURE.md (modules). Create the uv project: Python 3.12 (`uv python pin 3.12`), src layout, package `jobmatch`, console script `jobmatch` (Typer). Dev group: ruff, mypy, pytest, respx, types-PyYAML and whatever stubs mypy needs. Ruff: line length 120, rules E,F,I,UP,B,SIM,S (assert allowed in tests), ruff format, Python files only: this ruff version also formats code blocks in Markdown, so exclude *.md (docs are prose, not code to reformat). Mypy strict over src and tests, with the pydantic plugin. `src/jobmatch/config.py` is the only place that reads config/*.yaml and the environment (pydantic-settings): typed models for every section of config/limits.yaml, model limits looked up by the name in `llm.default_model`, `GEMINI_TIER` free|paid, `DATABASE_URL`, `ADMIN_API_KEY`, `PUBLIC_BASE_URL`, `LOG_LEVEL`. Add `ingest.user_agent_contact: https://github.com/aravkp/job-match-engine` to config/limits.yaml (a new key). JSON logging with a `request_id` contextvar; the helper takes an event name and structured fields, never free text from users. Makefile with the targets in CLAUDE.md: up/down (docker compose, for the author), migrate (placeholder until T02), check (ruff check, ruff format --check, mypy src tests, pytest). eval, eval-test, eval-llm, bench and ingest print 'not built yet (see autopilot/tasks.json)' and exit 2. Do NOT add an eval-smoke target yet: verify.sh runs it as soon as it exists (T22 adds it). A tests/conftest.py that blocks network sockets for the whole suite (allow Unix sockets and localhost only), so no test can reach the internet.",
+      "spec": "Read CLAUDE.md, PRD.md sections 6-8 and docs/ARCHITECTURE.md (modules). Create the uv project: Python 3.12 (`uv python pin 3.12`), src layout, package `jobmatch`, console script `jobmatch` (Typer). Dev group: ruff, mypy, pytest, respx, types-PyYAML and whatever stubs mypy needs. Ruff: line length 120, rules E,F,I,UP,B,SIM,S (assert allowed in tests), ruff format, Python files only: this ruff version also formats code blocks in Markdown, so exclude *.md (docs are prose, not code to reformat). Mypy strict over src and tests, with the pydantic plugin. `src/jobmatch/config.py` is the only place that reads config/*.yaml and the environment (pydantic-settings): typed models for every section of config/limits.yaml, model limits looked up by the name in `llm.default_model`, `GEMINI_TIER` free|paid, `DATABASE_URL`, `ADMIN_API_KEY`, `PUBLIC_BASE_URL`, `LOG_LEVEL`. Add `ingest.user_agent_contact: https://github.com/aravkp/job-match-engine` to config/limits.yaml (a new key). JSON logging with a `request_id` contextvar; the helper takes an event name and structured fields, never free text from users. Makefile with the targets in CLAUDE.md: up/down (docker compose, for the author), migrate (placeholder until T02), check (ruff check, ruff format --check, mypy src tests, pytest). eval, eval-test, eval-llm, bench and ingest print 'not built yet (see autopilot/tasks.json)' and exit 2. Do NOT add an eval-smoke target yet: verify.sh runs it as soon as it exists (T18 adds it). A tests/conftest.py that blocks network sockets for the whole suite (allow Unix sockets and localhost only), so no test can reach the internet.",
       "accept": [
         "`uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy src tests` (strict) and `uv run pytest` pass, and uv.lock is committed",
         "`make check` runs exactly ruff check, ruff format --check, mypy and pytest and fails when any of them fails (show it failing on a deliberately broken scratch copy, not committed)",
@@ -16,6 +16,7 @@
         "`uv run jobmatch --help` works, and `grep -rn \"gemini-\" src/` finds nothing"
       ],
       "model": "sonnet",
+      "verifier": "sonnet",
       "builder": "agy"
     },
     {
@@ -25,38 +26,25 @@
       "deps": [
         "T01"
       ],
-      "title": "Database layer and first Alembic migration from db/schema.sql",
-      "spec": "Read db/schema.sql, db/key_queries.sql and the traps table in docs/ARCHITECTURE.md. psycopg 3 with psycopg_pool. `src/jobmatch/db/`: pool, a loader for `-- name:` blocks in .sql files (copy db/key_queries.sql into src/jobmatch/db/queries/ and load from there), Alembic migrations (SQLAlchemy only as Alembic's engine, driver postgresql+psycopg; DATABASE_URL may use the `postgresql://user@/db?host=/socket/dir` form that autopilot/db.sh prints). The first migration reproduces db/schema.sql exactly; downgrade drops everything it created. Test fixtures: a session-scoped fresh database created next to DATABASE_URL's (unique name, migrated, dropped at the end) and per-test isolation. When JOBMATCH_REQUIRE_DB=1 and the database is unreachable, DB tests fail with a clear message; otherwise they skip. `make migrate` runs alembic upgrade head. Locally this is Postgres 18 with pgvector 0.8.1; production is 17 with pgvector 1.0: write SQL that works on both, set hnsw.iterative_scan explicitly, and record this in docs/DECISIONS.md.",
+      "title": "Database layer, first migration from db/schema.sql, and CI",
+      "spec": "PART 1, Database layer and first Alembic migration from db/schema.sql: Read db/schema.sql, db/key_queries.sql and the traps table in docs/ARCHITECTURE.md. psycopg 3 with psycopg_pool. `src/jobmatch/db/`: pool, a loader for `-- name:` blocks in .sql files (copy db/key_queries.sql into src/jobmatch/db/queries/ and load from there), Alembic migrations (SQLAlchemy only as Alembic's engine, driver postgresql+psycopg; DATABASE_URL may use the `postgresql://user@/db?host=/socket/dir` form that autopilot/db.sh prints). The first migration reproduces db/schema.sql exactly; downgrade drops everything it created. Test fixtures: a session-scoped fresh database created next to DATABASE_URL's (unique name, migrated, dropped at the end) and per-test isolation. When JOBMATCH_REQUIRE_DB=1 and the database is unreachable, DB tests fail with a clear message; otherwise they skip. `make migrate` runs alembic upgrade head. Locally this is Postgres 18 with pgvector 0.8.1; production is 17 with pgvector 1.0: write SQL that works on both, set hnsw.iterative_scan explicitly, and record this in docs/DECISIONS.md. PART 2, CI workflow on GitHub Actions: Read PRD.md Phase 0 and docker-compose.yml. `.github/workflows/ci.yml`: on push and pull_request, uv with Python 3.12 (check the current astral-sh/setup-uv and actions/checkout major versions with Context7; pin them), a Postgres service container using the same image as docker-compose.yml (pgvector/pgvector:1.0.0-pg17), then `uv sync --locked`, `make migrate`, `make check` with DATABASE_URL and JOBMATCH_REQUIRE_DB=1. Concurrency group that cancels superseded runs. No secrets. Add `make test` (pytest only) so the exit check `make migrate test` works. Nobody here can see GitHub, so put the first-run check in the release queue.",
       "accept": [
         "`alembic upgrade head`, `downgrade base`, `upgrade head` all succeed on the throwaway Postgres (verify.sh runs this)",
         "A test compares the migrated database's tables, columns and types, indexes, constraints and functions with a database built directly from db/schema.sql, and they match",
         "A test loads every named query from key_queries.sql and executes upsert_posting, mark_missing, claim_jobs, fts_search and vector_search against the migrated schema with made-up rows",
         "With JOBMATCH_REQUIRE_DB=1 and no reachable database the DB tests fail with a clear message instead of skipping (output quoted in the evidence)",
-        "docs/DECISIONS.md has an entry on local Postgres 18 / pgvector 0.8.1 versus production 17 / 1.0 and how the code copes"
-      ],
-      "model": "sonnet",
-      "builder": "agy"
-    },
-    {
-      "id": "T03",
-      "phase": "0 Setup",
-      "agent": "jm-builder",
-      "deps": [
-        "T02"
-      ],
-      "title": "CI workflow on GitHub Actions",
-      "spec": "Read PRD.md Phase 0 and docker-compose.yml. `.github/workflows/ci.yml`: on push and pull_request, uv with Python 3.12 (check the current astral-sh/setup-uv and actions/checkout major versions with Context7; pin them), a Postgres service container using the same image as docker-compose.yml (pgvector/pgvector:1.0.0-pg17), then `uv sync --locked`, `make migrate`, `make check` with DATABASE_URL and JOBMATCH_REQUIRE_DB=1. Concurrency group that cancels superseded runs. No secrets. Add `make test` (pytest only) so the exit check `make migrate test` works. Nobody here can see GitHub, so put the first-run check in the release queue.",
-      "accept": [
+        "docs/DECISIONS.md has an entry on local Postgres 18 / pgvector 0.8.1 versus production 17 / 1.0 and how the code copes",
         "A test loads .github/workflows/ci.yml as YAML and checks: triggers on push and pull_request, uses the image named in docker-compose.yml, runs uv sync --locked, make migrate and make check, and references no secrets",
         "`make test` exists and runs pytest only; `make migrate` applies migrations to DATABASE_URL",
         "Running the workflow's steps in order (uv sync --locked, make migrate, make check) against the throwaway Postgres passes (output in the evidence)",
         "RELEASE-QUEUE.md has, for the author: the clean-clone check `docker compose up -d db && make migrate test` (there is no Docker here) and 'confirm the first CI run on GitHub is green'"
       ],
       "model": "sonnet",
+      "verifier": "sonnet",
       "builder": "agy"
     },
     {
-      "id": "T04",
+      "id": "T03",
       "phase": "0 Setup",
       "agent": "jm-llm",
       "deps": [
@@ -73,10 +61,11 @@
         "autopilot/evidence/phase-0.md: the Phase 0 exit checks with evidence or 'needs the author', uncertainties, three interviewer questions"
       ],
       "model": "sonnet",
+      "verifier": "sonnet",
       "builder": "agy"
     },
     {
-      "id": "T05",
+      "id": "T04",
       "phase": "1 Ingestion",
       "agent": "jm-builder",
       "deps": [
@@ -94,46 +83,33 @@
       "builder": "agy"
     },
     {
-      "id": "T06",
+      "id": "T05",
       "phase": "1 Ingestion",
       "agent": "jm-builder",
       "deps": [
-        "T05"
+        "T04"
       ],
-      "title": "Source adapter protocol, polite HTTP client, Greenhouse adapter",
-      "spec": "Read docs/SOURCES.md and PRD 6.1. `ingest/adapters/base.py` SourceAdapter protocol, `ingest/registry.py` (adding a source = one new file + one registry entry). Shared HTTP client on httpx: minimum interval per host from config (ingest.seconds_between_requests) with an injectable clock, User-Agent 'jobmatch/<version> (+<ingest.user_agent_contact>)', retry with exponential backoff and jitter on 429 and 5xx honouring Retry-After, no retry on other 4xx, generous timeout, and each board fetched at most once per run. Greenhouse adapter as docs/SOURCES.md says: unescape content (twice when needed), posted_at NULL when first_published is absent and never from updated_at, no extra request per job. Fixtures are hand-written JSON in the documented shape with made-up companies.",
+      "title": "Source adapters: protocol, polite HTTP client, Greenhouse, Ashby and Lever",
+      "spec": "PART 1, Source adapter protocol, polite HTTP client, Greenhouse adapter: Read docs/SOURCES.md and PRD 6.1. `ingest/adapters/base.py` SourceAdapter protocol, `ingest/registry.py` (adding a source = one new file + one registry entry). Shared HTTP client on httpx: minimum interval per host from config (ingest.seconds_between_requests) with an injectable clock, User-Agent 'jobmatch/<version> (+<ingest.user_agent_contact>)', retry with exponential backoff and jitter on 429 and 5xx honouring Retry-After, no retry on other 4xx, generous timeout, and each board fetched at most once per run. Greenhouse adapter as docs/SOURCES.md says: unescape content (twice when needed), posted_at NULL when first_published is absent and never from updated_at, no extra request per job. Fixtures are hand-written JSON in the documented shape with made-up companies. PART 2, Ashby and Lever adapters: Read docs/SOURCES.md. Ashby: skip isListed false; remote type from workplaceType (OnSite, Remote, Hybrid), not isRemote; id when present, else the last path segment of jobUrl; pay from compensation.compensationTiers[].components[] where compensationType is Salary; locations from address.postalAddress and secondaryLocations; long timeout for boards over 10 MB. Lever: join description, lists[] and additional; EU host api.eu.lever.co when the board's region is eu; paging with skip and limit; salaryRange and createdAt optional. Both through the registry and the shared client. Hand-written fixtures.",
       "accept": [
         "A test registers a dummy adapter with one file and one registry line and the run picks it up",
         "respx tests: 1 s spacing per host with an injected clock; retries on 429 and 503 with backoff and Retry-After; no retry on 404; User-Agent includes the contact URL; a second fetch of the same board in one run raises",
         "Greenhouse fixture tests: fields mapped as docs/SOURCES.md says; posted_at is NULL when first_published is missing and never taken from updated_at; double-escaped content comes out clean",
-        "No test touches the network, and fixtures contain no real company's posting text"
-      ],
-      "model": "sonnet",
-      "builder": "agy"
-    },
-    {
-      "id": "T07",
-      "phase": "1 Ingestion",
-      "agent": "jm-builder",
-      "deps": [
-        "T06"
-      ],
-      "title": "Ashby and Lever adapters",
-      "spec": "Read docs/SOURCES.md. Ashby: skip isListed false; remote type from workplaceType (OnSite, Remote, Hybrid), not isRemote; id when present, else the last path segment of jobUrl; pay from compensation.compensationTiers[].components[] where compensationType is Salary; locations from address.postalAddress and secondaryLocations; long timeout for boards over 10 MB. Lever: join description, lists[] and additional; EU host api.eu.lever.co when the board's region is eu; paging with skip and limit; salaryRange and createdAt optional. Both through the registry and the shared client. Hand-written fixtures.",
-      "accept": [
+        "No test touches the network, and fixtures contain no real company's posting text",
         "Ashby fixture tests: isListed false skipped; Hybrid is not Remote even with isRemote true; id fallback to the jobUrl segment; Salary components parsed and other compensation types ignored; secondary locations kept",
         "Lever fixture tests: requirements from lists[] appear in the description; EU boards use the EU host; paging fetches every page; missing salaryRange and createdAt are handled",
         "Both adapters registered with one file and one registry line each; no network in tests"
       ],
       "model": "sonnet",
+      "verifier": "sonnet",
       "builder": "agy"
     },
     {
-      "id": "T08",
+      "id": "T06",
       "phase": "1 Ingestion",
       "agent": "jm-builder",
       "deps": [
-        "T06"
+        "T05"
       ],
       "title": "Idempotent upsert, source runs and safe expiry",
       "spec": "Read docs/ARCHITECTURE.md (Ingestion flow, traps) and db/key_queries.sql (upsert_posting, mark_missing). This is the part of ingestion that loses data when wrong. ingest/upsert.py: upsert keyed on (source_id, external_id) with the content hash, always updating last_seen_at, returning is_changed; enqueue embed and extract jobs only for new or changed rows. source_runs lifecycle (running, success, partial, failed, counts, error). ingest/expire.py: expire only after a run with status success AND fetched >= min_fetch_ratio_for_expiry of the previous successful run; otherwise set expiry_skipped and expire nothing; a posting expires only after missing from expire_after_missing_runs consecutive successful runs of its own board; a posting that reappears becomes active with missing_runs 0. One board failing never stops the others.",
@@ -149,11 +125,11 @@
       "builder": "agy"
     },
     {
-      "id": "T09",
+      "id": "T07",
       "phase": "1 Ingestion",
       "agent": "jm-builder",
       "deps": [
-        "T08"
+        "T06"
       ],
       "title": "Job queue, worker and daily schedule",
       "spec": "Read docs/ARCHITECTURE.md and db/key_queries.sql (claim_jobs). queue/: claim (with reclaim of jobs locked over 15 minutes), complete, retry with growing backoff, dead-letter after max attempts. worker.py: consumer loop with a handler registry (embed, extract, dedup), graceful shutdown on SIGTERM. Scheduler: daily at ingest.daily_cron_utc, catches up immediately when a day was missed (from the last successful run in source_runs), never runs twice for the same day; a manual trigger function the CLI and later /admin/ingest call. Injectable clock everywhere.",
@@ -164,14 +140,15 @@
         "SIGTERM leaves no claimed job locked (test)"
       ],
       "model": "sonnet",
+      "verifier": "sonnet",
       "builder": "agy"
     },
     {
-      "id": "T10",
+      "id": "T08",
       "phase": "1 Ingestion",
       "agent": "jm-builder",
       "deps": [
-        "T05"
+        "T04"
       ],
       "title": "Rules extractor and field precedence",
       "spec": "Read PRD 6.2 and docs/EVAL.md (Extraction eval). extraction/skills.py: a skills dictionary with aliases (C++, C#, .NET, F#, Go/Golang, JS/TS, k8s, and so on). extraction/rules.py for every filter column: normalised title, role family, seniority, minimum years, remote type, countries, cities, eligible countries, salary (range, currency and period to annual INR with config/fx.yaml and its periods table), visa sponsorship, skills. Unknown stays unknown: never guess. extraction/merge.py: precedence per field is the source's structured value, then the LLM, then rules; an LLM field is used only when switched on in config (add `extraction.llm_fields_enabled`, all false). Results go to posting_extractions with the original salary text kept. config/fx.yaml has null rates and belongs to the author: tests use their own fx table, and null rates give unknown salary.",
@@ -183,15 +160,16 @@
         "config/fx.yaml is unchanged"
       ],
       "model": "sonnet",
+      "verifier": "sonnet",
       "builder": "agy"
     },
     {
-      "id": "T11",
+      "id": "T09",
       "phase": "1 Ingestion",
       "agent": "jm-retrieval",
       "deps": [
-        "T09",
-        "T10"
+        "T07",
+        "T08"
       ],
       "title": "ONNX embedder with pinned model files",
       "spec": "Read docs/ARCHITECTURE.md (Ingestion flow, Ranking details) and docs/DECISIONS.md 6-7. embed/onnx_encoder.py with onnxruntime and tokenizers, no PyTorch. bge-small-en-v1.5 ONNX fp32: repository, revision, file paths and SHA-256 go in a new `embedding:` section of config/limits.yaml. `jobmatch models fetch` (and `make models`) downloads from Hugging Face into models/ and refuses a file whose SHA-256 differs. Check pooling and normalisation against the model card. embed/templates.py: embedding text 'title | company | skills | first ~400 tokens of description'; the query prefix from config on queries only. The embed job handler writes halfvec rows for the embedding_models row of the configured model. Tests needing the real files are marked and skip with a reason when they are absent; download them in this run so they run here.",
@@ -203,14 +181,15 @@
         "No torch in uv.lock; no model name in src/"
       ],
       "model": "sonnet",
+      "verifier": "sonnet",
       "builder": "agy"
     },
     {
-      "id": "T12",
+      "id": "T10",
       "phase": "1 Ingestion",
       "agent": "jm-retrieval",
       "deps": [
-        "T11"
+        "T09"
       ],
       "title": "Deduplication with MinHash and embedding check",
       "spec": "Read PRD 6.1 (Deduplication). ingest/dedup.py: MinHash over description shingles within the same company_norm (threshold from config, about 0.8), then an embedding-similarity check (threshold from config). Duplicates point to one canonical_id, chosen deterministically (earliest first_seen_at, then lowest id). The same job in different cities is merged and the city lists combined. Search reads canonical rows only. `jobmatch dedup pairs --sample 50 --out FILE` writes candidate pairs for the author to check by hand (outside eval/labels/); `jobmatch dedup precision` reads eval/labels/dedup_pairs.csv and stops with a clear message when it is missing.",
@@ -223,16 +202,16 @@
       "builder": "agy"
     },
     {
-      "id": "T13",
+      "id": "T11",
       "phase": "1 Ingestion",
       "agent": "jm-builder",
       "deps": [
+        "T05",
+        "T06",
         "T07",
         "T08",
         "T09",
-        "T10",
-        "T11",
-        "T12"
+        "T10"
       ],
       "title": "Ingest command, boards check, dev seed, and Phase 1 report",
       "spec": "Read docs/ARCHITECTURE.md (Ingestion flow) and docs/SOURCES.md (Getting board tokens). `jobmatch ingest` runs the whole flow over config/boards.yaml: open source_runs, fetch, normalise, upsert, expire, then dedup, refresh lexeme_df, and hard-delete embeddings of postings expired over 14 days. `--fixtures DIR` replays saved responses instead of HTTP (tests and sessions use it). `jobmatch boards check` calls each board once and reports dead tokens and posting counts. `make ingest` runs `jobmatch ingest`. `jobmatch dev seed [--n N] [--if-empty]` inserts made-up postings (default about 500, fictitious companies, varied titles, skills including C++/C#/.NET, seniorities, India and US-only remote, some salaries unknown), marks the database as holding made-up data, and runs extraction and embedding (real model if present, else a deterministic fake). autopilot/web.sh calls `jobmatch dev seed --if-empty`.",
@@ -246,36 +225,24 @@
         "autopilot/evidence/phase-1.md, listing as the author's: 15k postings from 100 boards, the eyeball check, and dedup precision on 50 pairs"
       ],
       "model": "sonnet",
+      "verifier": "sonnet",
       "builder": "agy"
     },
     {
-      "id": "T14",
+      "id": "T12",
       "phase": "2 Search",
       "agent": "jm-retrieval",
       "deps": [
-        "T13"
+        "T11"
       ],
-      "title": "Full-text and vector retrieval with filters",
-      "spec": "Read the traps table in docs/ARCHITECTURE.md and db/key_queries.sql (fts_search, vector_search). search/fulltext.py: OR-joined terms, norm_tech() on the query, drop terms above retrieval.fts_max_df_ratio using lexeme_df but never all of them. search/vector.py: SET LOCAL hnsw.ef_search and hnsw.iterative_scan = strict_order explicitly (off by default in pgvector 0.8 here), model id inlined as a literal so the partial index matches, top-k in a MATERIALIZED CTE before any distance filter, and an exact mode for gates that does not use the HNSW index. Filters (models/Filters): remote type, country, city, seniority, minimum salary, 'I can apply from'. Unknown values are included by default and flagged 'not stated'; each filter can exclude unknowns. Only active canonical rows.",
+      "title": "Search core: full-text and vector retrieval, filters, RRF fusion, the search service and reasons",
+      "spec": "PART 1, Full-text and vector retrieval with filters: Read the traps table in docs/ARCHITECTURE.md and db/key_queries.sql (fts_search, vector_search). search/fulltext.py: OR-joined terms, norm_tech() on the query, drop terms above retrieval.fts_max_df_ratio using lexeme_df but never all of them. search/vector.py: SET LOCAL hnsw.ef_search and hnsw.iterative_scan = strict_order explicitly (off by default in pgvector 0.8 here), model id inlined as a literal so the partial index matches, top-k in a MATERIALIZED CTE before any distance filter, and an exact mode for gates that does not use the HNSW index. Filters (models/Filters): remote type, country, city, seniority, minimum salary, 'I can apply from'. Unknown values are included by default and flagged 'not stated'; each filter can exclude unknowns. Only active canonical rows. PART 2, RRF fusion, the search service and feature reasons: Read docs/ARCHITECTURE.md (Ranking details) and PRD 6.3. search/fusion.py: RRF with k from config, ties broken on posting id. search/service.py is the single entry point: query and/or profile text, both retrievers with candidates_per_retriever each, fuse, a rerank hook (no-op until T19), features and reasons, results. Each result: posting id, title, company, location, source link, apply link, per-stage scores only when debug is set, reasons built from features ('matches Python, SQL; asks for 3 years, you have 0'), and a `degraded` list. No LLM anywhere here.",
       "accept": [
         "'C++', 'C#' and '.NET' queries return different result sets on made-up postings (test)",
         "A 10-word profile-style query returns results; a term found in over fts_max_df_ratio of postings is dropped; a query made only of such terms still returns results (tests)",
         "With a filter matching 25% of postings, vector search returns k results when at least k match (test)",
         "Unknown values are included and flagged by default and excluded on request; 'I can apply from IN' drops US-only remote and keeps unknown (tests)",
-        "Exact mode does not use the HNSW index, shown with EXPLAIN in a test; only active canonical rows are returned (test)"
-      ],
-      "builder": "agy"
-    },
-    {
-      "id": "T15",
-      "phase": "2 Search",
-      "agent": "jm-retrieval",
-      "deps": [
-        "T14"
-      ],
-      "title": "RRF fusion, the search service and feature reasons",
-      "spec": "Read docs/ARCHITECTURE.md (Ranking details) and PRD 6.3. search/fusion.py: RRF with k from config, ties broken on posting id. search/service.py is the single entry point: query and/or profile text, both retrievers with candidates_per_retriever each, fuse, a rerank hook (no-op until T23), features and reasons, results. Each result: posting id, title, company, location, source link, apply link, per-stage scores only when debug is set, reasons built from features ('matches Python, SQL; asks for 3 years, you have 0'), and a `degraded` list. No LLM anywhere here.",
-      "accept": [
+        "Exact mode does not use the HNSW index, shown with EXPLAIN in a test; only active canonical rows are returned (test)",
         "RRF unit test computed by hand on a small example, including a tie broken by posting id",
         "A profile turned into a query gets results from both retrievers (test checks both contributed)",
         "Filters never shrink the list below k while at least k matching postings exist (test)",
@@ -285,11 +252,11 @@
       "builder": "agy"
     },
     {
-      "id": "T16",
+      "id": "T13",
       "phase": "2 Search",
       "agent": "jm-builder",
       "deps": [
-        "T15"
+        "T12"
       ],
       "title": "API service: keys, auth, errors, health, search and admin",
       "spec": "Read PRD 6.7 and 7 and docs/PRIVACY.md. FastAPI app in api/main.py. POST /v1/users {is_adult, consent_version} returns a random key once and stores only its hash; is_adult false is refused. Auth by `Authorization: Bearer` or cookie (HttpOnly, SameSite=Lax, Secure except on localhost). Typed errors {\"error\": {code, message, request_id}}. Request-id middleware; JSON logs without query, filter or profile values. Per-key rate limits from config, kept in Postgres or in process (no Redis). GET /healthz; GET /readyz checks the database, the embedder and last-ingest age. POST /v1/search {query?, use_profile, filters, k<=50, debug} returns results, search_id and degraded, and logs to search_logs. GET /v1/jobs/{id}; POST /v1/jobs/compare with 2-4 ids. POST /admin/ingest and GET /admin/runs with ADMIN_API_KEY. If the embedder cannot load, /readyz fails and search falls back to full-text only with degraded set.",
@@ -305,11 +272,11 @@
       "builder": "agy"
     },
     {
-      "id": "T17",
+      "id": "T14",
       "phase": "2 Search",
       "agent": "jm-builder",
       "deps": [
-        "T16"
+        "T13"
       ],
       "title": "Web pages: sign-up, search, job card and job page",
       "spec": "Read PRD 6.7, docs/PRIVACY.md (Text for the app) and the defaults in AUTOPILOT.md (pages). Jinja templates with HTMX (vendored, pinned file in static/, no CDN) inside the API. /signup: 18+ and consent with the text from docs/PRIVACY.md, shows the key once, sets the cookie. /signin with a key. /: a normal search form with filters that HTMX enhances, results as job cards (title, company, location, reasons, 'not stated' values, links to source and apply), and a job page. One plain CSS file, system fonts, readable at 360 px, labelled for screen readers. A contact line in the footer for companies that want removal. A banner when the database holds made-up data. Posting text is autoescaped everywhere; never `|safe` on posting fields. Then update .claude/skills/run-jobmatch/SKILL.md if the sign-in steps differ.",
@@ -322,14 +289,15 @@
         "`grep -rn '|safe' src/jobmatch/api` shows nothing applied to posting fields (in the evidence)"
       ],
       "model": "sonnet",
+      "verifier": "sonnet",
       "builder": "agy"
     },
     {
-      "id": "T18",
+      "id": "T15",
       "phase": "2 Search",
       "agent": "jm-builder",
       "deps": [
-        "T17"
+        "T14"
       ],
       "title": "Dockerfile, Caddy, backup and restore, query plans, and Phase 2 report",
       "spec": "Read docs/DEPLOY.md and docker-compose.yml. Dockerfile: multi-stage, python 3.12 slim, uv, no PyTorch, onnxruntime, non-root user, works for linux/amd64 and linux/arm64, model files pinned by SHA-256 (fetched at build or mounted; decide and record). The api and worker services in docker-compose.yml use it. Caddyfile for HTTPS with the hostname from the environment. scripts/backup.sh (pg_dump, encrypt, upload to object storage named by environment variables; no secrets in the repo) and scripts/restore.sh. bench/explain/capture.py runs EXPLAIN (ANALYZE, BUFFERS) for the key queries and saves one file per query, each headed with the database, row count and whether the data is made up. There is no Docker here and nothing is deployed from a run: everything server-side goes to the release queue.",
@@ -341,37 +309,24 @@
         "autopilot/evidence/phase-2.md (public URL, real-data query plans and three daily runs are the author's)"
       ],
       "model": "sonnet",
+      "verifier": "sonnet",
       "builder": "agy"
     },
     {
-      "id": "T19",
+      "id": "T16",
       "phase": "3 Eval v0",
       "agent": "jm-retrieval",
       "deps": [
-        "T13"
+        "T11",
+        "T12"
       ],
-      "title": "Corpus snapshot tool and the synthetic smoke corpus",
-      "spec": "Read docs/EVAL.md (Order of work, Files). eval/snapshot.py and `jobmatch eval snapshot`: export all active canonical postings to one Parquet file under eval/private/ (ids, content hashes, text, document embeddings, extracted fields, model ids, date, commit) plus a public manifest outside it (counts, posting ids, hashes, the file's SHA-256). Loading refuses a file whose hash differs from the manifest. The eval never reads the live database. tests/fixtures/eval_smoke/: a made-up corpus (about 200 postings), made-up queries and grades, produced by a committed generator script with a fixed seed. Its grades come from how the generator built each posting (planted matches, planted traps such as C# for a C++ query and US-only remote), never from anyone's judgment. Every file and output says SYNTHETIC, and a README there explains this. These are test data for the harness and never go into eval/.",
+      "title": "Corpus snapshot, synthetic smoke corpus, and pooling for blind labelling",
+      "spec": "PART 1, Corpus snapshot tool and the synthetic smoke corpus: Read docs/EVAL.md (Order of work, Files). eval/snapshot.py and `jobmatch eval snapshot`: export all active canonical postings to one Parquet file under eval/private/ (ids, content hashes, text, document embeddings, extracted fields, model ids, date, commit) plus a public manifest outside it (counts, posting ids, hashes, the file's SHA-256). Loading refuses a file whose hash differs from the manifest. The eval never reads the live database. tests/fixtures/eval_smoke/: a made-up corpus (about 200 postings), made-up queries and grades, produced by a committed generator script with a fixed seed. Its grades come from how the generator built each posting (planted matches, planted traps such as C# for a C++ query and US-only remote), never from anyone's judgment. Every file and output says SYNTHETIC, and a README there explains this. These are test data for the harness and never go into eval/. PART 2, Pooling for blind labelling: Read docs/EVAL.md (Pooling) and docs/LABELLING.md (Rules against bias). The eval loads a snapshot into its own temporary database and ranks with search/service.py, so it measures what users get. eval/pool.py and `jobmatch eval pool`: per query, the union of every system's top 10 plus 3 random postings from hybrid ranks 11-50 (seeded), deduplicated and shuffled; the pool file records no system, rank or score. Stops when eval/queries.yaml is missing. `jobmatch eval unjudged --system X` lists a new system's unjudged top-10 postings. judged@10 per system.",
       "accept": [
         "`jobmatch eval snapshot` on the seeded throwaway database writes a Parquet file under eval/private/ and a manifest outside it; loading a file whose hash differs fails (test)",
         "Only active canonical postings are exported (test)",
         "tests/fixtures/eval_smoke/ is rebuilt identically by its generator; every file says SYNTHETIC; its README explains that grades come from construction",
-        "Nothing under eval/private/ is tracked (verify.sh checks)"
-      ],
-      "model": "sonnet",
-      "builder": "agy"
-    },
-    {
-      "id": "T20",
-      "phase": "3 Eval v0",
-      "agent": "jm-retrieval",
-      "deps": [
-        "T15",
-        "T19"
-      ],
-      "title": "Pooling for blind labelling",
-      "spec": "Read docs/EVAL.md (Pooling) and docs/LABELLING.md (Rules against bias). The eval loads a snapshot into its own temporary database and ranks with search/service.py, so it measures what users get. eval/pool.py and `jobmatch eval pool`: per query, the union of every system's top 10 plus 3 random postings from hybrid ranks 11-50 (seeded), deduplicated and shuffled; the pool file records no system, rank or score. Stops when eval/queries.yaml is missing. `jobmatch eval unjudged --system X` lists a new system's unjudged top-10 postings. judged@10 per system.",
-      "accept": [
+        "Nothing under eval/private/ is tracked (verify.sh checks)",
         "On the smoke corpus, each pool is the union of every system's top 10 plus exactly 3 random hybrid ranks 11-50, seeded and reproducible, deduplicated and shuffled (test)",
         "The pool file contains no system name, rank or score (test)",
         "Without eval/queries.yaml, `jobmatch eval pool` stops with 'eval/queries.yaml is missing: the author writes the queries before seeing any results' (test)",
@@ -381,11 +336,11 @@
       "builder": "agy"
     },
     {
-      "id": "T21",
+      "id": "T17",
       "phase": "3 Eval v0",
       "agent": "jm-builder",
       "deps": [
-        "T20"
+        "T16"
       ],
       "title": "Streamlit labelling app",
       "spec": "Read docs/LABELLING.md in full and docs/EVAL.md (Pooling). eval/label_app.py in Streamlit (dependency group `label`). Keys 0-3 grade; the page shows the query's intent and notes and the original posting text only: no extracted fields, system, rank or score. Random order per session with a recorded seed; resume a query where it stopped. Writes rows (query_id, posting_id, grade, labelled_at, round, grader) to the qrels path given (default eval/qrels.csv when the author runs it). Regrade mode: a blind random 10% of judged pairs, previous grade hidden, written as round 2. Tests use Streamlit's AppTest with smoke data and a temporary qrels path.",
@@ -397,14 +352,15 @@
         "No test writes to eval/qrels.csv"
       ],
       "model": "sonnet",
+      "verifier": "sonnet",
       "builder": "agy"
     },
     {
-      "id": "T22",
+      "id": "T18",
       "phase": "3 Eval v0",
       "agent": "jm-retrieval",
       "deps": [
-        "T20"
+        "T16"
       ],
       "title": "Metrics, statistics, systems, make eval, and Phase 3 report",
       "spec": "Read docs/EVAL.md in full. eval/retrieval.py systems: Postgres full-text (ts_rank_cd, never called BM25), BM25 with bm25s on the frozen corpus, vector with exact search, hybrid RRF. Metrics with ranx: nDCG@10 with gains 0/1/3/7, MRR@10 and P@10 with grade >= 2 as relevant, recall@100 against judged relevant postings (say so), judged@10, p50 and p95 latency per stage. eval/stats.py: paired bootstrap over queries (10,000 resamples, seeded) for the 95% interval of each difference, a randomisation test for p, Holm correction on the planned comparisons. eval/report.py prints the ablation table and writes JSON to eval/results/. `make eval`: dev split only, no network, no LLM; stops and names the missing file when queries or labels are absent. `make eval-smoke`: the same on tests/fixtures/eval_smoke/, every line marked SYNTHETIC, output outside eval/results/ or under eval/results/smoke/. `make eval-test`: requires REASON=..., appends date, commit and reason to eval/results/test_runs.jsonl; sessions never run it.",
@@ -419,49 +375,37 @@
       "builder": "agy"
     },
     {
-      "id": "T23",
+      "id": "T19",
       "phase": "4 Rerank and gate",
       "agent": "jm-retrieval",
       "deps": [
-        "T22"
+        "T12",
+        "T18"
       ],
-      "title": "Cross-encoder reranking with a time budget",
-      "spec": "Read docs/ARCHITECTURE.md (Failure behaviour) and docs/DECISIONS.md 8. search/rerank.py: ms-marco-MiniLM-L6-v2 ONNX, pinned by SHA-256 in config like the embedder, top retrieval.rerank_depth candidates, rerank_doc_tokens per document, retrieval.rerank_timeout_ms budget; on timeout return the fused order with degraded ['rerank_timeout']. Plug into the hook in search/service.py. Add the 'Hybrid + cross-encoder' row to the eval. bench/rerank_sweep.py: depth 10/20/40 against latency, results to bench/results/ naming the host and data; the real-host sweep is the author's.",
+      "title": "Cross-encoder reranking with a time budget, and the HNSW recall sweep",
+      "spec": "PART 1, Cross-encoder reranking with a time budget: Read docs/ARCHITECTURE.md (Failure behaviour) and docs/DECISIONS.md 8. search/rerank.py: ms-marco-MiniLM-L6-v2 ONNX, pinned by SHA-256 in config like the embedder, top retrieval.rerank_depth candidates, rerank_doc_tokens per document, retrieval.rerank_timeout_ms budget; on timeout return the fused order with degraded ['rerank_timeout']. Plug into the hook in search/service.py. Add the 'Hybrid + cross-encoder' row to the eval. bench/rerank_sweep.py: depth 10/20/40 against latency, results to bench/results/ naming the host and data; the real-host sweep is the author's. PART 2, HNSW recall sweep against exact search: Read docs/EVAL.md (CI gate, last paragraph). bench/hnsw_recall.py: recall@100 of HNSW against exact search at ef_search 40, 100 and 200, with and without a 25% filter. Results JSON and a short markdown table in bench/results/, naming the database, row count, pgvector version and that the data is made up. The real-corpus run is the author's.",
       "accept": [
         "With the model files present, reranking lifts the obviously relevant posting in a made-up candidate list (test)",
         "A forced timeout (injected slow scorer) returns the fused order with degraded ['rerank_timeout'] (test)",
         "The smoke eval table has a 'Hybrid + cross-encoder' row with latency, marked SYNTHETIC",
         "bench/rerank_sweep.py writes a results file naming host and data; RELEASE-QUEUE.md has the real-host run",
-        "Model files pinned by SHA-256 in config; no model name in src/"
-      ],
-      "model": "sonnet",
-      "builder": "agy"
-    },
-    {
-      "id": "T24",
-      "phase": "4 Rerank and gate",
-      "agent": "jm-retrieval",
-      "deps": [
-        "T14"
-      ],
-      "title": "HNSW recall sweep against exact search",
-      "spec": "Read docs/EVAL.md (CI gate, last paragraph). bench/hnsw_recall.py: recall@100 of HNSW against exact search at ef_search 40, 100 and 200, with and without a 25% filter. Results JSON and a short markdown table in bench/results/, naming the database, row count, pgvector version and that the data is made up. The real-corpus run is the author's.",
-      "accept": [
+        "Model files pinned by SHA-256 in config; no model name in src/",
         "The script runs on the seeded throwaway database and writes bench/results/hnsw_recall-<date>.json with database, rows, pgvector version and 'made-up data'",
         "Recall computation is unit-tested against a hand example; the exact baseline uses no HNSW index (EXPLAIN in a test)",
         "Covers ef_search 40, 100 and 200, each with and without a 25% filter"
       ],
       "model": "sonnet",
+      "verifier": "sonnet",
       "builder": "agy"
     },
     {
-      "id": "T25",
+      "id": "T20",
       "phase": "4 Rerank and gate",
       "agent": "jm-retrieval",
       "deps": [
-        "T03",
-        "T22",
-        "T23"
+        "T02",
+        "T18",
+        "T19"
       ],
       "title": "CI eval gate, and Phase 4 report",
       "spec": "Read docs/EVAL.md (CI gate) and CLAUDE.md rule 6. eval/gate.py compares the current dev results with eval/baseline.json: fail when nDCG@10 of the production system drops by more than 0.02, when first-stage recall@100 drops by more than 0.03, or when judged@10 falls below 0.95 (message 'label these postings' with the ids). Latency is reported and never blocks. Exact vector search. Thresholds in config. CI: the smoke gate runs on every push and pull request against tests/fixtures/eval_smoke/baseline.json (synthetic, generated, not the author's baseline) and always blocks; the full gate downloads the frozen corpus with EVAL_DATA_TOKEN and runs only when the token exists. Without eval/baseline.json the full gate says 'not checked: no baseline yet, the author writes it' and is never reported as passed. `jobmatch eval baseline --out PATH` is the helper the author uses; sessions never write eval/baseline.json.",
@@ -476,11 +420,11 @@
       "builder": "agy"
     },
     {
-      "id": "T26",
+      "id": "T21",
       "phase": "5 LLM extraction",
       "agent": "jm-llm",
       "deps": [
-        "T09"
+        "T07"
       ],
       "title": "LLM client, shared quota, cache and call log",
       "spec": "Read docs/ARCHITECTURE.md (LLM access), docs/PRIVACY.md and config/limits.yaml. llm/base.py: a Protocol with generate_structured(schema, prompt, purpose) and generate_with_tools(contents, tools, purpose). llm/gemini.py with google-genai, as docs/ARCHITECTURE.md describes; confirm each point against the installed package source and cite file and line in the evidence. llm/fake.py replays saved responses. llm/quota.py: Postgres advisory lock, count llm_calls in the last 60 s and since midnight in llm.rpd_reset_timezone, purpose budgets from llm.budgets with safety_margin, allow, delay or refuse. llm/cache.py on (model, prompt_version, schema, content_hash), only for calls without user text. Every call logged to llm_calls with tokens, thought tokens, latency and paid-tier cost. With GEMINI_TIER=free a request marked private is refused before any network code. With no key the client reports unavailable.",
@@ -495,53 +439,39 @@
       "builder": "agy"
     },
     {
-      "id": "T27",
+      "id": "T22",
       "phase": "5 LLM extraction",
       "agent": "jm-llm",
       "deps": [
-        "T26",
-        "T10"
+        "T06",
+        "T08",
+        "T21"
       ],
-      "title": "LLM extractor in batches of 8",
-      "spec": "Read PRD 6.2. extraction/llm.py and batching.py: a Pydantic schema for the fields, extraction.batch_size postings per request keyed by item id, max_chars_per_posting. Each item validated separately; a failed item is retried alone; a batch that fails to parse is split in half; max_attempts from config. Salary and visa values carry an evidence quote; if the quote is not in the posting, the value is dropped. Cache keyed on (model, prompt_version, schema, content_hash). When the daily budget is spent, extract jobs wait in the queue and rules values stay in use. Posting text is delimited as data in the prompt. Precedence through merge.py and the per-field switch, all still off.",
+      "title": "LLM extractor in batches of 8, and the Hacker News adapter",
+      "spec": "PART 1, LLM extractor in batches of 8: Read PRD 6.2. extraction/llm.py and batching.py: a Pydantic schema for the fields, extraction.batch_size postings per request keyed by item id, max_chars_per_posting. Each item validated separately; a failed item is retried alone; a batch that fails to parse is split in half; max_attempts from config. Salary and visa values carry an evidence quote; if the quote is not in the posting, the value is dropped. Cache keyed on (model, prompt_version, schema, content_hash). When the daily budget is spent, extract jobs wait in the queue and rules values stay in use. Posting text is delimited as data in the prompt. Precedence through merge.py and the per-field switch, all still off. PART 2, Hacker News 'Who is hiring' adapter: Read docs/SOURCES.md (Hacker News). Find the latest monthly thread through hn.algolia.com search_by_date with tags story,author_whoishiring, then its top-level comments only. One comment becomes one posting with a role list. Redact emails, store no commenter username anywhere, link back to the comment. One file plus one registry entry, through the shared HTTP client. Hand-written responses only.",
       "accept": [
         "Batches keyed by item id; per-item validation; a failed item retried alone; an unparsable batch split in half (tests with the fake)",
         "An evidence quote not found in the posting drops the value (test)",
         "Re-running on unchanged postings costs 0 requests (test)",
         "With the budget spent, extract jobs wait and rules values stay in use (test)",
         "An instruction injected in one posting changes neither the schema nor the other items' values (test with the fake)",
-        "All LLM fields stay switched off in config"
-      ],
-      "builder": "agy"
-    },
-    {
-      "id": "T28",
-      "phase": "5 LLM extraction",
-      "agent": "jm-builder",
-      "deps": [
-        "T08"
-      ],
-      "title": "Hacker News 'Who is hiring' adapter",
-      "spec": "Read docs/SOURCES.md (Hacker News). Find the latest monthly thread through hn.algolia.com search_by_date with tags story,author_whoishiring, then its top-level comments only. One comment becomes one posting with a role list. Redact emails, store no commenter username anywhere, link back to the comment. One file plus one registry entry, through the shared HTTP client. Hand-written responses only.",
-      "accept": [
+        "All LLM fields stay switched off in config",
         "respx tests with hand-written Algolia responses: the latest thread is found and only top-level comments are used",
         "A comment becomes one posting with a role list; emails are redacted; the username is in no stored column (test checks the row); the posting links to the comment",
         "Registered with one file and one registry line"
       ],
-      "model": "sonnet",
       "builder": "agy"
     },
     {
-      "id": "T29",
+      "id": "T23",
       "phase": "5 LLM extraction",
       "agent": "jm-llm",
       "deps": [
-        "T22",
-        "T27",
-        "T28"
+        "T18",
+        "T22"
       ],
       "title": "Extraction eval and filter eval, and Phase 5 report",
-      "spec": "Read docs/EVAL.md (Extraction eval, the hard-constraints table under Systems compared). eval/extraction.py: skills set precision, recall and F1 after alias mapping; seniority, remote type and visa accuracy and per-class F1 with unknown as a class; countries and eligible countries set F1; salary within 5% after conversion; invented values on their own line. Compares rules, LLM one per request and LLM eight per request, from cached output only. Labels are read from eval/labels/extraction.jsonl (the author writes it; stop with a clear message when missing). An extraction-labelling mode in the Streamlit app that shows posting text only and writes to a path given. Filter eval: queries with hard constraints under no filter, rules filters and LLM filters, through the retrieval eval code. `make eval-llm` runs the extraction eval for the author (agent and judge are added in T35); sessions do not run it.",
+      "spec": "Read docs/EVAL.md (Extraction eval, the hard-constraints table under Systems compared). eval/extraction.py: skills set precision, recall and F1 after alias mapping; seniority, remote type and visa accuracy and per-class F1 with unknown as a class; countries and eligible countries set F1; salary within 5% after conversion; invented values on their own line. Compares rules, LLM one per request and LLM eight per request, from cached output only. Labels are read from eval/labels/extraction.jsonl (the author writes it; stop with a clear message when missing). An extraction-labelling mode in the Streamlit app that shows posting text only and writes to a path given. Filter eval: queries with hard constraints under no filter, rules filters and LLM filters, through the retrieval eval code. `make eval-llm` runs the extraction eval for the author (agent and judge are added in T28); sessions do not run it.",
       "accept": [
         "Each extraction metric is checked on a hand example in a test, including invented values",
         "Without eval/labels/extraction.jsonl the eval stops and says the author labels 80-150 postings (test); without cached output and key it says what is missing (test)",
@@ -552,69 +482,55 @@
       "builder": "agy"
     },
     {
-      "id": "T30",
+      "id": "T24",
       "phase": "6 Profiles",
       "agent": "jm-builder",
       "deps": [
-        "T16",
-        "T17"
+        "T13",
+        "T14"
       ],
-      "title": "Profiles and local resume parsing that stores nothing",
-      "spec": "Read PRD 6.4, docs/PRIVACY.md and CLAUDE.md rule 2. Profile model (skills, years, seniority, locations, remote preference, salary floor); GET/PUT /v1/profile; profile/to_query.py with the template docs/ARCHITECTURE.md shows. profile/resume_parse.py: PDF (a pure-Python parser; check with Context7) or pasted text, held in memory, turned into a draft profile with rules; POST /v1/profile/resume returns the draft and stores nothing. The raw text and file never reach a table, a log line, an error report or an outbound request. A profile page where the user reviews and confirms the draft.",
+      "title": "Profiles, local resume parsing that stores nothing, erasure, export and the privacy page",
+      "spec": "PART 1, Profiles and local resume parsing that stores nothing: Read PRD 6.4, docs/PRIVACY.md and CLAUDE.md rule 2. Profile model (skills, years, seniority, locations, remote preference, salary floor); GET/PUT /v1/profile; profile/to_query.py with the template docs/ARCHITECTURE.md shows. profile/resume_parse.py: PDF (a pure-Python parser; check with Context7) or pasted text, held in memory, turned into a draft profile with rules; POST /v1/profile/resume returns the draft and stores nothing. The raw text and file never reach a table, a log line, an error report or an outbound request. A profile page where the user reviews and confirms the draft. PART 2, Erasure, export, inactivity purge, privacy page, kappa, and Phase 6 report: Read PRD 6.7, docs/PRIVACY.md and docs/LABELLING.md (Routine, step 3). DELETE /v1/me removes everything tied to the user; GET /v1/me/export returns it all as JSON. A worker job purges accounts inactive for the configured days (180). /privacy with the text from docs/PRIVACY.md, the limits of pattern-based redaction stated, and a contact line.",
       "accept": [
         "GET/PUT /v1/profile work and the profile-to-query template is pinned by a test",
         "POST /v1/profile/resume returns a draft from a PDF and from pasted text and stores nothing (test)",
         "Sentinel test: a unique string planted in a resume, then upload, profile save, search and recommendations; the string is in no text column of any table, no captured log line, and no outbound request (mocked transports). This is the Phase 6 exit check",
         "Oversized and malformed PDFs get typed errors that do not echo resume content (test)",
-        "Profile page screenshots at 360 and 1280 wide, looked at"
+        "Profile page screenshots at 360 and 1280 wide, looked at",
+        "A test lists every table holding a user_id or reachable from one, creates data in each, calls DELETE /v1/me and finds none left for that user; export returns all of it (test)",
+        "The inactivity purge works with an injected clock and days from config (test)",
+        "/privacy screenshot, looked at; text matches docs/PRIVACY.md"
       ],
       "builder": "agy"
     },
     {
-      "id": "T31",
+      "id": "T25",
       "phase": "6 Profiles",
       "agent": "jm-retrieval",
       "deps": [
-        "T22",
-        "T30"
+        "T18",
+        "T24"
       ],
       "title": "Feedback, feedback shift, recommendations and cold start",
-      "spec": "Read PRD 6.4 and docs/EVAL.md (Personalisation eval). POST /v1/feedback {posting_id, kind, search_id, rank} for click, save, dismiss, apply. profile/feedback.py: adjusted = normalise(base + 0.75 * mean(saved, applied) - 0.15 * mean(dismissed)), weights in config. GET /v1/recommendations: profile-only ranking through search/service.py, no LLM. Cold start as three eval slices: query only, form profile without feedback, profile with feedback. Simulated-feedback eval as docs/EVAL.md describes, items already shown removed in both arms, called a simulation in its output, weights tuned on dev only. Save and dismiss buttons on job cards.",
+      "spec": "Read PRD 6.4 and docs/EVAL.md (Personalisation eval). POST /v1/feedback {posting_id, kind, search_id, rank} for click, save, dismiss, apply. profile/feedback.py: adjusted = normalise(base + 0.75 * mean(saved, applied) - 0.15 * mean(dismissed)), weights in config. GET /v1/recommendations: profile-only ranking through search/service.py, no LLM. Cold start as three eval slices: query only, form profile without feedback, profile with feedback. Simulated-feedback eval as docs/EVAL.md describes, items already shown removed in both arms, called a simulation in its output, weights tuned on dev only. Save and dismiss buttons on job cards. eval/stats.py gains linear-weighted kappa between round 1 and round 2 grades; with no round 2 rows it says the author regrades after 10 days. This task ends Phase 6.",
       "accept": [
         "Feedback records kind, search_id and the rank shown (test)",
         "The shift matches a hand-computed example with weights from config (test)",
         "GET /v1/recommendations ranks through search/service.py with no LLM (test)",
         "The three cold-start slices and the simulated-feedback comparison run in make eval-smoke, marked SYNTHETIC and called a simulation",
-        "Save and dismiss work from a job card (screenshot)"
-      ],
-      "builder": "agy"
-    },
-    {
-      "id": "T32",
-      "phase": "6 Profiles",
-      "agent": "jm-builder",
-      "deps": [
-        "T30"
-      ],
-      "title": "Erasure, export, inactivity purge, privacy page, kappa, and Phase 6 report",
-      "spec": "Read PRD 6.7, docs/PRIVACY.md and docs/LABELLING.md (Routine, step 3). DELETE /v1/me removes everything tied to the user; GET /v1/me/export returns it all as JSON. A worker job purges accounts inactive for the configured days (180). /privacy with the text from docs/PRIVACY.md, the limits of pattern-based redaction stated, and a contact line. eval/stats.py gains linear-weighted kappa between round 1 and round 2 grades; with no round 2 rows it says the author regrades after 10 days.",
-      "accept": [
-        "A test lists every table holding a user_id or reachable from one, creates data in each, calls DELETE /v1/me and finds none left for that user; export returns all of it (test)",
-        "The inactivity purge works with an injected clock and days from config (test)",
-        "/privacy screenshot, looked at; text matches docs/PRIVACY.md",
+        "Save and dismiss work from a job card (screenshot)",
         "Weighted kappa matches a hand example; without round 2 it says what the author must do (tests)",
         "autopilot/evidence/phase-6.md (the second labelling round to 75 queries is the author's)"
       ],
-      "model": "sonnet",
       "builder": "agy"
     },
     {
-      "id": "T33",
+      "id": "T26",
       "phase": "7 Agent",
       "agent": "jm-llm",
       "deps": [
-        "T16",
-        "T26"
+        "T13",
+        "T21"
       ],
       "title": "Agent tools and the tool loop",
       "spec": "Read docs/ARCHITECTURE.md (Agent loop) and PRD 6.5. agent/tools.py: search_jobs, get_job, compare_jobs, explain_match, update_preferences, final_answer with the arguments and returns in the table; tools return errors as data and never raise. agent/loop.py follows the run_turn sketch: agent.max_model_calls_per_turn calls, agent.max_parallel_tool_calls parallel calls (extras answered with an error), exactly one function response per call with the same id, name and order, the model's content appended unmodified. Plain text gets 'Reply by calling final_answer' and final is forced on the last step. Handle no candidates, a safety block, timeouts and quota refusal. update_preferences is rejected unless its evidence is a substring of the current user message. Posting text in tool results is delimited as data.",
@@ -628,12 +544,12 @@
       "builder": "agy"
     },
     {
-      "id": "T34",
+      "id": "T27",
       "phase": "7 Agent",
       "agent": "jm-llm",
       "deps": [
-        "T17",
-        "T33"
+        "T14",
+        "T26"
       ],
       "title": "Answer validation, memory, chat endpoints and chat page",
       "spec": "Read PRD 6.5, docs/ARCHITECTURE.md (Agent loop, History) and docs/PRIVACY.md. agent/validate.py: every cited id was returned by a tool in this conversation; salary, company and location statements match the cited postings' stored fields; one repair attempt, then a safe templated answer. agent/memory.py: the last agent.history_turns turns as plain text plus a preferences record where each value points to its source message; GET/DELETE /v1/memory. POST /v1/agent/opt-in records the separate consent (text from docs/PRIVACY.md, EEA/CH/UK and 18+). POST /v1/agent/chat {conversation_id?, message}. Chat is redacted before it is stored or sent; per-user daily turn and message length limits from config. With no key or no quota, chat returns normal search results and says the assistant is resting until the quota resets. A chat page with cited jobs linked.",
@@ -648,12 +564,12 @@
       "builder": "agy"
     },
     {
-      "id": "T35",
+      "id": "T28",
       "phase": "7 Agent",
       "agent": "jm-llm",
       "deps": [
-        "T29",
-        "T34"
+        "T23",
+        "T27"
       ],
       "title": "Agent eval and judge harness, and Phase 7 report",
       "spec": "Read docs/EVAL.md (Agent eval, LLM judge). eval/agent_eval.py runs the author's scenarios from eval/scenarios/, 3 trials each, cached by scenario, trial and commit, and stops with 'the author writes 40 scenarios and 10 injected postings' when there are none. Metrics: tool correctness (any order for parallel calls), final preference state, success on all 3 trials, citation validity before and after repair, unsupported claims, injection success. eval/judge.py: the judge model from config must be a different family from the writer (refuse otherwise); TPR, TNR and kappa on the author's labels in eval/labels/judge.jsonl; corrected pass rate (observed + TNR - 1) / (TPR + TNR - 1); no corrected rate when TPR + TNR < 1.5. Extend `make eval-llm` with both. Harness tests use made-up scenarios under tests/fixtures/ marked SYNTHETIC and the fake model.",
@@ -667,11 +583,11 @@
       "builder": "agy"
     },
     {
-      "id": "T36",
+      "id": "T29",
       "phase": "8 Scale and launch",
       "agent": "jm-retrieval",
       "deps": [
-        "T24"
+        "T19"
       ],
       "title": "100k benchmark",
       "spec": "Read docs/DEPLOY.md (Storage, measured) and PRD Phase 8. bench/load_synthetic.py loads real postings when present plus made-up ones up to N (default 100,000) into a throwaway database, recording how many of each; made-up postings may use clustered random unit vectors to save time, and the results say so. bench/latency.py: first-stage p50 and p95, database and HNSW index sizes, HNSW recall@100. `make bench`. Results files keep measured and extrapolated numbers in separate fields. Run it here at 10k made-up postings; the 100k run is for the author.",
@@ -682,55 +598,43 @@
         "RELEASE-QUEUE.md has the 100k run for the author with expected time and disk use"
       ],
       "model": "sonnet",
+      "verifier": "sonnet",
       "builder": "agy"
     },
     {
-      "id": "T37",
+      "id": "T30",
       "phase": "8 Scale and launch",
       "agent": "jm-builder",
       "deps": [
-        "T26",
-        "T17"
+        "T13",
+        "T14",
+        "T21"
       ],
-      "title": "Metrics endpoint and status page",
-      "spec": "Read PRD 6.7 (P1). /metrics for the operator only, in Prometheus text format: ingestion runs per source and status, latency per search stage, error rate, LLM calls and tokens per purpose. /status for the operator: ingestion per source with age of the last success, latency per stage, error rate, LLM use today against budget. No user text or profile values in any label.",
+      "title": "Operator extras: metrics endpoint, status page and MCP server",
+      "spec": "PART 1, Metrics endpoint and status page: Read PRD 6.7 (P1). /metrics for the operator only, in Prometheus text format: ingestion runs per source and status, latency per search stage, error rate, LLM calls and tokens per purpose. /status for the operator: ingestion per source with age of the last success, latency per stage, error rate, LLM use today against budget. No user text or profile values in any label. PART 2, MCP server for search_jobs and get_job: PRD 6.7 (P2), first to cut if time runs short. An MCP server with the official Python SDK (check with Context7) exposing only search_jobs and get_job, read-only, through search/service.py, no LLM. A docs/DECISIONS.md entry (a new dependency, not new infrastructure). Instructions for adding it to a client.",
       "accept": [
         "/metrics parses as Prometheus text and has the four groups (test); it refuses without the admin key",
         "No query text or profile value appears in any metric label (test)",
-        "/status screenshot from the preview, looked at"
-      ],
-      "model": "sonnet",
-      "builder": "agy"
-    },
-    {
-      "id": "T38",
-      "phase": "8 Scale and launch",
-      "agent": "jm-builder",
-      "deps": [
-        "T16"
-      ],
-      "title": "MCP server for search_jobs and get_job",
-      "spec": "PRD 6.7 (P2), first to cut if time runs short. An MCP server with the official Python SDK (check with Context7) exposing only search_jobs and get_job, read-only, through search/service.py, no LLM. A docs/DECISIONS.md entry (a new dependency, not new infrastructure). Instructions for adding it to a client.",
-      "accept": [
+        "/status screenshot from the preview, looked at",
         "Tests call both tools through the SDK's in-memory client against the throwaway database",
         "Only search_jobs and get_job are exposed, both read-only",
         "Setup instructions in the README or docs, and a DECISIONS entry"
       ],
       "model": "sonnet",
+      "verifier": "sonnet",
       "builder": "agy"
     },
     {
-      "id": "T39",
+      "id": "T31",
       "phase": "8 Scale and launch",
       "agent": "jm-retrieval",
       "deps": [
+        "T20",
+        "T24",
         "T25",
-        "T31",
-        "T32",
-        "T35",
-        "T36",
-        "T37",
-        "T38"
+        "T28",
+        "T29",
+        "T30"
       ],
       "title": "Final pass: README honesty, runbooks, release queue, and Phase 8 report",
       "spec": "Read README.md, CLAUDE.md rule 4 and every autopilot/evidence/phase-*.md. README: every results cell either says TBD or links to an existing file in eval/results/ or bench/results/; synthetic and smoke numbers never appear as results. A script that checks this, run by a test. docs/RESTORE.md: the restore drill for the author (steps, what to time, what success looks like). A script that records the demo GIF with Playwright on a running instance, for the author to run on real data. Make docs match the code: the module list in docs/ARCHITECTURE.md, every command in CLAUDE.md exists in the Makefile, DECISIONS has an entry for each choice settled during the run. Tidy RELEASE-QUEUE.md into one ordered list. Write autopilot/evidence/phase-8.md and, in the evidence for this task, a summary of the whole run: what is built, what is the author's, open risks.",
