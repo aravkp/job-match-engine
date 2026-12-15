@@ -4,14 +4,18 @@ from __future__ import annotations
 
 from datetime import date
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+if TYPE_CHECKING:
+    from jobmatch.ingest.adapters.base import BoardConfig
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_LIMITS_PATH = PROJECT_ROOT / "config" / "limits.yaml"
+DEFAULT_BOARDS_PATH = PROJECT_ROOT / "config" / "boards.yaml"
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 GeminiTier = Literal["free", "paid"]
@@ -137,6 +141,25 @@ class RetrievalConfig(BaseModel):
     rerank_doc_tokens: int = Field(gt=0)
 
 
+class QueueConfig(BaseModel):
+    """Work queue retry, lock timeout, and worker polling parameters."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_attempts: int = Field(default=3, gt=0)
+    lock_timeout_seconds: int = Field(default=900, gt=0)
+    base_backoff_seconds: float = Field(default=30.0, ge=0.0)
+    max_backoff_seconds: float = Field(default=3600.0, ge=0.0)
+    poll_interval_seconds: float = Field(default=5.0, ge=0.0)
+    batch_size: int = Field(default=10, gt=0)
+
+    @model_validator(mode="after")
+    def _validate_backoff_bounds(self) -> QueueConfig:
+        if self.max_backoff_seconds < self.base_backoff_seconds:
+            raise ValueError("queue.max_backoff_seconds must be >= queue.base_backoff_seconds")
+        return self
+
+
 class LimitsConfig(BaseModel):
     """Typed representation of config/limits.yaml."""
 
@@ -147,6 +170,7 @@ class LimitsConfig(BaseModel):
     agent: AgentConfig
     ingest: IngestConfig
     retrieval: RetrievalConfig
+    queue: QueueConfig = Field(default_factory=QueueConfig)
 
 
 class Settings(BaseSettings):
@@ -204,3 +228,36 @@ def load_limits(path: Path | None = None) -> LimitsConfig:
 def load_config(limits_path: Path | None = None) -> AppConfig:
     """Load environment settings and limits configuration together."""
     return AppConfig(settings=Settings(), limits=load_limits(limits_path))
+
+
+def load_boards(path: Path | None = None) -> list[BoardConfig]:
+    """Load and validate board configurations from config/boards.yaml."""
+    from jobmatch.ingest.adapters.base import BoardConfig
+
+    target = DEFAULT_BOARDS_PATH if path is None else path
+    if not target.is_file():
+        raise FileNotFoundError(
+            f"Boards config file not found: {target}. Copy config/boards.example.yaml to {target} first."
+        )
+    with target.open("r", encoding="utf-8") as handle:
+        raw: object = yaml.safe_load(handle)
+    if raw is None:
+        return []
+    if not isinstance(raw, dict):
+        raise ValueError(f"Expected mapping in boards config file: {target}")
+
+    boards: list[BoardConfig] = []
+    for kind_key, entries in raw.items():
+        if not isinstance(kind_key, str) or not kind_key.strip():
+            raise ValueError(f"Invalid source kind key in {target}: {kind_key!r}")
+        if entries is None:
+            continue
+        if not isinstance(entries, list):
+            raise ValueError(f"Expected list of boards for '{kind_key}' in {target}")
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise ValueError(f"Expected mapping for board entry under '{kind_key}' in {target}")
+            merged = dict(entry)
+            merged.setdefault("kind", kind_key)
+            boards.append(BoardConfig.model_validate(merged))
+    return boards

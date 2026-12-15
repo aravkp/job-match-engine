@@ -50,3 +50,11 @@ retrieval:
   rerank_depth: 40                  # lower it if the latency target is missed on the real host
   rerank_timeout_ms: 2500
   rerank_doc_tokens: 256
+
+queue:
+  max_attempts: 3
+  lock_timeout_seconds: 900      # 15 minutes, matching db/key_queries.sql claim_jobs
+  base_backoff_seconds: 30
+  max_backoff_seconds: 3600
+  poll_interval_seconds: 5.0
+  batch_size: 10

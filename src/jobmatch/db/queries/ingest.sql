@@ -10,13 +10,13 @@ ON CONFLICT (kind, board_token) DO UPDATE SET
 RETURNING id;
 
 -- name: open_source_run
-INSERT INTO source_runs (source_id, status)
-VALUES (%(source_id)s, 'running')
+INSERT INTO source_runs (source_id, started_at, status)
+VALUES (%(source_id)s, COALESCE(%(started_at)s::timestamptz, now()), 'running')
 RETURNING id, source_id, started_at, finished_at, status, fetched, inserted, changed, expired, expiry_skipped, error;
 
 -- name: finish_source_run
 UPDATE source_runs
-SET finished_at = now(),
+SET finished_at = COALESCE(%(finished_at)s::timestamptz, now()),
     status = %(status)s,
     fetched = %(fetched)s,
     inserted = %(inserted)s,
