@@ -1,0 +1,6 @@
+{
+  "autopilot": {
+    "PreToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "node ../.claude/hooks/agy-guard.mjs pre", "timeout": 10 }] }],
+    "Stop": [{ "type": "command", "command": "node ../.claude/hooks/agy-guard.mjs stop", "timeout": 10 }]
+  }
+}

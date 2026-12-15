@@ -1,0 +1,6 @@
+{
+  "mcpServers": {
+    "context7": { "serverUrl": "https://mcp.context7.com/mcp" },
+    "playwright": { "command": "npx", "args": ["-y", "@playwright/mcp@0.0.87", "--headless", "--isolated", "--output-dir", ".playwright-mcp"] }
+  }
+}
