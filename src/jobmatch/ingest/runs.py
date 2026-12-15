@@ -233,11 +233,14 @@ def run_board_ingest(
     active_registry = DEFAULT_REGISTRY if registry is None else registry
     active_config = load_limits().ingest if ingest_config is None else ingest_config
 
-    with pool.connection() as conn, conn.transaction():
-        source_id = ensure_source(conn, board)
-        opened_run = open_source_run(conn, source_id)
+    source_id: int | None = None
+    opened_run: SourceRunRecord | None = None
 
     try:
+        with pool.connection() as conn, conn.transaction():
+            source_id = ensure_source(conn, board)
+            opened_run = open_source_run(conn, source_id)
+
         raw_postings = active_registry.fetch_board(board, client)
         normalized, norm_error_types = _normalize_batch(raw_postings)
         fetched = len(raw_postings)
@@ -277,16 +280,18 @@ def run_board_ingest(
             )
     except Exception as exc:
         error_summary = _format_run_error(exc)
-        with pool.connection() as conn, conn.transaction():
-            failed_run = fail_source_run(conn, run_id=opened_run.id, error=error_summary)
         log_event(
             "ingest.board.failed",
             level=logging.ERROR,
             source_kind=board.kind,
             board_token=board.board_token,
-            run_id=opened_run.id,
+            run_id=opened_run.id if opened_run is not None else None,
             error_type=type(exc).__name__,
         )
+        if opened_run is None or source_id is None:
+            raise
+        with pool.connection() as conn, conn.transaction():
+            failed_run = fail_source_run(conn, run_id=opened_run.id, error=error_summary)
         return BoardRunReport(
             board=board,
             source_id=source_id,
@@ -327,22 +332,33 @@ def run_boards_ingest(
 ) -> list[BoardRunReport]:
     """Ingest all enabled boards sequentially; one board failing never stops the others."""
     reports: list[BoardRunReport] = []
+    unrecorded_failures = 0
     for board in boards:
         if not board.enabled:
             continue
-        reports.append(
-            run_board_ingest(
-                pool,
-                board,
-                client=client,
-                registry=registry,
-                ingest_config=ingest_config,
+        try:
+            reports.append(
+                run_board_ingest(
+                    pool,
+                    board,
+                    client=client,
+                    registry=registry,
+                    ingest_config=ingest_config,
+                )
             )
-        )
+        except Exception as exc:
+            unrecorded_failures += 1
+            log_event(
+                "ingest.board.unrecorded_failure",
+                level=logging.ERROR,
+                source_kind=board.kind,
+                board_token=board.board_token,
+                error_type=type(exc).__name__,
+            )
     log_event(
         "ingest.run.completed",
-        boards_attempted=len(reports),
-        boards_failed=sum(1 for r in reports if r.run.status == "failed"),
+        boards_attempted=len(reports) + unrecorded_failures,
+        boards_failed=sum(1 for r in reports if r.run.status == "failed") + unrecorded_failures,
         boards_partial=sum(1 for r in reports if r.run.status == "partial"),
         inserted_total=sum(r.run.inserted for r in reports),
         changed_total=sum(r.run.changed for r in reports),

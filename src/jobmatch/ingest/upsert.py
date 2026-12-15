@@ -111,6 +111,14 @@ def upsert_posting(
     )
 
 
+def _dedupe_by_external_id(postings: Sequence[NormalizedPosting]) -> list[NormalizedPosting]:
+    """Keep one posting per external_id (last seen wins) so duplicates in one fetch do not thrash."""
+    deduped: dict[str, NormalizedPosting] = {}
+    for posting in postings:
+        deduped[posting.external_id] = posting
+    return list(deduped.values())
+
+
 def upsert_postings(
     conn: Connection[TupleRow],
     source_id: int,
@@ -120,13 +128,14 @@ def upsert_postings(
     if source_id <= 0:
         raise ValueError("source_id must be > 0")
 
+    unique_postings = _dedupe_by_external_id(postings)
     results: list[UpsertResult] = []
     inserted = 0
     changed = 0
     unchanged = 0
     jobs_enqueued = 0
 
-    for posting in postings:
+    for posting in unique_postings:
         result = upsert_posting(conn, source_id, posting)
         results.append(result)
         jobs_enqueued += result.jobs_enqueued
@@ -138,7 +147,7 @@ def upsert_postings(
             unchanged += 1
 
     return BatchUpsertSummary(
-        fetched=len(postings),
+        fetched=len(unique_postings),
         inserted=inserted,
         changed=changed,
         unchanged=unchanged,
