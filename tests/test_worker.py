@@ -518,3 +518,30 @@ def test_fallback_error_text_is_recorded_when_first_write_fails(
         assert rec is not None
         assert (rec.status, rec.attempts) == ("queued", 1)
         assert rec.last_error == "ValueError: error text could not be stored"
+
+
+def test_worker_defaults_kind_order_to_extract_before_embed(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+) -> None:
+    execution_order: list[str] = []
+    registry = HandlerRegistry()
+    # Register in reverse/alphabetical order to ensure Worker does not rely on sorted registry keys.
+    registry.register("dedup", lambda conn, job: execution_order.append("dedup"))
+    registry.register("embed", lambda conn, job: execution_order.append("embed"))
+    registry.register("extract", lambda conn, job: execution_order.append("extract"))
+    registry.register("zeta", lambda conn, job: execution_order.append("zeta"))
+    registry.register("alpha", lambda conn, job: execution_order.append("alpha"))
+
+    worker = Worker(db_pool, registry=registry, worker_id="order-worker")
+    assert worker.kinds == ("extract", "embed", "dedup", "alpha", "zeta")
+
+    explicit_worker = Worker(db_pool, registry=registry, kinds=["embed", "extract"], worker_id="explicit-worker")
+    assert explicit_worker.kinds == ("embed", "extract")
+
+    with db_pool.connection() as conn, conn.transaction():
+        enqueue_job(conn, kind="dedup", dedupe_key="ord-dedup")
+        enqueue_job(conn, kind="embed", dedupe_key="ord-embed")
+        enqueue_job(conn, kind="extract", dedupe_key="ord-extract")
+
+    assert worker.run_once() == 3
+    assert execution_order == ["extract", "embed", "dedup"]

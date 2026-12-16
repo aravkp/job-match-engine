@@ -110,6 +110,14 @@ def _default_worker_id() -> str:
     return f"{socket.gethostname()}-{os.getpid()}-{uuid4().hex[:8]}"
 
 
+def _order_job_kinds(registered: Sequence[str]) -> tuple[str, ...]:
+    """Order job kinds by DEFAULT_JOB_KINDS priority, followed by sorted extra kinds."""
+    registered_set = set(registered)
+    ordered = [kind for kind in DEFAULT_JOB_KINDS if kind in registered_set]
+    extras = sorted(kind for kind in registered_set if kind not in DEFAULT_JOB_KINDS)
+    return tuple([*ordered, *extras])
+
+
 class Worker:
     """Queue consumer and optional daily scheduler loop with graceful shutdown."""
 
@@ -134,7 +142,9 @@ class Worker:
         if not self._worker_id:
             raise ValueError("worker_id must not be empty")
 
-        self._kinds = tuple(self._registry.kinds() if kinds is None else (k.strip().lower() for k in kinds))
+        self._kinds = (
+            _order_job_kinds(self._registry.kinds()) if kinds is None else tuple(k.strip().lower() for k in kinds)
+        )
         self._queue_config = limits.queue if queue_config is None else queue_config
         self._max_attempts_by_kind: dict[str, int] = {
             "extract": limits.extraction.max_attempts,
@@ -169,6 +179,11 @@ class Worker:
     def worker_id(self) -> str:
         """Unique identifier used in jobs.locked_by."""
         return self._worker_id
+
+    @property
+    def kinds(self) -> tuple[str, ...]:
+        """Ordered job kinds claimed on each `run_once` cycle."""
+        return self._kinds
 
     @property
     def stop_event(self) -> threading.Event:
