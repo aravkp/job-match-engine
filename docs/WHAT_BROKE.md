@@ -75,3 +75,16 @@ Add an entry when it happens, not from memory at the end. The best three go into
 - **Cause:** The spec asked regexes to read salary, eligibility, years and visa status from free-text descriptions. Each round answered the verifier's list by adding one more exclusion word, so `rules.py` reached 1,600 lines and 80 regexes, and the verifier always had another sentence. The builders were patching a blocklist; an unlisted phrasing was read as a value.
 - **Fix:** `extraction/rules.py` was rewritten around positive shapes (DECISIONS #29). A location is read only when every word is a known place, region or workplace word, so negations, exclusions, time zones and unknown cities give unknown without being listed. A city takes its country from the state or country written next to it; names common in two countries ("Cambridge", "Dublin", "Paris") give no country alone. Salary is read only from the source's salary field when the whole field matches the grammar, with an explicit period. `min_years` and `visa_sponsorship` are left to the LLM. Inputs are length-capped and every pattern is anchored, so time is bounded.
 - **Prevented by:** `tests/test_extraction_rules.py` (`test_location_field`, `test_title_location_when_field_empty`, `test_salary_field`, `test_description_never_sets_salary`, `test_rules_never_read_min_years_or_visa`, `test_extract_rules_bounded_time_on_hostile_input`), whose rows include inputs from each kind of finding the verifier reported; and DECISIONS #29, which says new rules must be positive patterns, not exclusions.
+
+### A regex repeat inside an f-string became a tuple and silently disabled three skill patterns (2026-12-16)
+- **Symptom:** After bounding the "skills: a, b, go" patterns in `extraction/skills.py` with `{0,20}` and `{0,200}`, the timing test passed and "Skills: Python, Go" still found Go. But the list patterns no longer matched anything: Go was found by a different pattern (the capitalised word).
+- **Cause:** The patterns are `rf"..."` strings, so `{0,20}` was a Python expression, the tuple `(0, 20)`, and the regex asked for the literal text "(0, 20)". `ruff format` then printed it as `{0, 20}`, which is what gave it away.
+- **Fix:** The shared cue is a plain raw string, `_LIST_CUE`, substituted into the f-strings.
+- **Prevented by:** `tests/test_extraction_skills.py::test_skill_list_cues_still_match`, whose inputs (lowercase, no neighbouring language word) only the list pattern can match. A timing test alone cannot catch a pattern that matches nothing; it is fast for the wrong reason.
+
+### "€45,50/hour" read as 4,550 euros an hour (2026-12-16)
+- **Symptom:** A decimal comma in the salary field gave a salary 100 times too high, stored in `postings`.
+- **Cause:** The number pattern accepted a final group of two digits (`\d{1,3}(?:,\d{2,3})+`) to allow Indian grouping, so `45,50` read as `4550`.
+- **Fix:** The last group must be three digits: western `1,234,567` or Indian `12,34,567`. A decimal comma gives unknown.
+- **Prevented by:** decimal-comma rows in `tests/test_extraction_rules.py::test_salary_field`, next to the Indian grouping rows that must keep working.
+
