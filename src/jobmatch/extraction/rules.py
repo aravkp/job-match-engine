@@ -989,12 +989,16 @@ _MAX_PLAUSIBLE_RAW_ANNUAL = 10_000_000_000.0
 _MAX_PLAUSIBLE_ANNUAL_INR = 1_000_000_000
 
 _NUM_PAT = r"(?:\d{1,2}(?:,\d{2})+,\d{3}|\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+_CURR_CODES_PAT = r"(?:INR|USD|EUR|GBP|SGD|CAD|AUD|NZD|HKD|MXN|CHF|JPY|AED)"
+# Dollar codes written apart from the sign ("CAD $120k") must win over the bare "$", which would read as USD.
+_DOLLAR_CODES_PAT = r"(?:USD|CAD|AUD|SGD|NZD|HKD|MXN)"
 _CURR_PREFIX_PAT = (
-    r"(?:US\$|CA\$|C\$|A\$|AU\$|S\$|SG\$|Rs\.?|INR|USD|EUR|GBP|SGD|CAD|AUD|NZD|HKD|MXN|CHF|JPY|AED|[$₹€£])"
+    rf"(?:{_DOLLAR_CODES_PAT}[ \t]*\$|US\$|CA\$|C\$|A\$|AU\$|S\$|SG\$|NZ\$|HK\$|MX\$|Rs\.?|"
+    rf"{_CURR_CODES_PAT}|[$₹€£])"
 )
 # (?!\w) rather than \b: a token ending in "." has no word boundary before a space or the end of text.
 _SCALE_PAT = r"(?:l\.p\.a\.|lpa|lakhs?|lacs?|crores?|cpa|cr|k|m|l)(?!\w)"
-_CURR_SUFFIX_PAT = r"\b(?:INR|USD|EUR|GBP|SGD|CAD|AUD|NZD|HKD|MXN|CHF|JPY|AED)\b"
+_CURR_SUFFIX_PAT = rf"(?:\(\s*{_CURR_CODES_PAT}\s*\)|\b{_CURR_CODES_PAT}\b)"
 _PERIOD_PAT = (
     r"(?:/\s*(?:hr|hour|h|day|d|wk|week|w|mo|month|m|yr|year|y|annum)(?!\w)|"
     r"(?:per|an?)\s+(?:hour|day|week|month|year|annum)(?!\w)|"
@@ -1006,11 +1010,15 @@ _PERIOD_PAT = (
 _PRESENT_UNKNOWN_INTERVAL_RE = re.compile(
     r"^\s*(?:"
     r"/\s*(?!base\b|ote\b|total\b|cash\b|equity\b|bonus\b)[A-Za-z0-9_-]+|"
-    r"\b(?:per|an?|every|each)\s+(?:\d+\s+)?"
+    r"\b(?:per|an?|every|each)\s+"
+    r"(?:(?:\d+(?:st|nd|rd|th)?|two|three|four|five|six|eight|ten|twelve|"
+    r"other|second|third|fourth|alternate|couple\s+of|few)[\s-]+)?"
     r"(?:quarters?|qtrs?|bi[-\s]?weeks?|fortnights?|semesters?|terms?|cycles?|sprints?|"
+    r"pay\s*(?:periods?|cycles?|checks?)|periods?|"
     r"months?|weeks?|days?|hours?|years?|yrs?|mos?|wks?|hrs?)\b|"
     r"\b(?:bi[-\s]?weekly|bi[-\s]?monthly|fortnightly|semi[-\s]?monthly|semi[-\s]?annual(?:ly)?|"
     r"quarterly|biannual(?:ly)?|one[-\s]?time)\b|"
+    r"\b(?:twice|thrice|\d+\s+times)\s+(?:a|an|per|each|every)\b|"
     r"\(\s*(?:\d+\s+[A-Za-z][A-Za-z\s_-]*|per-[A-Za-z0-9_-]+|"
     r"(?:bi[-\s]?weekly|bi[-\s]?monthly|fortnightly|semi[-\s]?monthly|semi[-\s]?annual(?:ly)?|"
     r"quarterly|biannual(?:ly)?|one[-\s]?time|quarter|fortnight|once|other|unknown|custom))\s*\)"
@@ -1034,7 +1042,8 @@ _SALARY_RANGE_RE = re.compile(
     rf"(?:\s*(?P<c2_post>{_CURR_SUFFIX_PAT}))?"
     rf")?"
     rf"(?:\s*(?P<c_end>{_CURR_SUFFIX_PAT}))?"
-    rf"(?:\s*(?P<period>{_PERIOD_PAT}))?",
+    rf"(?:\s*(?P<period>{_PERIOD_PAT}))?"
+    rf"(?:\s*(?P<c_tail>{_CURR_SUFFIX_PAT}))?",
     re.IGNORECASE,
 )
 
@@ -1091,7 +1100,9 @@ def _is_non_salary_context(text: str, start: int, end: int) -> bool:
 def _parse_currency_token(token: str | None) -> str | None:
     if not token:
         return None
-    norm = token.strip().upper().rstrip(".")
+    norm = re.sub(r"[\s()]", "", token).upper().rstrip(".")
+    if len(norm) == 4 and norm.endswith("$") and norm[:3].isalpha():
+        norm = norm[:3]  # "CAD $" names the code; the sign adds nothing.
     mapping = {
         "$": "USD",
         "US$": "USD",
@@ -1112,8 +1123,11 @@ def _parse_currency_token(token: str | None) -> str | None:
         "EUR": "EUR",
         "£": "GBP",
         "GBP": "GBP",
+        "NZ$": "NZD",
         "NZD": "NZD",
+        "HK$": "HKD",
         "HKD": "HKD",
+        "MX$": "MXN",
         "MXN": "MXN",
         "CHF": "CHF",
         "JPY": "JPY",
@@ -1134,7 +1148,7 @@ def _resolve_currency(match: re.Match[str], *, s1_inr: bool, s2_inr: bool) -> st
             parsed = _parse_currency_token(tok)
             if parsed is not None and parsed not in explicit:
                 explicit.append(parsed)
-    for tok in (match.group("c1_post"), match.group("c2_post"), match.group("c_end")):
+    for tok in (match.group("c1_post"), match.group("c2_post"), match.group("c_end"), match.group("c_tail")):
         if tok is None:
             continue
         parsed = _parse_currency_token(tok)
