@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from jobmatch.extraction.skills import canonicalize_skill, extract_skills
@@ -89,3 +91,23 @@ def test_c_family_languages_produce_distinct_skills() -> None:
     assert dotnet_skills == [".net"]
     assert c_skills == ["c"]
     assert len({tuple(cpp_skills), tuple(csharp_skills), tuple(dotnet_skills), tuple(c_skills)}) == 4
+
+
+@pytest.mark.parametrize(
+    "hostile",
+    ["skills:," * 10_000, "languages: a," * 6_000, "stack - x/" * 8_000, "skills: " + "python, " * 10_000],
+)
+def test_skill_list_cues_scan_in_bounded_time(hostile: str) -> None:
+    # Before the 200-character bound, "languages: a," * 10_000 took 53 seconds.
+    started = time.perf_counter()
+    extract_skills(hostile)
+    assert time.perf_counter() - started < 2.0
+
+
+@pytest.mark.parametrize(
+    ("text", "skill"),
+    # Lowercase, with no neighbouring language word, so only the "skills: ..." list pattern can match.
+    [("skills: sql, go", "go"), ("skills: sql, C", "c"), ("stack: sql, swift", "swift"), ("Skills:\nsql, go", "go")],
+)
+def test_skill_list_cues_still_match(text: str, skill: str) -> None:
+    assert skill in extract_skills(text)

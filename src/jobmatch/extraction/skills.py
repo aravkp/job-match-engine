@@ -121,6 +121,10 @@ def _compile_alias_patterns() -> dict[str, tuple[re.Pattern[str], ...]]:
 
 _SKILL_PATTERNS = _compile_alias_patterns()
 
+_LIST_CUE = r"\b(?:skills?|languages?|stack)\s{0,20}[:\-]\s{0,20}(?:[^\n.;]{0,200}?[,/&][ \t]{0,20})?"
+# The "skills: a, b, go" lists look at most 200 characters past the cue, so a description full of cues is scanned
+# in linear time; an unbounded lazy scan rescanned to the end of the text from every cue.
+
 # Contextual matchers for bare "Go" to avoid matching English prose like "go-to-market",
 # "go to market", "go beyond", "ready to go", or "go live".
 _TECH_NEIGHBOR_ALT = (
@@ -137,7 +141,7 @@ _GO_TECH_PHRASE_RE = re.compile(
     rf"microservices|services|codebase|runtime|sdk)\b"
     rf"|(?<![A-Za-z0-9_+#.-]){_TECH_NEIGHBOR_ALT}\s*(?:,|/|&|\band\b|\bor\b)\s*go(?![A-Za-z0-9_+#-])"
     rf"|(?<![A-Za-z0-9_+#.-])go\s*(?:,|/|&|\band\b|\bor\b)\s*{_TECH_NEIGHBOR_ALT}(?![A-Za-z0-9_+#-])"
-    rf"|\b(?:skills?|languages?|stack)\s*[:\-]\s*(?:[^\n.;]*?[,/&]\s*)?go(?![A-Za-z0-9_+#-])"
+    rf"|{_LIST_CUE}go(?![A-Za-z0-9_+#-])"
     rf")",
     re.IGNORECASE,
 )
@@ -167,7 +171,7 @@ _C_TECH_PHRASE_RE = re.compile(
     rf"|(?<![A-Za-z0-9_+#.-])(?i:{_C_NEIGHBOR_ALT})\s*(?:,|/|&|\b(?i:and|or)\b)\s*(C){_C_SUFFIX}"
     rf"|(?<![A-Za-z0-9_+#.-])(C)\s*(?:,|/|&|\b(?i:and|or)\b)\s*(?i:{_C_NEIGHBOR_ALT})(?![A-Za-z0-9_+#-])"
     rf"|\b(?i:in|using|with|written\s+in)\s+(C)(?=(?:\s*[.,;/)]|\s+(?i:and|or)\b|$))"
-    rf"|\b(?i:skills?|languages?|stack)\s*[:\-]\s*(?:[^\n.;]*?[,/&]\s*)?(C){_C_SUFFIX}"
+    rf"|(?i:{_LIST_CUE})(C){_C_SUFFIX}"
     rf")"
 )
 _C_BAD_PREFIX_RE = re.compile(
@@ -193,7 +197,7 @@ _SWIFT_TECH_PHRASE_RE = re.compile(
     rf"(?<![A-Za-z0-9_+#.-])swift\s+(?:developer|engineer|programmer|code|codebase|sdk|concurrency)\b"
     rf"|(?<![A-Za-z0-9_+#.-]){_SWIFT_NEIGHBOR_ALT}\s*(?:,|/|&|\band\b|\bor\b)\s*swift(?![A-Za-z0-9_+#-])"
     rf"|(?<![A-Za-z0-9_+#.-])swift\s*(?:,|/|&|\band\b|\bor\b)\s*{_SWIFT_NEIGHBOR_ALT}(?![A-Za-z0-9_+#-])"
-    rf"|\b(?:skills?|languages?|stack)\s*[:\-]\s*(?:[^\n.;]*?[,/&]\s*)?swift(?![A-Za-z0-9_+#-])"
+    rf"|{_LIST_CUE}swift(?![A-Za-z0-9_+#-])"
     rf"|\b(?:in|using|with)\s+swift(?=(?:\s*[.,;/)]|\s+(?:and|or)\b|$))"
     rf")",
     re.IGNORECASE,
