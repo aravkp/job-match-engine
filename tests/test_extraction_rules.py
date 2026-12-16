@@ -168,6 +168,16 @@ _EMEA = list(EMEA_COUNTRIES)
         ("Remote - Worldwide", "remote", None, None, ["*"]),
         ("Remote - anywhere in the US", "remote", ["US"], None, ["US"]),
         ("Remote - London, UK", "remote", ["GB"], ["London"], ["GB"]),
+        ("Remote - India, Singapore", "remote", ["IN", "SG"], None, ["IN", "SG"]),
+        # A city or state named beside the country words must lie inside them; worldwide words with a place named
+        # are not worldwide
+        ("Remote - Anywhere in California", "remote", ["US"], None, None),
+        ("Remote - Anywhere in Karnataka", "remote", ["IN"], None, None),
+        ("Remote - Anywhere in Bengaluru", "remote", ["IN"], ["Bengaluru"], None),
+        ("Remote - Worldwide, London", "remote", ["GB"], ["London"], None),
+        ("Remote - Canada or New York", "remote", ["CA", "US"], ["New York"], None),
+        ("Remote - India or California", "remote", ["IN", "US"], None, None),
+        ("Remote - Bengaluru, EMEA", "remote", ["IN"], ["Bengaluru"], None),
         # Vague remote: remote, but nobody said where
         ("Remote", "remote", None, None, None),
         ("Remote - Austin, TX", "remote", ["US"], ["Austin"], None),
@@ -197,6 +207,11 @@ _EMEA = list(EMEA_COUNTRIES)
         ("Cambridge, Ontario", None, ["CA"], ["Cambridge"], None),
         ("Cambridge, UK", None, ["GB"], ["Cambridge"], None),
         ("Cambridge", None, None, ["Cambridge"], None),
+        ("San Jose", None, None, ["San Jose"], None),
+        ("San Jose, CA", None, ["US"], ["San Jose"], None),
+        # A city with no country makes the country list unknown rather than partial
+        ("London; Dublin", None, None, ["London", "Dublin"], None),
+        ("New York or Vancouver", None, None, ["New York", "Vancouver"], None),
         ("Dublin, CA", None, ["US"], ["Dublin"], None),
         ("Dublin, Ireland", None, ["IE"], ["Dublin"], None),
         ("Paris, TX", None, ["US"], ["Paris"], None),
@@ -262,6 +277,14 @@ def test_overlong_location_field_is_unknown() -> None:
         ("Backend Engineer (Remote)", "remote", None, None, None),
         ("Backend Engineer - Bengaluru", None, ["IN"], ["Bengaluru"], None),
         ("Backend Engineer | Hybrid | London", "hybrid", ["GB"], ["London"], None),
+        ("Backend Engineer (Python) - Remote - US", "remote", ["US"], None, ["US"]),
+        # A bracket attached to a location part that does not read makes the title location unknown
+        ("Backend Engineer - Remote - Europe (excluding UK)", None, None, None, None),
+        ("Backend Engineer - Remote - US (except California)", None, None, None, None),
+        ("Backend Engineer - Remote, India (not eligible)", None, None, None, None),
+        ("Backend Engineer - Remote (not available)", None, None, None, None),
+        ("Backend Engineer (Remote) (excluding UK)", None, None, None, None),
+        ("Remote Sensing Engineer - India", None, None, None, None),
         # Workplace words that are part of the job title are not a location
         ("Hybrid Cloud Engineer", None, None, None, None),
         ("Hybrid Mobile Developer", None, None, None, None),
@@ -322,6 +345,15 @@ def test_description_never_sets_location_or_remote_fields(description: str) -> N
         ("Rs. 12 LPA", 1_200_000, 1_200_000, "INR", "year"),
         ("₹1.5 lakh per month", 1_800_000, 1_800_000, "INR", "month"),
         ("INR 35L - 50L (1 YEAR)", 3_500_000, 5_000_000, "INR", "year"),
+        ("1,00,000 INR per month", 1_200_000, 1_200_000, "INR", "month"),
+        ("12,34,567 INR per annum", 1_234_567, 1_234_567, "INR", "year"),
+        ("$1,200,000 per year", 102_000_000, 102_000_000, "USD", "year"),
+        # A decimal comma is not digit grouping: unknown, not 100 times too high
+        ("€45,50/hour", None, None, None, None),
+        ("€15,50 per hour", None, None, None, None),
+        ("12,50 EUR per hour", None, None, None, None),
+        ("EUR 45,00 per hour", None, None, None, None),
+        ("$1,20 per hour", None, None, None, None),
         # Shapes the Ashby and Lever adapters emit
         ("INR 150000 - 250000 (1 MONTH)", 1_800_000, 3_000_000, "INR", "month"),
         ("USD 45 - 60 (1 HOUR)", 7_956_000, 10_608_000, "USD", "hour"),
@@ -479,6 +511,10 @@ def test_extract_rules_all_unknown_posting() -> None:
         "(remote" * 20_000,
         "Remote, " * 20_000,
         " " * 20_000,
+        "skills:," * 10_000,
+        "languages: a," * 6_000,
+        "stack - x/" * 8_000,
+        "(Remote) (" * 8_000,
     ],
 )
 def test_extract_rules_bounded_time_on_hostile_input(hostile: str) -> None:

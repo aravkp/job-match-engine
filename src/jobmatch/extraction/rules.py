@@ -443,7 +443,10 @@ _PHRASES: dict[tuple[str, ...], _Entry] = {}
 
 
 def _add_phrase(phrase: str, entry: _Entry) -> None:
-    _PHRASES[tuple(phrase.casefold().split())] = entry
+    key = tuple(phrase.casefold().split())
+    if key in _PHRASES:
+        raise ValueError(f"location phrase {phrase!r} is defined twice")
+    _PHRASES[key] = entry
 
 
 _COUNTRY_NAMES: dict[str, str] = {
@@ -650,7 +653,8 @@ _SUBNATIONAL: dict[str, str] = {
 }
 
 # Canonical city -> (aliases, country). Cities whose name is common in more than one country are listed in
-# _AMBIGUOUS_CITIES instead, and take their country only from a state or country written next to them.
+# _AMBIGUOUS_CITIES instead, and take their country only from a state or country written next to them. A city that
+# is also a country name (Singapore) is only a country here.
 _CITIES: dict[str, tuple[tuple[str, ...], str]] = {
     "Bengaluru": (("bengaluru", "bangalore"), "IN"),
     "Mumbai": (("mumbai", "bombay"), "IN"),
@@ -673,7 +677,6 @@ _CITIES: dict[str, tuple[tuple[str, ...], str]] = {
     "Los Angeles": (("los angeles",), "US"),
     "Denver": (("denver",), "US"),
     "Atlanta": (("atlanta",), "US"),
-    "San Jose": (("san jose",), "US"),
     "Mountain View": (("mountain view",), "US"),
     "Palo Alto": (("palo alto",), "US"),
     "Sunnyvale": (("sunnyvale",), "US"),
@@ -697,7 +700,6 @@ _CITIES: dict[str, tuple[tuple[str, ...], str]] = {
     "Madrid": (("madrid",), "ES"),
     "Barcelona": (("barcelona",), "ES"),
     "Lisbon": (("lisbon",), "PT"),
-    "Singapore": (("singapore",), "SG"),
     "Sydney": (("sydney",), "AU"),
     "Toronto": (("toronto",), "CA"),
     "Montreal": (("montreal", "montréal"), "CA"),
@@ -718,6 +720,7 @@ _AMBIGUOUS_CITIES: dict[str, tuple[str, ...]] = {
     "Vancouver": ("CA", "US"),
     "Waterloo": ("CA", "US", "BE"),
     "Portland": ("US",),
+    "San Jose": ("US", "CR"),
 }
 
 for _name, _code in _COUNTRY_NAMES.items():
@@ -799,6 +802,10 @@ class _Segment:
     cities: list[str] = field(default_factory=list)
     eligible: list[str] = field(default_factory=list)
     has_global: bool = False
+    # Countries of the cities and states named, and whether a city was named whose country is unknown.
+    place_countries: list[str] = field(default_factory=list)
+    has_place: bool = False
+    unresolved_place: bool = False
 
     @property
     def is_empty(self) -> bool:
@@ -848,15 +855,21 @@ def _parse_segment(text: str) -> _Segment | None:
         elif entry.kind == "city":
             _append_unique(segment.cities, [entry.name])
             city_countries.append(entry.countries[0] if entry.countries else None)
+            segment.has_place = True
         elif entry.kind == "state":
             _append_unique(segment.countries, entry.countries)
+            _append_unique(segment.place_countries, entry.countries)
+            segment.has_place = True
         elif entry.kind == "country":
             _append_unique(segment.countries, entry.countries)
             _append_unique(segment.eligible, entry.countries)
         elif entry.kind == "region":
             _append_unique(segment.eligible, entry.countries)
         previous = entry
-    _append_unique(segment.countries, [code for code in city_countries if code is not None])
+    resolved_cities = [code for code in city_countries if code is not None]
+    _append_unique(segment.countries, resolved_cities)
+    _append_unique(segment.place_countries, resolved_cities)
+    segment.unresolved_place = len(resolved_cities) < len(city_countries)
     return segment
 
 
@@ -867,8 +880,20 @@ def _segment_type(segment: _Segment) -> RemoteType | None:
 
 
 def _segment_eligible(segment: _Segment) -> list[str] | None:
+    """Eligible countries of a remote location, or None when the places named do not settle it.
+
+    Country and region words give the list, and every city or state named must lie inside it ("Remote - London,
+    UK"). A city or state outside the list, or with no country, makes it unknown ("Remote - India or California").
+    Worldwide words give '*' only when no place at all is named.
+    """
+    if segment.unresolved_place:
+        return None
     if segment.eligible:
+        if any(code not in segment.eligible for code in segment.place_countries):
+            return None
         return list(segment.eligible)
+    if segment.has_place:
+        return None
     if segment.has_global:
         return ["*"]
     return None
@@ -904,9 +929,11 @@ def _from_alternatives(segments: list[_Segment]) -> LocationFields:
     for segment in segments:
         _append_unique(countries, segment.countries)
         _append_unique(cities, segment.cities)
+    # A partial list would hide the posting from a filter on the missing country ("London; Dublin").
+    countries_known = not any(segment.unresolved_place for segment in segments)
     return LocationFields(
         remote_type=remote_type,
-        countries=countries or None,
+        countries=(countries or None) if countries_known else None,
         cities=cities or None,
         eligible_countries=eligible,
     )
@@ -916,18 +943,72 @@ _TITLE_BRACKET_RE = re.compile(r"[(\[]([^()\[\]]{1,80})[)\]]")
 _TITLE_SPLIT_RE = re.compile(r"\s[-/|]\s|[–—|]")
 
 
-def _title_segments(title: str) -> list[_Segment]:
-    """Parts of the title that read entirely as a location, such as "(Remote, US)" or "- Bengaluru"."""
+_TITLE_MARK_RE = re.compile(r"\x00(\d+)\x00")
+
+
+def _mentions_location(text: str) -> bool:
+    """True when any word or phrase in text is a place, region or workplace word."""
+    lowered = [token.casefold() for token in _location_tokens(text)]
+    for i in range(len(lowered)):
+        for size in range(min(_MAX_PHRASE_WORDS, len(lowered) - i), 0, -1):
+            entry = _PHRASES.get(tuple(lowered[i : i + size]))
+            if entry is not None and entry.kind != "filler":
+                return True
+    return False
+
+
+def _readable(text: str) -> _Segment | None:
+    segment = _parse_segment(text) if text.strip() else None
+    return segment if segment is not None and not segment.is_empty else None
+
+
+def _title_segments(title: str) -> list[_Segment] | None:
+    """Parts of the title that read entirely as a location, such as "(Remote, US)" or "- Bengaluru".
+
+    None means the title says something about location that cannot be read, and then nothing is taken from it: a part
+    that mentions a place or workplace word without reading as a location ("Remote Sensing Scientist"), or a bracket
+    attached to a location part that does not read ("Remote - Europe (excluding UK)"). A bracket that mentions no
+    place, inside a part that is not a location ("Backend Engineer (Python)"), is ignored.
+    """
     if len(title) > _MAX_TITLE_LOCATION_CHARS:
         return []
-    parts = _TITLE_BRACKET_RE.findall(title)
-    parts.extend(_TITLE_SPLIT_RE.split(_TITLE_BRACKET_RE.sub(" ", title)))
+    brackets: list[str] = []
+
+    def _mark(match: re.Match[str]) -> str:
+        brackets.append(match.group(1))
+        return f" \x00{len(brackets) - 1}\x00 "
+
+    masked = _TITLE_BRACKET_RE.sub(_mark, title)
     segments: list[_Segment] = []
-    for part in parts:
-        segment = _parse_segment(part)
-        if segment is not None and not segment.is_empty:
-            segments.append(segment)
+    for piece in _TITLE_SPLIT_RE.split(masked):
+        remainder = _TITLE_MARK_RE.sub(" ", piece)
+        piece_segment = _readable(remainder)
+        if piece_segment is not None:
+            segments.append(piece_segment)
+        elif _mentions_location(remainder):
+            return None
+        for index in _TITLE_MARK_RE.findall(piece):
+            bracket = brackets[int(index)]
+            bracket_segment = _readable(bracket)
+            if bracket_segment is not None:
+                segments.append(bracket_segment)
+            elif piece_segment is not None or _mentions_location(bracket):
+                return None
     return segments
+
+
+def _merge_segments(segments: list[_Segment]) -> _Segment:
+    merged = _Segment()
+    for segment in segments:
+        merged.flags |= segment.flags
+        merged.has_global = merged.has_global or segment.has_global
+        merged.has_place = merged.has_place or segment.has_place
+        merged.unresolved_place = merged.unresolved_place or segment.unresolved_place
+        _append_unique(merged.countries, segment.countries)
+        _append_unique(merged.cities, segment.cities)
+        _append_unique(merged.eligible, segment.eligible)
+        _append_unique(merged.place_countries, segment.place_countries)
+    return merged
 
 
 @lru_cache(maxsize=1024)
@@ -949,14 +1030,7 @@ def read_location(title: str, location_raw: str | None) -> LocationFields:
     title_segments = _title_segments(title or "")
     if not title_segments:
         return LocationFields()
-    merged = _Segment()
-    for segment in title_segments:
-        merged.flags |= segment.flags
-        merged.has_global = merged.has_global or segment.has_global
-        _append_unique(merged.countries, segment.countries)
-        _append_unique(merged.cities, segment.cities)
-        _append_unique(merged.eligible, segment.eligible)
-    return _from_alternatives([merged])
+    return _from_alternatives([_merge_segments(title_segments)])
 
 
 def extract_remote_type(title: str, location_raw: str | None, description: str = "") -> RemoteType | None:
@@ -1039,7 +1113,9 @@ _PERIOD_WORDS: dict[str, str] = {
 }
 
 _CUR = r"₹|rs\.?|(?:us|ca|au|s|c|a)?\$|€|£|[a-z]{3}"
-_NUM = r"\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d{1,12}(?:\.\d{1,2})?"
+# The last group is always three digits: western 1,234,567 or Indian 12,34,567. "45,50" (a decimal comma) is not a
+# number here, so the salary is unknown rather than 100 times too high.
+_NUM = r"\d{1,2}(?:,\d{2})+,\d{3}(?:\.\d{1,2})?|\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,12}(?:\.\d{1,2})?"
 _SCALE = r"k|lpa|lakhs?|lacs?|crores?|cr|l"
 _UNIT = r"years?|annum|annual|months?|weeks?|days?|hours?|yr|mo|wk|hr"
 _PERIOD = (
