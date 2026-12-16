@@ -112,18 +112,18 @@ _SAFE_PREFIX = r"(?<![A-Za-z0-9_+#.-])"
 _SAFE_SUFFIX = r"(?![A-Za-z0-9_+#])(?!(?:\.[A-Za-z0-9_]))"
 
 
-def _compile_alias_patterns() -> dict[str, tuple[re.Pattern[str], ...]]:
-    compiled: dict[str, list[re.Pattern[str]]] = {}
-    for canonical, aliases in CANONICAL_SKILL_ALIASES.items():
-        patterns: list[re.Pattern[str]] = []
-        for alias in aliases:
-            escaped = re.escape(alias).replace(r"\ ", r"\s+")
-            patterns.append(re.compile(f"{_SAFE_PREFIX}{escaped}{_SAFE_SUFFIX}", re.IGNORECASE))
-        compiled[canonical] = patterns
-    return {k: tuple(v) for k, v in compiled.items()}
+def _compile_combined_skill_pattern() -> re.Pattern[str]:
+    """Compile a single linear-pass regex across all unambiguous aliases (longest alias first)."""
+    all_aliases = sorted(
+        (alias for aliases in CANONICAL_SKILL_ALIASES.values() for alias in aliases),
+        key=len,
+        reverse=True,
+    )
+    escaped = "|".join(re.escape(alias).replace(r"\ ", r"\s+") for alias in all_aliases)
+    return re.compile(f"{_SAFE_PREFIX}({escaped}){_SAFE_SUFFIX}", re.IGNORECASE)
 
 
-_SKILL_PATTERNS = _compile_alias_patterns()
+_COMBINED_SKILL_RE = _compile_combined_skill_pattern()
 
 _LIST_CUE = r"\b(?:skills?|languages?|stack)\s{0,20}[:\-]\s{0,20}(?:[^\n.;]{0,200}?[,/&][ \t]{0,20})?"
 # The "skills: a, b, go" lists look at most 200 characters past the cue, so a description full of cues is scanned
@@ -152,8 +152,9 @@ def _compile_contextual_skill_pattern(
     return re.compile("(?:" + "|".join(parts) + ")", re.IGNORECASE)
 
 
-_CONTEXTUAL_SKILL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+_CONTEXTUAL_SKILL_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
     (
+        "go",
         "go",
         _compile_contextual_skill_pattern(
             "go",
@@ -165,6 +166,7 @@ _CONTEXTUAL_SKILL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
     (
+        "swift",
         "swift",
         _compile_contextual_skill_pattern(
             "swift",
@@ -178,6 +180,7 @@ _CONTEXTUAL_SKILL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "react",
+        "react",
         _compile_contextual_skill_pattern(
             "react",
             nouns=r"developer|engineer|programmer|hooks?|components?|router|query|redux|js|frontend|front-end|ui|app|apps|codebase|sdk",
@@ -190,6 +193,7 @@ _CONTEXTUAL_SKILL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "ruby",
+        "rails",
         _compile_contextual_skill_pattern(
             "rails",
             nouns=r"developer|engineer|programmer|app|apps|api|backend|framework|monolith|codebase|stack|migrations?",
@@ -201,6 +205,7 @@ _CONTEXTUAL_SKILL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "typescript",
+        "ts",
         _compile_contextual_skill_pattern(
             "ts",
             nouns=r"developer|engineer|codebase|compiler|types|interfaces",
@@ -212,6 +217,7 @@ _CONTEXTUAL_SKILL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "huggingface",
+        "transformers",
         _compile_contextual_skill_pattern(
             "transformers",
             nouns=r"library|libraries|model|models|pipeline|pipelines|architecture|huggingface|hugging\s+face",
@@ -270,14 +276,17 @@ def extract_skills(text: str) -> list[str]:
         return []
 
     found: set[str] = set()
-    for canonical, patterns in _SKILL_PATTERNS.items():
-        if any(pattern.search(text) for pattern in patterns):
+    for match in _COMBINED_SKILL_RE.finditer(text):
+        key = " ".join(match.group(1).casefold().split())
+        canonical = SKILL_ALIASES.get(key)
+        if canonical is not None:
             found.add(canonical)
 
-    for canonical, pattern in _CONTEXTUAL_SKILL_PATTERNS:
-        if canonical not in found and pattern.search(text):
+    lowered = text.casefold()
+    for canonical, needle, pattern in _CONTEXTUAL_SKILL_PATTERNS:
+        if canonical not in found and needle in lowered and pattern.search(text):
             found.add(canonical)
-    if "c" not in found and _has_c_language(text):
+    if "c" not in found and "C" in text and _has_c_language(text):
         found.add("c")
 
     return sorted(found)
