@@ -171,7 +171,19 @@ class ExtractionConfig(BaseModel):
     batch_size: int = Field(gt=0)
     max_chars_per_posting: int = Field(gt=0)
     max_attempts: int = Field(gt=0)
+    min_plausible_raw_annual: float = Field(default=1000.0, gt=0.0)
+    max_plausible_raw_annual: float = Field(default=10_000_000_000.0, gt=0.0)
+    min_plausible_annual_inr: int = Field(default=10_000, ge=0)
+    max_plausible_annual_inr: int = Field(default=1_000_000_000, gt=0)
     llm_fields_enabled: LlmFieldsEnabled = Field(default_factory=LlmFieldsEnabled)
+
+    @model_validator(mode="after")
+    def _validate_plausibility_bounds(self) -> ExtractionConfig:
+        if self.min_plausible_raw_annual > self.max_plausible_raw_annual:
+            raise ValueError("extraction.min_plausible_raw_annual must be <= max_plausible_raw_annual")
+        if self.min_plausible_annual_inr > self.max_plausible_annual_inr:
+            raise ValueError("extraction.min_plausible_annual_inr must be <= max_plausible_annual_inr")
+        return self
 
 
 class FxConfig(BaseModel):

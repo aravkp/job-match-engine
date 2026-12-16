@@ -17,6 +17,10 @@ def test_load_limits_reads_config_file() -> None:
     assert limits.ingest.user_agent_contact == "https://github.com/aravkp/job-match-engine"
     assert limits.retrieval.rrf_k == 60
     assert limits.extraction.batch_size == 8
+    assert limits.extraction.min_plausible_raw_annual == 1000.0
+    assert limits.extraction.max_plausible_raw_annual == 10_000_000_000.0
+    assert limits.extraction.min_plausible_annual_inr == 10_000
+    assert limits.extraction.max_plausible_annual_inr == 1_000_000_000
     assert limits.agent.max_model_calls_per_turn == 4
     llm_flags = limits.extraction.llm_fields_enabled.model_dump()
     assert llm_flags == {
@@ -164,4 +168,18 @@ def test_load_limits_validates_llm_policy_and_timezone(tmp_path: Path) -> None:
     broken_path = tmp_path / "limits_bad_tz.yaml"
     broken_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     with pytest.raises(ValidationError, match="rpd_reset_timezone"):
+        load_limits(broken_path)
+
+
+def test_load_limits_validates_extraction_plausibility_bounds(tmp_path: Path) -> None:
+    raw = yaml.safe_load(DEFAULT_LIMITS_PATH.read_text(encoding="utf-8"))
+    assert isinstance(raw, dict)
+    extraction_section = raw["extraction"]
+    assert isinstance(extraction_section, dict)
+    extraction_section["min_plausible_annual_inr"] = 2_000_000_000
+    extraction_section["max_plausible_annual_inr"] = 1_000_000
+
+    broken_path = tmp_path / "limits_bad_bounds.yaml"
+    broken_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(ValidationError, match="min_plausible_annual_inr"):
         load_limits(broken_path)

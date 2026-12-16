@@ -35,6 +35,10 @@ extraction:
   batch_size: 8                # compare 1 with 8 in the extraction eval before trusting 8
   max_chars_per_posting: 6000
   max_attempts: 3
+  min_plausible_raw_annual: 1000
+  max_plausible_raw_annual: 10000000000
+  min_plausible_annual_inr: 10000
+  max_plausible_annual_inr: 1000000000
   llm_fields_enabled:
     title_norm: false
     role_family: false
