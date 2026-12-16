@@ -39,6 +39,7 @@ class QuotaDecision:
     model: str
     purpose: LLMPurpose
     call_id: int | None = None
+    created_at: datetime | None = None
     reason: str = "ok"
     retry_after_seconds: float | None = None
     rpm_used: int = 0
@@ -102,6 +103,7 @@ def _compute_tpm_wait_seconds(
     model: str,
     minute_start: datetime,
     now_utc: datetime,
+    upper_now: datetime | None,
     tpm_used: int,
     estimated_input_tokens: int,
     effective_tpm: int,
@@ -111,7 +113,7 @@ def _compute_tpm_wait_seconds(
         {
             "model": model,
             "minute_start": minute_start,
-            "now": now_utc,
+            "upper_now": upper_now,
         },
     ).fetchall()
     freed = 0
@@ -142,9 +144,9 @@ class QuotaManager:
     def _current_time_utc(self, conn: Connection[TupleRow]) -> datetime:
         if self._clock is not None:
             return ensure_utc(self._clock())
-        row = conn.execute("SELECT now()").fetchone()
+        row = conn.execute("SELECT clock_timestamp()").fetchone()
         if row is None:
-            raise RuntimeError("SELECT now() returned no row")
+            raise RuntimeError("SELECT clock_timestamp() returned no row")
         return _to_utc(row[0])
 
     def _check_or_reserve_tx(
@@ -168,6 +170,7 @@ class QuotaManager:
         conn.execute(get_query("acquire_quota_lock", "llm.sql"), {"lock_key": lock_key})
 
         now_utc = self._current_time_utc(conn)
+        upper_now = None if self._clock is None else now_utc
         minute_start = now_utc - timedelta(seconds=60)
         day_start, next_midnight = day_window_utc(now_utc, self._config.rpd_reset_timezone)
         limits = effective_limits(self._config, model, purpose)
@@ -179,7 +182,7 @@ class QuotaManager:
                 "purpose": purpose,
                 "minute_start": minute_start,
                 "day_start": day_start,
-                "now": now_utc,
+                "upper_now": upper_now,
             },
         ).fetchone()
         if usage_row is None:
@@ -218,6 +221,7 @@ class QuotaManager:
                     model=model,
                     minute_start=minute_start,
                     now_utc=now_utc,
+                    upper_now=upper_now,
                     tpm_used=tpm_used,
                     estimated_input_tokens=estimated_input_tokens,
                     effective_tpm=limits.input_tpm,
@@ -225,6 +229,7 @@ class QuotaManager:
 
         if blocked_reason is None:
             call_id: int | None = None
+            created_at: datetime | None = None
             if reserve_on_allow:
                 reserved_row = conn.execute(
                     get_query("reserve_llm_call", "llm.sql"),
@@ -239,11 +244,13 @@ class QuotaManager:
                 if reserved_row is None:
                     raise RuntimeError("reserve_llm_call returned no row")
                 call_id = int(reserved_row[0])
+                created_at = _to_utc(reserved_row[1])
             return QuotaDecision(
                 action="allow",
                 model=model,
                 purpose=purpose,
                 call_id=call_id,
+                created_at=created_at,
                 reason="ok",
                 retry_after_seconds=0.0,
                 rpm_used=rpm_used,
@@ -360,14 +367,13 @@ class QuotaManager:
 
             decision = run_in_tx(self._db, _step)
             if decision.action == "allow":
-                if decision.call_id is None:
-                    raise RuntimeError("QuotaDecision allow returned without call_id")
-                now_utc = ensure_utc(self._clock()) if self._clock is not None else datetime.now(UTC)
+                if decision.call_id is None or decision.created_at is None:
+                    raise RuntimeError("QuotaDecision allow returned without call_id/created_at")
                 return QuotaLease(
                     call_id=decision.call_id,
                     model=model,
                     purpose=purpose,
-                    created_at=now_utc,
+                    created_at=decision.created_at,
                 )
             if decision.action == "refuse":
                 emit_llm_call_log(

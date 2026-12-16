@@ -15,7 +15,7 @@ FROM llm_calls
 WHERE model = %(model)s
   AND status IN ('ok', 'invalid', 'error', 'reserved')
   AND created_at >= LEAST(%(minute_start)s::timestamptz, %(day_start)s::timestamptz)
-  AND created_at <= %(now)s::timestamptz;
+  AND (%(upper_now)s::timestamptz IS NULL OR created_at <= %(upper_now)s::timestamptz);
 
 -- name: get_minute_token_events
 SELECT created_at, COALESCE(input_tokens, 0) AS input_tokens
@@ -23,7 +23,7 @@ FROM llm_calls
 WHERE model = %(model)s
   AND status IN ('ok', 'invalid', 'error', 'reserved')
   AND created_at > %(minute_start)s::timestamptz
-  AND created_at <= %(now)s::timestamptz
+  AND (%(upper_now)s::timestamptz IS NULL OR created_at <= %(upper_now)s::timestamptz)
 ORDER BY created_at ASC, id ASC;
 
 -- name: reserve_llm_call
@@ -34,7 +34,7 @@ VALUES (
     %(model)s,
     'reserved',
     %(estimated_input_tokens)s,
-    COALESCE(%(now)s::timestamptz, now())
+    COALESCE(%(now)s::timestamptz, clock_timestamp())
 )
 RETURNING id, created_at;
 

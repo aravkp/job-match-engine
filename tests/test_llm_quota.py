@@ -388,3 +388,118 @@ def test_input_tpm_limit_enforced(
     with pytest.raises(QuotaExceededError) as too_big:
         client.generate_structured(_TinySchema, "huge", "extract", use_cache=False, estimated_input_tokens=150)
     assert too_big.value.reason == "input_tpm_request_too_large"
+
+
+def test_concurrent_callers_with_real_db_clock_never_exceed_rpm_budget(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    limits = _limits_with(rpm=1, rpd=10, safety_margin=1.0, agent_budget=10, agent_action="refuse")
+    model = limits.llm.default_model
+    quota = QuotaManager(db_pool, limits.llm)
+
+    def run_trial(trial: int) -> None:
+        with db_pool.connection() as conn, conn.transaction():
+            conn.execute("TRUNCATE TABLE llm_calls RESTART IDENTITY")
+
+        barrier = threading.Barrier(4)
+        outcomes: list[tuple[str, int | None, datetime | None]] = []
+        lock = threading.Lock()
+
+        def worker(idx: int) -> None:
+            barrier.wait(timeout=5.0)
+            try:
+                lease = quota.acquire(
+                    model=model,
+                    purpose="agent",
+                    estimated_input_tokens=10,
+                    request_id=f"real-clock-t{trial}-w{idx}",
+                )
+                item: tuple[str, int | None, datetime | None] = ("ok", lease.call_id, lease.created_at)
+            except QuotaExceededError as exc:
+                assert exc.reason == "rpm_exceeded"
+                item = ("refused", None, None)
+            with lock:
+                outcomes.append(item)
+
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            futures = [executor.submit(worker, i) for i in range(4)]
+            for fut in futures:
+                fut.result(timeout=10.0)
+
+        granted = [item for item in outcomes if item[0] == "ok"]
+        refused = [item for item in outcomes if item[0] == "refused"]
+        assert len(granted) == 1, f"trial {trial}: expected 1 ok, got {outcomes}"
+        assert len(refused) == 3, f"trial {trial}: expected 3 refused, got {outcomes}"
+
+        _, call_id, lease_created_at = granted[0]
+        assert call_id is not None
+        assert lease_created_at is not None
+
+        with db_pool.connection() as conn:
+            row = conn.execute(
+                "SELECT status, created_at FROM llm_calls WHERE id = %s",
+                (call_id,),
+            ).fetchone()
+            counts = conn.execute("SELECT status, COUNT(*) FROM llm_calls GROUP BY status").fetchall()
+
+        assert row is not None
+        assert row[0] == "reserved"
+        assert row[1] == lease_created_at
+        assert {status: int(cnt) for status, cnt in counts} == {"reserved": 1, "rate_limited": 3}
+
+    for trial in range(5):
+        run_trial(trial)
+
+
+def test_concurrent_fake_client_with_real_db_clock_never_exceeds_purpose_budget(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    limits = _limits_with(
+        rpm=20,
+        rpd=50,
+        safety_margin=1.0,
+        extract_budget=1,
+        extract_action="refuse",
+    )
+
+    def run_trial(trial: int) -> None:
+        with db_pool.connection() as conn, conn.transaction():
+            conn.execute("TRUNCATE TABLE llm_calls RESTART IDENTITY")
+
+        client = FakeLLMClient(
+            [make_fake_text_response('{"ok":true}') for _ in range(4)],
+            limits=limits,
+            settings=Settings(_env_file=None),
+            db=db_pool,
+        )
+        barrier = threading.Barrier(4)
+        outcomes: list[str] = []
+        lock = threading.Lock()
+
+        def worker(idx: int) -> None:
+            barrier.wait(timeout=5.0)
+            try:
+                client.generate_structured(_TinySchema, f"extract {idx}", "extract", use_cache=False)
+                tag = "ok"
+            except QuotaExceededError as exc:
+                tag = exc.reason
+            with lock:
+                outcomes.append(tag)
+
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            futures = [executor.submit(worker, i) for i in range(4)]
+            for fut in futures:
+                fut.result(timeout=10.0)
+
+        assert outcomes.count("ok") == 1, f"trial {trial}: {outcomes}"
+        assert outcomes.count("purpose_rpd_exceeded") == 3, f"trial {trial}: {outcomes}"
+        assert client.request_count == 1
+
+    for trial in range(3):
+        run_trial(trial)
