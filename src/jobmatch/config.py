@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import math
+import re
 from datetime import date
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -25,6 +26,8 @@ GeminiTier = Literal["free", "paid"]
 BudgetMode = Literal["backfill", "steady"]
 OverBudgetAction = Literal["delay", "refuse"]
 ThinkingLevelName = Literal["MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH"]
+PoolingMode = Literal["cls", "mean"]
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 class ModelLimits(BaseModel):
@@ -291,6 +294,71 @@ class QueueConfig(BaseModel):
         return self
 
 
+class EmbeddingFileSpec(BaseModel):
+    """Pinned file path and SHA-256 checksum inside a Hugging Face model repository."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1)
+    sha256: str = Field(min_length=64, max_length=64)
+
+    @field_validator("path")
+    @classmethod
+    def _validate_relative_path(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned or cleaned.startswith("/") or "\\" in cleaned:
+            raise ValueError(f"Embedding file path must be a relative POSIX path: {value!r}")
+        posix = PurePosixPath(cleaned)
+        if posix.is_absolute() or ".." in posix.parts or "." in posix.parts:
+            raise ValueError(f"Embedding file path must not contain '.' or '..': {value!r}")
+        return posix.as_posix()
+
+    @field_validator("sha256")
+    @classmethod
+    def _validate_sha256(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if not _SHA256_HEX_RE.match(normalized):
+            raise ValueError(f"Embedding file sha256 must be 64 lowercase hex characters: {value!r}")
+        return normalized
+
+
+class EmbeddingFilesConfig(BaseModel):
+    """Pinned model weights and tokenizer files."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model: EmbeddingFileSpec
+    tokenizer: EmbeddingFileSpec
+
+
+class EmbeddingConfig(BaseModel):
+    """Pinned local ONNX embedding model configuration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model_id: int = Field(gt=0, le=32767)
+    name: str = Field(min_length=1)
+    repository: str = Field(min_length=1)
+    revision: str = Field(min_length=1)
+    local_dir: str = Field(min_length=1)
+    dims: int = Field(gt=0, le=32767)
+    max_seq_length: int = Field(gt=0)
+    doc_max_description_tokens: int = Field(gt=0)
+    pooling: PoolingMode
+    normalize: bool
+    query_prefix: str
+    doc_template: str = Field(min_length=1)
+    files: EmbeddingFilesConfig
+
+    @field_validator("local_dir")
+    @classmethod
+    def _validate_local_dir(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned or ".." in Path(cleaned).parts:
+            raise ValueError(f"embedding.local_dir must be a safe non-empty path: {value!r}")
+        return cleaned
+
+
 class LimitsConfig(BaseModel):
     """Typed representation of config/limits.yaml."""
 
@@ -302,6 +370,7 @@ class LimitsConfig(BaseModel):
     ingest: IngestConfig
     retrieval: RetrievalConfig
     queue: QueueConfig = Field(default_factory=QueueConfig)
+    embedding: EmbeddingConfig
 
 
 class Settings(BaseSettings):

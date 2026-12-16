@@ -42,6 +42,13 @@ def test_load_limits_reads_config_file() -> None:
     assert limits.llm.get_model_limits() == model_limits
     assert model_limits.rpm > 0
     assert model_limits.rpd > 0
+    assert limits.embedding.model_id == 1
+    assert limits.embedding.dims == 384
+    assert limits.embedding.pooling == "cls"
+    assert limits.embedding.normalize is True
+    assert limits.embedding.doc_max_description_tokens == 400
+    assert len(limits.embedding.files.model.sha256) == 64
+    assert len(limits.embedding.files.tokenizer.sha256) == 64
 
 
 @pytest.mark.parametrize(
@@ -52,6 +59,7 @@ def test_load_limits_reads_config_file() -> None:
         ("agent", "max_model_calls_per_turn"),
         ("ingest", "user_agent_contact"),
         ("retrieval", "rrf_k"),
+        ("embedding", "revision"),
     ],
 )
 def test_load_limits_rejects_missing_required_key(

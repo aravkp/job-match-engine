@@ -8,11 +8,14 @@ dependencies = [
     "alembic>=1.20.1",
     "google-genai>=3.9.0",
     "httpx>=0.29.0",
+    "numpy>=2.5.5",
+    "onnxruntime>=1.32.0",
     "psycopg[binary,pool]>=3.3.10",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
     "pyyaml>=6.0.5",
     "sqlalchemy>=2.1.10",
+    "tokenizers>=1.0.0",
     "typer>=0.29.3",
 ]
 
@@ -47,8 +50,15 @@ init_forbid_extra = true
 init_typed = true
 warn_required_dynamic_aliases = true
 
+[[tool.mypy.overrides]]
+module = ["onnxruntime", "onnxruntime.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "real_model: tests requiring downloaded ONNX model files in models/",
+]
 
 [dependency-groups]
 dev = [
