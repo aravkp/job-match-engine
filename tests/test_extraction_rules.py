@@ -7,6 +7,7 @@ import pytest
 from jobmatch.config import FxConfig
 from jobmatch.extraction.rules import (
     EMEA_COUNTRIES,
+    EU_COUNTRIES,
     extract_locations,
     extract_min_years,
     extract_remote_type,
@@ -160,6 +161,22 @@ def test_extract_remote_type(title: str, location_raw: str | None, description: 
             ["DE", "FR"],
         ),
         ("Backend Engineer", None, "Build services at our office.", None, None, None),
+        # "Anywhere" followed by a place is a restriction to that place, not worldwide.
+        ("SWE", "Remote", "Work from anywhere in the US.", None, None, ["US"]),
+        ("SWE", "Remote", "Work from anywhere in India.", None, None, ["IN"]),
+        ("SWE", "Remote", "Work from anywhere in the U.S.", None, None, ["US"]),
+        ("SWE", "Remote", "Work remotely from anywhere in the EU.", None, None, list(EU_COUNTRIES)),
+        ("SWE", "Remote, anywhere in the US", "", ["US"], None, ["US"]),
+        ("SWE", "Remote", "Work from anywhere in the world.", None, None, ["*"]),
+        ("SWE", None, "You can work from anywhere.", None, None, ["*"]),
+        # A scope that names no place, or travel rather than residence, stays unknown.
+        ("SWE", "Remote", "Work from anywhere in our timezone.", None, None, None),
+        ("SWE", "Remote", "You may travel anywhere in India occasionally.", None, None, None),
+        # Dots inside "U.S." do not end the eligibility clause.
+        ("SWE", "Remote", "Must be located in the U.S. or Canada.", None, None, ["US", "CA"]),
+        # The remote segment of a title is read together with the segments after it.
+        ("Backend Engineer - Remote - India", None, "", ["IN"], None, ["IN"]),
+        ("Senior Engineer - Platform - Remote - EMEA", None, "", None, None, list(EMEA_COUNTRIES)),
     ],
 )
 def test_extract_locations_and_eligibility(
@@ -244,6 +261,11 @@ def test_extract_locations_and_eligibility(
         (None, "Base: ₹20 LPA + ₹2 LPA bonus", 2_000_000, 2_000_000, "INR", "year", "₹20 LPA"),
         (None, "Compensation: ₹20+ LPA", 2_000_000, None, "INR", "year", "₹20+ LPA"),
         (None, "Compensation: $120k+/yr", 10_200_000, None, "USD", "year", "$120k+/yr"),
+        # Dotted scale and period tokens are read whole, at the end of text or before a space.
+        (None, "Salary: ₹50,000 p.m.", 600_000, 600_000, "INR", "month", "₹50,000 p.m."),
+        (None, "CTC ₹12-18 l.p.a.", 1_200_000, 1_800_000, "INR", "year", "₹12-18 l.p.a."),
+        (None, "CTC ₹15,00,000 p.a. fixed", 1_500_000, 1_500_000, "INR", "year", "₹15,00,000 p.a."),
+        (None, "Pay: £500 p.w.", 2_808_000, 2_808_000, "GBP", "week", "£500 p.w."),
         # Non-salary amounts and missing numbers stay unknown.
         (None, "We raised $100M Series C funding and serve 50k users.", None, None, None, None, None),
         (None, "Stipend: $500/month stipend plus $1,000 home office allowance.", None, None, None, None, None),

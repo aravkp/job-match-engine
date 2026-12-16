@@ -740,10 +740,13 @@ _US_UPPER_RE = re.compile(r"(?<!\w)(?:US|U\.S\.A\.|U\.S\.|USA)(?!\w)")
 _UK_UPPER_RE = re.compile(r"(?<!\w)(?:UK|U\.K\.)(?!\w)")
 _US_STATE_RE = re.compile(r",\s*([A-Z]{2})(?!\w)")
 
+# "Anywhere in the US" is a restriction, not worldwide eligibility: "anywhere" only means "*" when no
+# place follows it (or the place is "the world").
+_UNSCOPED = r"(?!\s+(?:in|within|across|from)\s+(?!the\s+world\b))"
 _ANYWHERE_RE = re.compile(
-    r"(?:\bwork\s+from\s+anywhere\b|"
+    rf"(?:\bwork\s+from\s+anywhere\b{_UNSCOPED}|"
     r"\bremote\s*[\(\[]\s*(?:anywhere|global|worldwide)\s*[\)\]]|"
-    r"\bremote\s*[-–—:,]\s*(?:anywhere|global|worldwide)\b|"
+    rf"\bremote\s*[-–—:,]\s*(?:anywhere|global|worldwide)\b{_UNSCOPED}|"
     r"\banywhere\s+in\s+the\s+world\b|"
     r"\bopen\s+to\s+all\s+countries\b|"
     r"\bglobal\s+remote\b)",
@@ -757,22 +760,31 @@ _REGION_PATTERNS: tuple[tuple[tuple[str, ...], re.Pattern[str]], ...] = (
     (LATAM_COUNTRIES, re.compile(r"\b(?:LATAM|Latin\s+America)\b", re.IGNORECASE)),
     (NORTH_AMERICA_COUNTRIES, re.compile(r"\b(?:North\s+America|NAMER)\b", re.IGNORECASE)),
 )
+# A clause runs to the end of the sentence, but the dots inside "U.S." / "U.K." do not end it.
+_CLAUSE_PAT = r"((?:U\.S\.(?:A\.)?|U\.K\.|[^\n.;]){2,80})"
 _ELIGIBILITY_CLAUSE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bremote\s*[\(\[]\s*([^)\]]{2,80})\s*[\)\]]", re.IGNORECASE),
     re.compile(
-        r"\bremote\s*(?:-|–|—|,|:|\bin\b|\bwithin\b)\s*(?!friendly\b|first\b|only\b)([^\n.;]{2,80})",
+        rf"\bremote\s*(?:-|–|—|,|:|\bin\b|\bwithin\b)\s*(?!friendly\b|first\b|only\b){_CLAUSE_PAT}",
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:eligible|authorized|permitted)\s+to\s+work\s+in\s+([^\n.;]{2,80})",
+        rf"\b(?:eligible|authorized|permitted)\s+to\s+work\s+in\s+{_CLAUSE_PAT}",
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:must\s+(?:be\s+located|reside)\s+(?:in|within)|open\s+to\s+candidates\s+(?:in|from))\s+([^\n.;]{2,80})",
+        r"\b(?:must\s+(?:be\s+located|reside)\s+(?:in|within)|open\s+to\s+candidates\s+(?:in|from))\s+" + _CLAUSE_PAT,
+        re.IGNORECASE,
+    ),
+    # Only where the person works or lives: "travel anywhere in India" says nothing about eligibility.
+    re.compile(
+        r"\b(?:work(?:ing)?(?:\s+remotely)?\s+from|remote(?:ly)?(?:\s+from)?|live|living|based|located|reside)"
+        rf"\s+anywhere\s+(?:in|within|across)\s+(?!the\s+world\b){_CLAUSE_PAT}",
         re.IGNORECASE,
     ),
 )
 _TITLE_PAREN_LOC_RE = re.compile(r"[\(\[]([^)\]]+)[\)\]]")
+_TITLE_SEGMENT_SPLIT_RE = re.compile(r"\s*[|–—]\s*|\s+-\s+")
 
 
 def _extract_countries_from_segment(segment: str) -> list[str]:
@@ -856,10 +868,16 @@ def extract_locations(
         header_parts.append(location_raw)
     for match in _TITLE_PAREN_LOC_RE.finditer(title):
         header_parts.append(match.group(1))
-    # Also capture trailing "- Remote - India" / "- Bengaluru" from title.
+    # Also capture a trailing "- Bengaluru" from the title, and the whole tail from a "Remote" segment on, so
+    # "Backend Engineer - Remote - India" scopes the remote part to India rather than seeing "India" alone.
     trailing_title_loc = re.search(r"(?:-|–|—|\|)\s*([^|–—-]+)$", title)
     if trailing_title_loc:
         header_parts.append(trailing_title_loc.group(1))
+    title_segments = [seg for seg in _TITLE_SEGMENT_SPLIT_RE.split(title) if seg.strip()]
+    for index, segment in enumerate(title_segments[1:], start=1):
+        if _REMOTE_LOCATION_RE.search(segment):
+            header_parts.append(" - ".join(title_segments[index:]))
+            break
 
     cities: list[str] = []
     countries: list[str] = []
@@ -880,7 +898,7 @@ def extract_locations(
     )
     if is_remote_header:
         for part in header_parts:
-            if _REMOTE_LOCATION_RE.search(part) or _ANYWHERE_RE.search(part):
+            if _REMOTE_LOCATION_RE.search(part) or re.search(r"\banywhere\b", part, re.IGNORECASE):
                 candidate = _extract_eligible_from_clause(part)
                 if candidate is not None:
                     eligible = candidate
@@ -912,12 +930,13 @@ def extract_locations(
 
 _NUM_PAT = r"(?:\d{1,2}(?:,\d{2})+,\d{3}|\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
 _CURR_PREFIX_PAT = r"(?:US\$|CA\$|C\$|A\$|AU\$|S\$|SG\$|Rs\.?|INR|USD|EUR|GBP|SGD|CAD|AUD|[$₹€£])"
-_SCALE_PAT = r"(?:l\.p\.a\.|lpa|lakhs?|lacs?|crores?|cpa|cr|k|m|l)\b"
+# (?!\w) rather than \b: a token ending in "." has no word boundary before a space or the end of text.
+_SCALE_PAT = r"(?:l\.p\.a\.|lpa|lakhs?|lacs?|crores?|cpa|cr|k|m|l)(?!\w)"
 _CURR_SUFFIX_PAT = r"(?:INR|USD|EUR|GBP|SGD|CAD|AUD)"
 _PERIOD_PAT = (
-    r"(?:/\s*(?:hr|hour|h|day|d|wk|week|w|mo|month|m|yr|year|y|annum)\b|"
-    r"(?:per|an?)\s+(?:hour|day|week|month|year|annum)\b|"
-    r"\b(?:hourly|daily|weekly|monthly|yearly|annually|annual|p\.a\.|pa|p\.m\.|pm|pcm)\b|"
+    r"(?:/\s*(?:hr|hour|h|day|d|wk|week|w|mo|month|m|yr|year|y|annum)(?!\w)|"
+    r"(?:per|an?)\s+(?:hour|day|week|month|year|annum)(?!\w)|"
+    r"\b(?:hourly|daily|weekly|monthly|yearly|annually|annual|p\.a\.|pa|p\.m\.|pm|pcm|p\.w\.)(?!\w)|"
     r"\((?:year|month|week|day|hour|per-year-salary|per-month-salary|per-hour-wage)\))"
 )
 
@@ -1021,7 +1040,7 @@ def _parse_period_token(token: str | None) -> str | None:
         return "hour"
     if norm in {"day", "d", "daily", "per day", "a day"}:
         return "day"
-    if norm in {"wk", "w", "week", "weekly", "per week", "a week"}:
+    if norm in {"wk", "w", "week", "weekly", "per week", "a week", "p.w."}:
         return "week"
     if norm in {"mo", "m", "month", "monthly", "per month", "a month", "p.m.", "pm", "pcm", "per-month-salary"}:
         return "month"
