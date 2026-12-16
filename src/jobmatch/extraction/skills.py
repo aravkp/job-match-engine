@@ -43,7 +43,7 @@ CANONICAL_SKILL_ALIASES: dict[str, tuple[str, ...]] = {
     "hadoop": ("hadoop",),
     "haskell": ("haskell",),
     "html": ("html", "html5"),
-    "huggingface": ("huggingface", "hugging face", "transformers"),
+    "huggingface": ("huggingface", "hugging face"),
     "java": ("java",),
     "javascript": ("javascript", "js", "ecmascript"),
     "kafka": ("kafka", "apache kafka"),
@@ -72,9 +72,9 @@ CANONICAL_SKILL_ALIASES: dict[str, tuple[str, ...]] = {
     "pytorch": ("pytorch",),
     "rabbitmq": ("rabbitmq",),
     "rag": ("rag", "retrieval-augmented generation", "retrieval augmented generation"),
-    "react": ("react", "reactjs", "react.js"),
+    "react": ("reactjs", "react.js", "react native"),
     "redis": ("redis",),
-    "ruby": ("ruby", "ruby on rails", "rails"),
+    "ruby": ("ruby", "ruby on rails"),
     "rust": ("rust",),
     "scala": ("scala",),
     "scikit-learn": ("scikit-learn", "sklearn"),
@@ -88,7 +88,7 @@ CANONICAL_SKILL_ALIASES: dict[str, tuple[str, ...]] = {
     "tailwind": ("tailwind", "tailwindcss", "tailwind css"),
     "tensorflow": ("tensorflow",),
     "terraform": ("terraform",),
-    "typescript": ("typescript", "ts"),
+    "typescript": ("typescript",),
     "vue": ("vue", "vuejs", "vue.js"),
 }
 
@@ -101,6 +101,10 @@ for _canonical in CANONICAL_SKILL_ALIASES:
 SKILL_ALIASES["c"] = "c"
 SKILL_ALIASES["go"] = "go"
 SKILL_ALIASES["swift"] = "swift"
+SKILL_ALIASES["react"] = "react"
+SKILL_ALIASES["rails"] = "ruby"
+SKILL_ALIASES["ts"] = "typescript"
+SKILL_ALIASES["transformers"] = "huggingface"
 SKILL_ALIASES["node"] = "nodejs"
 SKILL_ALIASES["spark"] = "spark"
 
@@ -125,36 +129,98 @@ _LIST_CUE = r"\b(?:skills?|languages?|stack)\s{0,20}[:\-]\s{0,20}(?:[^\n.;]{0,20
 # The "skills: a, b, go" lists look at most 200 characters past the cue, so a description full of cues is scanned
 # in linear time; an unbounded lazy scan rescanned to the end of the text from every cue.
 
-# Contextual matchers for bare "Go" to avoid matching English prose like "go-to-market",
-# "go to market", "go beyond", "ready to go", or "go live".
-_TECH_NEIGHBOR_ALT = (
-    r"(?:python|rust|java|javascript|typescript|c\+\+|c#|\.net|ruby|scala|kotlin|sql|"
-    r"kubernetes|k8s|docker|terraform|grpc|graphql|aws|gcp|postgresql|redis|kafka)"
-)
-_GO_REJECT_PHRASES_RE = re.compile(
-    r"\bgo(?:[-\s]+to[-\s]+market|[-\s]+live|[-\s]+getter|[-\s]+no[-\s]+go)\b",
-    re.IGNORECASE,
-)
-_GO_TECH_PHRASE_RE = re.compile(
-    rf"(?:"
-    rf"(?<![A-Za-z0-9_+#.-])go\s+(?:programming|language|engineer|developer|programmer|backend|"
-    rf"microservices|services|codebase|runtime|sdk)\b"
-    rf"|(?<![A-Za-z0-9_+#.-]){_TECH_NEIGHBOR_ALT}\s*(?:,|/|&|\band\b|\bor\b)\s*go(?![A-Za-z0-9_+#-])"
-    rf"|(?<![A-Za-z0-9_+#.-])go\s*(?:,|/|&|\band\b|\bor\b)\s*{_TECH_NEIGHBOR_ALT}(?![A-Za-z0-9_+#-])"
-    rf"|{_LIST_CUE}go(?![A-Za-z0-9_+#-])"
-    rf")",
-    re.IGNORECASE,
-)
-_GO_TITLECASE_RE = re.compile(
-    r"(?<![A-Za-z0-9_+#.-])Go(?![A-Za-z0-9_+#-])"
-    r"(?!\s+(?:to|beyond|ahead|through|into|from|on|for|with|live|fast|further|"
-    r"out|up|down|back|away|far|big|deep|wrong|well|there|here|all|get|figure|"
-    r"home|public|green|global|digital|native|mobile)\b)"
-)
-_GO_PROSE_PREFIX_RE = re.compile(
-    r"\b(?:let|to|will|can|could|would|should|may|might|must|you|we|they|who|where|when|how|"
-    r"ready\s+to|way\s+to|as\s+you|as\s+we|on\s+the)\s+$",
-    re.IGNORECASE,
+
+def _compile_contextual_skill_pattern(
+    alias: str,
+    *,
+    nouns: str,
+    neighbors: str,
+    extra: str = "",
+) -> re.Pattern[str]:
+    """Positive-context matcher for ambiguous skill words (tech phrase, tech neighbor, or skills list cue)."""
+    prefix = r"(?<![A-Za-z0-9_+#.-])"
+    suffix = r"(?![A-Za-z0-9_+#-])(?!(?:\.[A-Za-z0-9_]))"
+    sep = r"\s*(?:,|/|&|\band\b|\bor\b)\s*"
+    parts = [
+        rf"{prefix}{alias}\s+(?:{nouns})\b",
+        rf"{prefix}(?:{neighbors}){sep}{alias}{suffix}",
+        rf"{prefix}{alias}{sep}(?:{neighbors}){suffix}",
+        rf"{_LIST_CUE}{alias}{suffix}",
+    ]
+    if extra:
+        parts.append(extra)
+    return re.compile("(?:" + "|".join(parts) + ")", re.IGNORECASE)
+
+
+_CONTEXTUAL_SKILL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "go",
+        _compile_contextual_skill_pattern(
+            "go",
+            nouns=r"programming|language|engineer|developer|programmer|backend|microservices|services|codebase|runtime|sdk",
+            neighbors=(
+                r"python|rust|java|javascript|typescript|c\+\+|c#|\.net|ruby|scala|kotlin|sql|"
+                r"kubernetes|k8s|docker|terraform|grpc|graphql|aws|gcp|postgresql|redis|kafka"
+            ),
+        ),
+    ),
+    (
+        "swift",
+        _compile_contextual_skill_pattern(
+            "swift",
+            nouns=r"programming|language|developer|engineer|programmer|code|codebase|sdk|concurrency",
+            neighbors=(
+                r"ios|xcode|objective-c|obj-c|kotlin|flutter|react\s+native|uikit|swiftui|"
+                r"cocoa|python|java|go|golang|rust|typescript|c\+\+|dart"
+            ),
+            extra=r"(?-i:\b(?:in|using|with)\s+Swift)(?=\s*(?:[.,;/)]|$))",
+        ),
+    ),
+    (
+        "react",
+        _compile_contextual_skill_pattern(
+            "react",
+            nouns=r"developer|engineer|programmer|hooks?|components?|router|query|redux|js|frontend|front-end|ui|app|apps|codebase|sdk",
+            neighbors=(
+                r"js|ts|javascript|typescript|next\.js|nextjs|node\.js|nodejs|redux|graphql|"
+                r"html|css|tailwind|tailwindcss|vue|angular|svelte|python|ruby|rails|django|"
+                r"fastapi|flask|go|golang|rust|java"
+            ),
+        ),
+    ),
+    (
+        "ruby",
+        _compile_contextual_skill_pattern(
+            "rails",
+            nouns=r"developer|engineer|programmer|app|apps|api|backend|framework|monolith|codebase|stack|migrations?",
+            neighbors=(
+                r"ruby|postgresql|postgres|mysql|redis|sidekiq|rspec|graphql|react|"
+                r"javascript|js|typescript|ts|docker|kubernetes|k8s|aws|gcp"
+            ),
+        ),
+    ),
+    (
+        "typescript",
+        _compile_contextual_skill_pattern(
+            "ts",
+            nouns=r"developer|engineer|codebase|compiler|types|interfaces",
+            neighbors=(
+                r"js|javascript|react|reactjs|react\.js|next\.js|nextjs|node\.js|nodejs|"
+                r"vue|angular|svelte|python|go|golang|rust|graphql|html|css|tailwind"
+            ),
+        ),
+    ),
+    (
+        "huggingface",
+        _compile_contextual_skill_pattern(
+            "transformers",
+            nouns=r"library|libraries|model|models|pipeline|pipelines|architecture|huggingface|hugging\s+face",
+            neighbors=(
+                r"pytorch|tensorflow|huggingface|hugging\s+face|langchain|llm|llms|"
+                r"nlp|bert|gpt|onnx|cuda|python|scikit-learn|sklearn"
+            ),
+        ),
+    ),
 )
 
 # Contextual matchers for bare uppercase "C" so "C++", "C#", "Series C", "C-level",
@@ -179,31 +245,6 @@ _C_BAD_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Contextual matchers for "Swift" so English prose ("take swift action") is not matched as the language.
-_SWIFT_NEIGHBOR_ALT = (
-    r"(?:ios|xcode|objective-c|obj-c|kotlin|flutter|react\s+native|uikit|swiftui|"
-    r"cocoa|python|java|go|golang|rust|typescript|c\+\+|dart)"
-)
-_SWIFT_REJECT_PHRASES_RE = re.compile(
-    r"\b(?:taylor\s+swift|"
-    r"swift\s+(?:action|actions|response|responses|decision|decisions|resolution|resolutions|"
-    r"execution|delivery|transition|recovery|feedback|turnaround|progress|movement|justice|"
-    r"change|changes|shift|shifts|onboarding|adoption|communication|remediation|escalation|"
-    r"wind|winds|water|current|currents|kick|kicks|blow|blows|fox))\b",
-    re.IGNORECASE,
-)
-_SWIFT_TECH_PHRASE_RE = re.compile(
-    rf"(?:"
-    rf"(?<![A-Za-z0-9_+#.-])swift\s+(?:developer|engineer|programmer|code|codebase|sdk|concurrency)\b"
-    rf"|(?<![A-Za-z0-9_+#.-]){_SWIFT_NEIGHBOR_ALT}\s*(?:,|/|&|\band\b|\bor\b)\s*swift(?![A-Za-z0-9_+#-])"
-    rf"|(?<![A-Za-z0-9_+#.-])swift\s*(?:,|/|&|\band\b|\bor\b)\s*{_SWIFT_NEIGHBOR_ALT}(?![A-Za-z0-9_+#-])"
-    rf"|{_LIST_CUE}swift(?![A-Za-z0-9_+#-])"
-    rf"|\b(?:in|using|with)\s+swift(?=(?:\s*[.,;/)]|\s+(?:and|or)\b|$))"
-    rf")",
-    re.IGNORECASE,
-)
-_SWIFT_TITLECASE_RE = re.compile(r"(?<![A-Za-z0-9_+#.-])Swift(?![A-Za-z0-9_+#-])")
-
 
 def canonicalize_skill(raw_skill: str) -> str | None:
     """Normalise a raw skill name or alias onto its canonical skill key, or return None."""
@@ -211,18 +252,6 @@ def canonicalize_skill(raw_skill: str) -> str | None:
     if not cleaned:
         return None
     return SKILL_ALIASES.get(cleaned)
-
-
-def _has_go_language(text: str) -> bool:
-    sanitized = _GO_REJECT_PHRASES_RE.sub(" ", text)
-    if _GO_TECH_PHRASE_RE.search(sanitized):
-        return True
-    for match in _GO_TITLECASE_RE.finditer(sanitized):
-        prefix = sanitized[max(0, match.start() - 24) : match.start()]
-        if _GO_PROSE_PREFIX_RE.search(prefix):
-            continue
-        return True
-    return False
 
 
 def _has_c_language(text: str) -> bool:
@@ -235,11 +264,6 @@ def _has_c_language(text: str) -> bool:
     return False
 
 
-def _has_swift_language(text: str) -> bool:
-    sanitized = _SWIFT_REJECT_PHRASES_RE.sub(" ", text)
-    return bool(_SWIFT_TECH_PHRASE_RE.search(sanitized) or _SWIFT_TITLECASE_RE.search(sanitized))
-
-
 def extract_skills(text: str) -> list[str]:
     """Extract sorted, deduplicated canonical skill names from posting text."""
     if not text or not text.strip():
@@ -250,11 +274,10 @@ def extract_skills(text: str) -> list[str]:
         if any(pattern.search(text) for pattern in patterns):
             found.add(canonical)
 
-    if "go" not in found and _has_go_language(text):
-        found.add("go")
+    for canonical, pattern in _CONTEXTUAL_SKILL_PATTERNS:
+        if canonical not in found and pattern.search(text):
+            found.add(canonical)
     if "c" not in found and _has_c_language(text):
         found.add("c")
-    if "swift" not in found and _has_swift_language(text):
-        found.add("swift")
 
     return sorted(found)

@@ -71,6 +71,13 @@ def test_canonicalize_skill(raw_skill: str, expected: str | None) -> None:
         ("Series C startup hiring C-level advisor; visit careers.net", []),
         ("Tasks: (a) design (b) implement (c) ship", []),
         ("We take swift action on customer feedback.", []),
+        ("Swift and accurate reporting.", []),
+        ("Built with swift and accurate reporting.", []),
+        ("Go above and beyond. You react quickly. Build guard rails. TS/SCI clearance.", []),
+        ("Design power transformers for substations.", []),
+        ("Python, Go, Rust", ["go", "python", "rust"]),
+        ("React developer with TypeScript and Rails experience", ["react", "ruby", "typescript"]),
+        ("PyTorch and Transformers models for NLP", ["huggingface", "pytorch"]),
         ("iOS engineer building apps with Swift and Objective-C", ["objective-c", "swift"]),
         ("Experience with swift and kotlin on mobile", ["kotlin", "swift"]),
         ("CI/CD pipelines with GitHub Actions and Terraform on AWS", ["aws", "ci/cd", "github actions", "terraform"]),
@@ -107,7 +114,16 @@ def test_skill_list_cues_scan_in_bounded_time(hostile: str) -> None:
 @pytest.mark.parametrize(
     ("text", "skill"),
     # Lowercase, with no neighbouring language word, so only the "skills: ..." list pattern can match.
-    [("skills: sql, go", "go"), ("skills: sql, C", "c"), ("stack: sql, swift", "swift"), ("Skills:\nsql, go", "go")],
+    [
+        ("skills: sql, go", "go"),
+        ("skills: sql, C", "c"),
+        ("stack: sql, swift", "swift"),
+        ("Skills:\nsql, go", "go"),
+        ("skills: sql, react", "react"),
+        ("stack: sql, rails", "ruby"),
+        ("skills: sql, ts", "typescript"),
+        ("stack: python, transformers", "huggingface"),
+    ],
 )
 def test_skill_list_cues_still_match(text: str, skill: str) -> None:
     assert skill in extract_skills(text)
