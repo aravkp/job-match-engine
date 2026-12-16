@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 
+import httpx
 import pytest
+import respx
 from psycopg import Connection
 from psycopg.rows import TupleRow
 from psycopg_pool import ConnectionPool
 
-from jobmatch.config import FxConfig, LlmFieldsEnabled, load_limits
+from jobmatch.config import FxConfig, IngestConfig, LlmFieldsEnabled, load_limits
 from jobmatch.db import get_query, load_queries
 from jobmatch.extraction.merge import (
     RULES_EXTRACTOR_NAME,
@@ -18,7 +20,8 @@ from jobmatch.extraction.merge import (
     save_posting_extraction,
     source_fields_from_posting,
 )
-from jobmatch.ingest.adapters.base import BoardConfig
+from jobmatch.ingest.adapters import AshbyAdapter, BoardConfig, LeverAdapter
+from jobmatch.ingest.http import PoliteHttpClient
 from jobmatch.ingest.normalize import normalize_posting
 from jobmatch.ingest.runs import ensure_source
 from jobmatch.ingest.upsert import upsert_posting
@@ -214,23 +217,179 @@ def test_precedence_table_per_field_enablement(field_name: str) -> None:
             assert origin == "rules"
 
 
-def test_source_fields_from_posting_extracts_structured_pay_and_remote_type() -> None:
-    raw = RawPosting(
-        external_id="ash-1",
-        url="https://example.invalid/ash-1",
-        title="SYNTHETIC Staff Backend Engineer",
-        company="Acme Labs",
-        location="Remote",
-        description="Use Python.",
-        pay="USD 120000 - 150000 (Year)",
-        source_kind="ashby",
-        remote_type="hybrid",
+def _fast_ingest_config() -> IngestConfig:
+    return load_limits().ingest.model_copy(update={"seconds_between_requests": 0.0})
+
+
+def _fetch_ashby_postings(jobs: list[dict[str, object]]) -> list[RawPosting]:
+    board = BoardConfig(kind="ashby", slug="acmelabs", name="Acme Labs")
+    payload = {"apiVersion": "1", "jobs": jobs}
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://api.ashbyhq.com/posting-api/job-board/acmelabs?includeCompensation=true").mock(
+            return_value=httpx.Response(200, json=payload)
+        )
+        with PoliteHttpClient(_fast_ingest_config()) as client:
+            return AshbyAdapter().fetch_board(board, client)
+
+
+def _fetch_lever_postings(jobs: list[dict[str, object]]) -> list[RawPosting]:
+    board = BoardConfig(kind="lever", slug="acmelabs", name="Acme Labs")
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://api.lever.co/v0/postings/acmelabs").mock(return_value=httpx.Response(200, json=jobs))
+        with PoliteHttpClient(_fast_ingest_config()) as client:
+            return LeverAdapter().fetch_board(board, client)
+
+
+def test_source_fields_from_posting_extracts_structured_pay_and_remote_type_from_adapters() -> None:
+    ashby_postings = _fetch_ashby_postings(
+        [
+            {
+                "id": "ash-1",
+                "title": "SYNTHETIC Staff Backend Engineer",
+                "location": "Remote",
+                "isListed": True,
+                "workplaceType": "Hybrid",
+                "jobUrl": "https://jobs.ashbyhq.com/acmelabs/ash-1",
+                "descriptionPlain": "SYNTHETIC Use Python.",
+                "compensation": {
+                    "compensationTiers": [
+                        {
+                            "id": "t1",
+                            "components": [
+                                {
+                                    "compensationType": "Salary",
+                                    "interval": "1 YEAR",
+                                    "currencyCode": "USD",
+                                    "minValue": 120000,
+                                    "maxValue": 150000,
+                                }
+                            ],
+                        }
+                    ]
+                },
+            },
+            {
+                "id": "ash-month",
+                "title": "SYNTHETIC Backend Engineer",
+                "location": "Bengaluru",
+                "isListed": True,
+                "workplaceType": "OnSite",
+                "jobUrl": "https://jobs.ashbyhq.com/acmelabs/ash-month",
+                "descriptionPlain": "SYNTHETIC Build APIs.",
+                "compensation": {
+                    "compensationTiers": [
+                        {
+                            "id": "t2",
+                            "components": [
+                                {
+                                    "compensationType": "Salary",
+                                    "interval": "1 MONTH",
+                                    "currencyCode": "INR",
+                                    "minValue": 150000,
+                                    "maxValue": 250000,
+                                }
+                            ],
+                        }
+                    ]
+                },
+            },
+            {
+                "id": "ash-hour",
+                "title": "SYNTHETIC Contract Engineer",
+                "location": "Remote",
+                "isListed": True,
+                "workplaceType": "Remote",
+                "jobUrl": "https://jobs.ashbyhq.com/acmelabs/ash-hour",
+                "descriptionPlain": "SYNTHETIC Build tools.",
+                "compensation": {
+                    "compensationTiers": [
+                        {
+                            "id": "t3",
+                            "components": [
+                                {
+                                    "compensationType": "Salary",
+                                    "interval": "1 HOUR",
+                                    "currencyCode": "USD",
+                                    "minValue": 45,
+                                    "maxValue": 60,
+                                }
+                            ],
+                        }
+                    ]
+                },
+            },
+            {
+                "id": "ash-quarter",
+                "title": "SYNTHETIC Quarterly Role",
+                "location": "Remote",
+                "isListed": True,
+                "workplaceType": "Remote",
+                "jobUrl": "https://jobs.ashbyhq.com/acmelabs/ash-quarter",
+                "descriptionPlain": "SYNTHETIC Build tools.",
+                "compensation": {
+                    "compensationTiers": [
+                        {
+                            "id": "t4",
+                            "components": [
+                                {
+                                    "compensationType": "Salary",
+                                    "interval": "1 QUARTER",
+                                    "currencyCode": "USD",
+                                    "minValue": 12000,
+                                    "maxValue": 15000,
+                                }
+                            ],
+                        }
+                    ]
+                },
+            },
+        ]
     )
-    src = source_fields_from_posting(raw, fx=_test_fx())
-    assert src.remote_type == "hybrid"
-    assert src.salary_min_inr == 10_200_000
-    assert src.salary_max_inr == 12_750_000
-    assert src.salary_text == "USD 120000 - 150000 (Year)"
+    lever_postings = _fetch_lever_postings(
+        [
+            {
+                "id": "lev-week",
+                "text": "SYNTHETIC Weekly Contractor",
+                "hostedUrl": "https://jobs.lever.co/acmelabs/lev-week",
+                "workplaceType": "remote",
+                "descriptionPlain": "SYNTHETIC Build services.",
+                "salaryRange": {
+                    "currency": "USD",
+                    "min": 12000,
+                    "max": 15000,
+                    "interval": "per-week-salary",
+                },
+            }
+        ]
+    )
+
+    fx = _test_fx()
+    src_year = source_fields_from_posting(ashby_postings[0], fx=fx)
+    assert src_year.remote_type == "hybrid"
+    assert src_year.salary_min_inr == 10_200_000
+    assert src_year.salary_max_inr == 12_750_000
+    assert src_year.salary_period == "year"
+    assert src_year.salary_text == "USD 120000 - 150000 (1 YEAR)"
+
+    src_month = source_fields_from_posting(ashby_postings[1], fx=fx)
+    assert src_month.salary_min_inr == 1_800_000
+    assert src_month.salary_max_inr == 3_000_000
+    assert src_month.salary_period == "month"
+
+    src_hour = source_fields_from_posting(ashby_postings[2], fx=fx)
+    assert src_hour.salary_min_inr == 7_956_000
+    assert src_hour.salary_max_inr == 10_608_000
+    assert src_hour.salary_period == "hour"
+
+    src_quarter = source_fields_from_posting(ashby_postings[3], fx=fx)
+    assert src_quarter.salary_min_inr is None
+    assert src_quarter.salary_max_inr is None
+    assert src_quarter.salary_text == "USD 12000 - 15000 (1 QUARTER)"
+
+    src_week = source_fields_from_posting(lever_postings[0], fx=fx)
+    assert src_week.salary_min_inr == 53_040_000
+    assert src_week.salary_max_inr == 66_300_000
+    assert src_week.salary_period == "week"
 
 
 def test_extract_and_persist_posting_postgres_keeps_original_salary_text(
@@ -318,3 +477,97 @@ def test_extract_and_persist_posting_postgres_keeps_original_salary_text(
             "yes",
             ["c++", "postgresql", "python"],
         )
+
+
+def test_extract_and_persist_ashby_monthly_and_hostile_salary_postgres(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+) -> None:
+    ashby_raw = _fetch_ashby_postings(
+        [
+            {
+                "id": "ash-db-month",
+                "title": "SYNTHETIC Senior Backend Engineer",
+                "location": "Bengaluru",
+                "isListed": True,
+                "workplaceType": "Hybrid",
+                "jobUrl": "https://jobs.ashbyhq.com/acmelabs/ash-db-month",
+                "descriptionPlain": "SYNTHETIC Python and Postgres.",
+                "compensation": {
+                    "compensationTiers": [
+                        {
+                            "id": "tier-1",
+                            "components": [
+                                {
+                                    "compensationType": "Salary",
+                                    "interval": "1 MONTH",
+                                    "currencyCode": "INR",
+                                    "minValue": 150000,
+                                    "maxValue": 250000,
+                                }
+                            ],
+                        }
+                    ]
+                },
+            }
+        ]
+    )[0]
+    hostile_raw_1 = RawPosting(
+        external_id="syn-hostile-1",
+        url="https://example.invalid/jobs/hostile-1",
+        title="SYNTHETIC Engineer",
+        company="Acme Labs",
+        description="Salary: $99999999999999999999 per year.",
+        source_kind="greenhouse",
+    )
+    hostile_raw_2 = RawPosting(
+        external_id="syn-hostile-2",
+        url="https://example.invalid/jobs/hostile-2",
+        title="SYNTHETIC Engineer",
+        company="Acme Labs",
+        description="Salary: $" + ("9" * 400) + " per year.",
+        source_kind="greenhouse",
+    )
+
+    ashby_norm = normalize_posting(ashby_raw)
+    hostile_norm_1 = normalize_posting(hostile_raw_1)
+    hostile_norm_2 = normalize_posting(hostile_raw_2)
+    ashby_board = BoardConfig(kind="ashby", slug="acmelabs", name="Acme Labs")
+    gh_board = BoardConfig(kind="greenhouse", slug="acmelabs", name="Acme Labs")
+
+    with db_pool.connection() as conn, conn.transaction():
+        ashby_source_id = ensure_source(conn, ashby_board)
+        gh_source_id = ensure_source(conn, gh_board)
+
+        ashby_upsert = upsert_posting(conn, ashby_source_id, ashby_norm)
+        ashby_merged = extract_and_persist_posting(
+            conn,
+            posting_id=ashby_upsert.posting_id,
+            posting=ashby_norm,
+            fx=_test_fx(),
+        )
+        assert ashby_merged.provenance["salary"] == "source"
+        assert ashby_merged.fields.salary_period == "month"
+        assert ashby_merged.fields.salary_min_inr == 1_800_000
+        assert ashby_merged.fields.salary_max_inr == 3_000_000
+
+        ashby_row = conn.execute(
+            "SELECT salary_min_inr, salary_max_inr FROM postings WHERE id = %s",
+            (ashby_upsert.posting_id,),
+        ).fetchone()
+        assert ashby_row == (1_800_000, 3_000_000)
+
+        for hostile_norm in (hostile_norm_1, hostile_norm_2):
+            hostile_upsert = upsert_posting(conn, gh_source_id, hostile_norm)
+            hostile_merged = extract_and_persist_posting(
+                conn,
+                posting_id=hostile_upsert.posting_id,
+                posting=hostile_norm,
+                fx=_test_fx(),
+            )
+            assert hostile_merged.fields.salary_min_inr is None
+            assert hostile_merged.fields.salary_max_inr is None
+            row = conn.execute(
+                "SELECT salary_min_inr, salary_max_inr FROM postings WHERE id = %s",
+                (hostile_upsert.posting_id,),
+            ).fetchone()
+            assert row == (None, None)

@@ -31,6 +31,8 @@ def _test_fx() -> FxConfig:
             "USD": 85.0,
             "EUR": 92.0,
             "GBP": 108.0,
+            "CAD": 62.0,
+            "AUD": 55.0,
             "SGD": None,
         },
         periods={
@@ -181,6 +183,26 @@ def test_extract_remote_type(title: str, location_raw: str | None, description: 
         ("Remote (US only) - Backend Engineer", None, "", ["US"], None, ["US"]),
         ("Remote Backend Engineer - India", None, "", ["IN"], None, ["IN"]),
         ("Remote, EMEA", None, "", None, None, list(EMEA_COUNTRIES)),
+        # Exclusions and negated scopes must stay unknown (or subtract from a positive region), never invert.
+        ("Backend Engineer", "Remote (outside the US)", "", None, None, None),
+        ("Backend Engineer", "Remote - excluding India", "", None, None, None),
+        ("Backend Engineer", "Remote (except Germany)", "", None, None, None),
+        ("Backend Engineer", "Remote, not US", "", None, None, None),
+        ("Backend Engineer", "Remote", "Remote, but not in India.", None, None, None),
+        ("Backend Engineer", "Remote", "Work from anywhere outside the US.", None, None, None),
+        (
+            "Backend Engineer",
+            "Remote (EMEA, excluding Germany)",
+            "",
+            None,
+            None,
+            [c for c in EMEA_COUNTRIES if c != "DE"],
+        ),
+        # Non-US cities or workplace labels followed by ", IN" / ", DE" are not US states.
+        ("Backend Engineer", "Remote, IN", "", None, None, None),
+        ("Backend Engineer", "Remote, DE", "", None, None, None),
+        ("Backend Engineer", "Bengaluru, IN", "", ["IN"], ["Bengaluru"], None),
+        ("Backend Engineer", "Berlin, DE", "", ["DE"], ["Berlin"], None),
     ],
 )
 def test_extract_locations_and_eligibility(
@@ -222,6 +244,67 @@ def test_extract_locations_and_eligibility(
         ),
         ("USD 120000 - 150000 (Year)", "", 10_200_000, 12_750_000, "USD", "year", "USD 120000 - 150000 (Year)"),
         ("USD up to 150000 (Year)", "", None, 12_750_000, "USD", "year", "USD up to 150000 (Year)"),
+        # Ashby & Lever adapter interval formats ("1 MONTH", "1 HOUR", "per-week-salary", etc.).
+        (
+            "INR 150000 - 250000 (1 MONTH)",
+            "",
+            1_800_000,
+            3_000_000,
+            "INR",
+            "month",
+            "INR 150000 - 250000 (1 MONTH)",
+        ),
+        ("USD 45 - 60 (1 HOUR)", "", 7_956_000, 10_608_000, "USD", "hour", "USD 45 - 60 (1 HOUR)"),
+        (
+            "USD 12000 - 15000 (per-week-salary)",
+            "",
+            53_040_000,
+            66_300_000,
+            "USD",
+            "week",
+            "USD 12000 - 15000 (per-week-salary)",
+        ),
+        ("USD 500 - 600 (1 DAY)", "", 11_050_000, 13_260_000, "USD", "day", "USD 500 - 600 (1 DAY)"),
+        ("USD 120000 - 150000 (1 YEAR)", "", 10_200_000, 12_750_000, "USD", "year", "USD 120000 - 150000 (1 YEAR)"),
+        # Present but unrecognized intervals stay unknown instead of falling back to annual.
+        ("USD 12000 - 15000 (1 QUARTER)", "", None, None, None, None, "USD 12000 - 15000 (1 QUARTER)"),
+        ("USD 12000 - 15000 (2 WEEKS)", "", None, None, None, None, "USD 12000 - 15000 (2 WEEKS)"),
+        (None, "Salary: $12,000 biweekly", None, None, None, None, None),
+        (None, "Salary: $15,000/quarter", None, None, None, None, None),
+        # Whitespace-only pay falls back to description.
+        ("   ", "Salary: $120k/yr", 10_200_000, 10_200_000, "USD", "year", "$120k/yr"),
+        # Explicit currency code after $ overrides bare "$" -> USD assumption.
+        (
+            None,
+            "Compensation: $120,000 - $150,000 CAD per year",
+            7_440_000,
+            9_300_000,
+            "CAD",
+            "year",
+            "$120,000 - $150,000 CAD per year",
+        ),
+        (None, "Compensation: $180,000 AUD per year", 9_900_000, 9_900_000, "AUD", "year", "$180,000 AUD per year"),
+        (None, "Pay: $90k-$110k SGD", None, None, "SGD", "year", "$90k-$110k SGD"),
+        (None, "Salary: $120k CAD", 7_440_000, 7_440_000, "CAD", "year", "$120k CAD"),
+        # Hostile non-finite or implausible numbers give unknown bounds without crashing.
+        (None, "Salary: $" + "9" * 400 + " per year", None, None, None, None, None),
+        (None, "Salary: $99999999999999999999 per year", None, None, None, None, None),
+        # Non-pay monetary amounts without period or salary cue stay unknown.
+        (None, "We process $50M in payments for small shops.", None, None, None, None, None),
+        (None, "We are backed by a $25M seed round.", None, None, None, None, None),
+        (None, "We offer a $15,000 signing bonus.", None, None, None, None, None),
+        (None, "Relocation package of $10,000.", None, None, None, None, None),
+        (None, "You will own a $500k cloud budget.", None, None, None, None, None),
+        (
+            None,
+            "Salary is $120k/yr. We also give a $15,000 signing bonus.",
+            10_200_000,
+            10_200_000,
+            "USD",
+            "year",
+            "$120k/yr",
+        ),
+        (None, "Compensation: $140,000", 11_900_000, 11_900_000, "USD", "year", "$140,000"),
         # Null FX rate (SGD is null in _test_fx) keeps original text and returns unknown bounds.
         (None, "Pay: SGD 120,000/yr", None, None, "SGD", "year", "SGD 120,000/yr"),
         # Nearby non-salary clauses do not drop real salaries.
@@ -337,6 +420,18 @@ def test_extract_salary_with_default_null_fx_returns_unknown_inr_but_keeps_text(
     assert inr_salary.max_inr == 1_800_000
     assert inr_salary.original_text == "₹12-18 LPA"
 
+    for text, exp_curr in (
+        ("$120,000 - $150,000 CAD per year", "CAD"),
+        ("$180,000 AUD per year", "AUD"),
+        ("Pay: $90k-$110k SGD", "SGD"),
+        ("Salary: $120k CAD", "CAD"),
+    ):
+        extracted = extract_salary(None, "Engineer", text)
+        assert extracted.min_inr is None
+        assert extracted.max_inr is None
+        assert extracted.currency == exp_curr
+        assert extracted.original_text is not None
+
 
 @pytest.mark.parametrize(
     ("description", "expected"),
@@ -345,6 +440,12 @@ def test_extract_salary_with_default_null_fx_returns_unknown_inr_but_keeps_text(
         ("Visa sponsorship: Yes", "yes"),
         ("We are unable to offer visa sponsorship for this role.", "no"),
         ("No visa sponsorship available; must work without sponsorship.", "no"),
+        ("We do not currently offer visa sponsorship.", "no"),
+        ("We are not currently able to offer visa sponsorship.", "no"),
+        ("Unfortunately we cannot at this time provide visa sponsorship.", "no"),
+        ("This company never offers visa sponsorship.", "no"),
+        ("Do we offer visa sponsorship? No.", None),
+        ("We regretfully decline to offer visa sponsorship.", None),
         ("Competitive pay and health insurance.", None),
     ],
 )
