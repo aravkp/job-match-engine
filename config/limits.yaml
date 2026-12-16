@@ -103,3 +103,10 @@ embedding:
     tokenizer:
       path: tokenizer.json
       sha256: d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66
+
+dedup:
+  minhash_threshold: 0.8
+  embedding_threshold: 0.9
+  num_perm: 128
+  shingle_size: 3
+  seed: 1

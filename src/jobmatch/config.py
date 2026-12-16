@@ -359,6 +359,18 @@ class EmbeddingConfig(BaseModel):
         return cleaned
 
 
+class DedupConfig(BaseModel):
+    """Near-duplicate posting detection thresholds and MinHash parameters."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    minhash_threshold: float = Field(default=0.8, gt=0.0, le=1.0)
+    embedding_threshold: float = Field(default=0.9, gt=0.0, le=1.0)
+    num_perm: int = Field(default=128, gt=0)
+    shingle_size: int = Field(default=3, ge=1)
+    seed: int = Field(default=1)
+
+
 class LimitsConfig(BaseModel):
     """Typed representation of config/limits.yaml."""
 
@@ -371,6 +383,7 @@ class LimitsConfig(BaseModel):
     retrieval: RetrievalConfig
     queue: QueueConfig = Field(default_factory=QueueConfig)
     embedding: EmbeddingConfig
+    dedup: DedupConfig = Field(default_factory=DedupConfig)
 
 
 class Settings(BaseSettings):

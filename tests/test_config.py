@@ -49,6 +49,11 @@ def test_load_limits_reads_config_file() -> None:
     assert limits.embedding.doc_max_description_tokens == 400
     assert len(limits.embedding.files.model.sha256) == 64
     assert len(limits.embedding.files.tokenizer.sha256) == 64
+    assert limits.dedup.minhash_threshold == 0.8
+    assert limits.dedup.embedding_threshold == 0.9
+    assert limits.dedup.num_perm == 128
+    assert limits.dedup.shingle_size == 3
+    assert limits.dedup.seed == 1
 
 
 @pytest.mark.parametrize(
