@@ -19,6 +19,7 @@ from psycopg_pool import ConnectionPool
 from jobmatch.config import QueueConfig, load_config, load_limits
 from jobmatch.db.pool import create_pool
 from jobmatch.embed.handler import make_embed_handler
+from jobmatch.ingest.dedup import make_dedup_handler
 from jobmatch.logging import configure_logging, log_event, request_id_context
 from jobmatch.queue.jobs import (
     ClaimedJob,
@@ -98,11 +99,11 @@ class HandlerRegistry:
 
 
 def create_default_handler_registry() -> HandlerRegistry:
-    """Create a HandlerRegistry with the embed handler and placeholders for remaining kinds."""
+    """Create a HandlerRegistry with embed/dedup handlers and placeholders for remaining kinds."""
     registry = HandlerRegistry()
     registry.register("extract", _unimplemented_handler("extract"))
     registry.register("embed", make_embed_handler())
-    registry.register("dedup", _unimplemented_handler("dedup"))
+    registry.register("dedup", make_dedup_handler())
     return registry
 
 
