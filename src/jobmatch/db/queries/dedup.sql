@@ -33,8 +33,11 @@ SELECT
                 WHERE pe.posting_id = p.id
                   AND pe.content_hash = p.content_hash
                   AND pe.extractor <> 'rules-v1'
-                  AND jsonb_typeof(pe.fields->'cities') = 'array'
-                  AND jsonb_array_length(pe.fields->'cities') > 0
+                  AND CASE
+                        WHEN jsonb_typeof(pe.fields->'cities') = 'array'
+                        THEN jsonb_array_length(pe.fields->'cities')
+                        ELSE 0
+                      END > 0
                 ORDER BY pe.created_at DESC, pe.extractor DESC
                 LIMIT 1
             )
@@ -46,8 +49,11 @@ SELECT
             WHERE pe.posting_id = p.id
               AND pe.content_hash = p.content_hash
               AND pe.extractor = 'rules-v1'
-              AND jsonb_typeof(pe.fields->'cities') = 'array'
-              AND jsonb_array_length(pe.fields->'cities') > 0
+              AND CASE
+                    WHEN jsonb_typeof(pe.fields->'cities') = 'array'
+                    THEN jsonb_array_length(pe.fields->'cities')
+                    ELSE 0
+                  END > 0
             ORDER BY pe.created_at DESC
             LIMIT 1
         )

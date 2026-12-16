@@ -27,6 +27,7 @@ from jobmatch.ingest.dedup import (
     compute_minhash,
     dedup_all,
     dedup_company,
+    find_company_duplicate_pairs,
     find_minhash_candidates,
     merge_city_lists,
     plan_company_dedup,
@@ -1065,3 +1066,53 @@ def test_cli_dedup_precision_missing_file_and_temp_labels(
     bad_result = runner.invoke(app, ["dedup", "precision", "--labels", str(unlabelled)])
     assert bad_result.exit_code != 0
     assert "is_duplicate" in bad_result.output
+
+
+def test_dedup_handles_null_json_cities_in_posting_extractions(db_conn: Connection[TupleRow]) -> None:
+    """Regression: JSON null `cities` in posting_extractions must not crash jsonb_array_length."""
+    t1 = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
+    board = BoardConfig(kind="greenhouse", slug="examplecorp", name="Examplecorp")
+    p1 = _insert_posting_with_embedding(
+        db_conn,
+        board=board,
+        external_id="null-cities-1",
+        title="Remote Backend Engineer",
+        company="Examplecorp",
+        location="Remote - India",
+        description=_BASE_DESCRIPTION,
+        first_seen_at=t1,
+        vector=_unit_vec(1.0, 0.0),
+    )
+    content_hash_row = db_conn.execute("SELECT content_hash FROM postings WHERE id = %s", (p1,)).fetchone()
+    assert content_hash_row is not None
+    content_hash = bytes(content_hash_row[0])
+
+    # Overwrite rules-v1 and add an LLM extraction both with JSON null `cities`.
+    db_conn.execute(
+        """
+        UPDATE posting_extractions
+        SET fields = '{"cities": null, "skills": ["python"]}'::jsonb
+        WHERE posting_id = %s
+        """,
+        (p1,),
+    )
+    db_conn.execute(
+        """
+        INSERT INTO posting_extractions (posting_id, content_hash, extractor, fields)
+        VALUES (%s, %s, 'gemini-test/p1', '{"cities": null}'::jsonb)
+        """,
+        (p1, content_hash),
+    )
+
+    for use_llm in (False, True):
+        postings, verified, *_ = find_company_duplicate_pairs(
+            db_conn,
+            company_norm="examplecorp",
+            use_llm_cities=use_llm,
+        )
+        assert len(postings) == 1
+        assert postings[0].own_cities is None
+        assert verified == []
+
+    res = dedup_company(db_conn, company_norm="examplecorp")
+    assert res.postings_scanned == 1
