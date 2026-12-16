@@ -8,10 +8,11 @@ WHERE status = 'active'
 ORDER BY company_norm;
 
 -- name: get_posting_company_norm
+-- No status filter: a job for a posting that has since expired still re-deduplicates its
+-- company, so duplicates of an expired canonical row are promoted.
 SELECT company_norm
 FROM postings
-WHERE id = %(posting_id)s
-  AND status = 'active';
+WHERE id = %(posting_id)s;
 
 -- name: get_active_postings_for_company
 SELECT
