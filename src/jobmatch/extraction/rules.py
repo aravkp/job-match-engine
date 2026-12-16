@@ -403,22 +403,19 @@ _EXP_PREFERRED_TAIL_RE = re.compile(
 )
 _EXP_COMPANY_RE = re.compile(
     r"\b(?:our|ours|we've|we\s+have|team|teams|founders?|co-?founders?|company|companies|"
-    r"organization|firm|agency|studio|combined|collective(?:ly)?|between\s+us|founded|established)\b",
+    r"organization|firm|agency|studio|combined|collective(?:ly)?|between\s+us|founded|established|"
+    r"ceo|cto|mentors?|clients?|customers?)\b",
     re.IGNORECASE,
 )
-_EXP_CANDIDATE_CUE_RE = re.compile(
-    r"\b(?:you\s+have|you\s+bring|you\s+possess|your|requires?|required|requiring|require|"
-    r"minimum(?:\s+of)?|min\.?|at\s+least|must\s+have|candidates?\s+(?:must|should|with)|"
-    r"looking\s+for|seeking|qualifications?|requirements?)\b",
-    re.IGNORECASE,
-)
-_EXP_NON_REQ_PREFIX_RE = re.compile(
-    r"\b(?:with|have|has|having|had|over|after|than|nearly|almost|around|about|roughly|approximately)\s+$",
+_EXP_NEG_CUE_PREFIX_RE = re.compile(
+    r"\b(?:not|no|without|never|don['’]t|do\s+not|doesn['’]t|does\s+not)\s+$",
     re.IGNORECASE,
 )
 _EXP_CUED_PATTERN = re.compile(
-    r"\b(?:minimum(?:\s+of)?|min\.?|at\s+least|requires?|requiring|require|must\s+have|"
-    r"you\s+have|you\s+bring)\s+"
+    r"\b(?:minimum(?:\s+of)?|min\.?|at\s+least|requires?|requiring|required(?:\s+to\s+have)?|must\s+have|"
+    r"you\s+(?:have|bring|possess)|candidates?\s+(?:must|should)\s+(?:have|bring)|"
+    r"(?:requirements?|qualifications?)\s*[:\-])\s*(?:[:\-]\s*)?"
+    r"(?:(?:a\s+)?minimum\s+of\s+|at\s+least\s+)?"
     r"(\d{1,2})\s*(?:\+|plus)?\s*(?:(?:-|to|–|—)\s*(\d{1,2})\s*)?(?:years?|yrs?)"
     r"(?:\s+of)?(?:\s+[A-Za-z0-9+#./-]+){0,5}\s+experience\b",
     re.IGNORECASE,
@@ -428,17 +425,10 @@ _EXP_COLON_PATTERN = re.compile(
     r"(\d{1,2})(?:\s*(?:\+|(?:-|to|–|—)\s*(\d{1,2})))?\s*(?:years?|yrs?)\b",
     re.IGNORECASE,
 )
-_EXP_BARE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(
-        r"(\d{1,2})\s*(?:\+|plus)\s*(?:years?|yrs?)"
-        r"(?:\s+of)?(?:\s+[A-Za-z0-9+#./-]+){0,5}\s+experience\b",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"(\d{1,2})\s*(?:-|to|–|—)\s*(\d{1,2})\s*(?:years?|yrs?)"
-        r"(?:\s+of)?(?:\s+[A-Za-z0-9+#./-]+){0,5}\s+experience\b",
-        re.IGNORECASE,
-    ),
+_EXP_SUFFIX_REQ_PATTERN = re.compile(
+    r"\b(\d{1,2})\s*(?:\+|plus)?\s*(?:(?:-|to|–|—)\s*(\d{1,2})\s*)?(?:years?|yrs?)"
+    r"(?:\s+of)?(?:\s+[A-Za-z0-9+#./-]+){0,5}\s+experience\s+(?:is\s+|are\s+)?required\b",
+    re.IGNORECASE,
 )
 _EXP_SENTENCE_SPLIT_RE = re.compile(r"(?<![Mm]in)(?<!\d)\.(?!\d)|[!?\n;]+")
 
@@ -452,18 +442,11 @@ def extract_min_years(title: str, description: str) -> int | None:
         if not sent or _EXP_COMPANY_RE.search(sent):
             continue
 
-        has_cue = bool(_EXP_CANDIDATE_CUE_RE.search(sent))
-        patterns: tuple[tuple[re.Pattern[str], bool], ...] = (
-            (_EXP_CUED_PATTERN, True),
-            (_EXP_COLON_PATTERN, True),
-            *[(pat, False) for pat in _EXP_BARE_PATTERNS],
-        )
-        for pattern, is_cued_pattern in patterns:
+        for pattern in (_EXP_CUED_PATTERN, _EXP_COLON_PATTERN, _EXP_SUFFIX_REQ_PATTERN):
             for match in pattern.finditer(sent):
-                if not is_cued_pattern and not has_cue:
-                    prefix = sent[max(0, match.start() - 24) : match.start()]
-                    if _EXP_NON_REQ_PREFIX_RE.search(prefix):
-                        continue
+                prefix = sent[max(0, match.start() - 24) : match.start()]
+                if _EXP_NEG_CUE_PREFIX_RE.search(prefix):
+                    continue
                 tail = sent[match.end() : min(len(sent), match.end() + 40)]
                 if _EXP_PREFERRED_TAIL_RE.search(tail):
                     continue
@@ -774,13 +757,13 @@ _PLACE_OVERRIDE_PATTERNS: tuple[tuple[str | None, re.Pattern[str]], ...] = (
 _UNSCOPED = (
     r"(?!\s+(?:(?:in|within|across|from)\s+(?!the\s+world\b)|"
     r"outside(?:\s+of)?\b|except(?:\s+for)?\b|excluding\b|excl\.?\b|"
-    r"other\s+than\b|apart\s+from\b|(?:but\s+)?not\b))"
+    r"other\s+than\b|apart\s+from\b|(?:but\s+)?not\b|but\b|minus\b|without\b))"
 )
 _ANYWHERE_RE = re.compile(
-    rf"(?:\bwork\s+from\s+anywhere\b{_UNSCOPED}|"
-    r"\bremote\s*[\(\[]\s*(?:anywhere|global|worldwide)\s*[\)\]]|"
-    rf"\bremote\s*[-–—:,]\s*(?:anywhere|global|worldwide)\b{_UNSCOPED}|"
-    r"\banywhere\s+in\s+the\s+world\b|"
+    rf"(?:\banywhere\s+in\s+the\s+world\b|"
+    rf"\bwork\s+from\s+anywhere\b{_UNSCOPED}|"
+    r"\bremote\s*[\(\[]\s*(?:anywhere(?:\s+in\s+the\s+world)?|global|worldwide)\s*[\)\]]|"
+    rf"\bremote\s*[-–—:,]\s*(?:anywhere(?:\s+in\s+the\s+world)?|global|worldwide)\b{_UNSCOPED}|"
     r"\bopen\s+to\s+all\s+countries\b|"
     r"\bglobal\s+remote\b)",
     re.IGNORECASE,
@@ -800,9 +783,12 @@ _STATE_NON_CITY_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 _EXCLUSION_SPAN_RE = re.compile(
+    r"(?:"
     r"\b(?:outside(?:\s+of)?|excluding|exclude|excludes|excluded|excl\.?|except(?:\s+for)?|"
-    r"other\s+than|apart\s+from|(?:but\s+)?not(?:\s+(?:in|from|within|for|available\s+in|open\s+to|eligible))?)\s+"
-    r"(?:(?!(?:\s+(?:-|–|—|\|)\s+|[.;\n\)\]])).)+",
+    r"other\s+than|apart\s+from|(?:but\s+)?not(?:\s+(?:in|from|within|for|available\s+in|open\s+to|eligible))?|"
+    r"no|but|minus|without)\s+"
+    r"|\bex[-\s]+"
+    r")(?:(?!(?:\s+(?:-|–|—|\|)\s+|[.;\n\)\]])).)+",
     re.IGNORECASE,
 )
 _TRAILING_EXCLUSION_RE = re.compile(
@@ -812,6 +798,11 @@ _TRAILING_EXCLUSION_RE = re.compile(
 _NON_PREFIX_COUNTRY_RE = re.compile(
     r"\bnon[-\s]+(U\.S\.A\.|U\.S\.|USA|US|U\.K\.|UK|EU|EMEA|APAC|LATAM|"
     r"[A-Za-z]+(?:\s+[A-Za-z]+)?)\b",
+    re.IGNORECASE,
+)
+_REMOTE_FILLER_RE = re.compile(
+    r"\b(?:remote|work\s+from\s+home|wfh|work\s+from|anywhere\s+in|based\s+in|located\s+in|"
+    r"open\s+to|candidates?\s+in|residents?\s+of|only|within|across|from|in|the|and|or|to)\b",
     re.IGNORECASE,
 )
 
@@ -828,7 +819,11 @@ def _split_exclusions(text: str) -> tuple[str, list[str]]:
     return positive, excluded_spans
 
 
-def _extract_countries_from_segment(segment: str, *, allow_us_state_abbrev: bool = True) -> list[str]:
+def _extract_countries_from_segment(
+    segment: str,
+    *,
+    blocked_state_codes: frozenset[str] = frozenset(),
+) -> list[str]:
     found: list[str] = []
     masked = segment
     for override_code, override_pat in _PLACE_OVERRIDE_PATTERNS:
@@ -846,12 +841,14 @@ def _extract_countries_from_segment(segment: str, *, allow_us_state_abbrev: bool
             continue
         if pattern.search(masked) and code not in found:
             found.append(code)
-    # Handle ", CA" / ", NY" etc. only when Canada/Ontario isn't explicitly named, no non-US city
-    # was matched in this segment, and the prefix is not a workplace label like "Remote, IN".
-    if allow_us_state_abbrev and "CA" not in found:
+    # Handle ", CA" / ", MA" etc. unless the 2-letter token is the country code of a matched
+    # non-US city in this segment (e.g. "Bengaluru, IN", "Berlin, DE") or follows a workplace label.
+    if "CA" not in found:
         for state_match in _US_STATE_RE.finditer(masked):
+            state_code = state_match.group(1)
             if (
-                state_match.group(1) in _US_STATE_CODES
+                state_code in _US_STATE_CODES
+                and state_code not in blocked_state_codes
                 and not _STATE_NON_CITY_PREFIX_RE.search(masked[: state_match.start()])
                 and "US" not in found
             ):
@@ -876,8 +873,10 @@ def _extract_cities_and_countries_from_text(text: str) -> tuple[list[str], list[
             if pattern.search(seg):
                 matched_cities.append((canonical_city, default_country))
 
-        has_non_us_city = any(default_country != "US" for _, default_country in matched_cities)
-        seg_countries = _extract_countries_from_segment(seg, allow_us_state_abbrev=not has_non_us_city)
+        blocked_state_codes = frozenset(
+            default_country for _, default_country in matched_cities if default_country != "US"
+        )
+        seg_countries = _extract_countries_from_segment(seg, blocked_state_codes=blocked_state_codes)
         for c in seg_countries:
             if c not in seen_countries:
                 seen_countries.add(c)
@@ -888,7 +887,7 @@ def _extract_cities_and_countries_from_text(text: str) -> tuple[list[str], list[
                 seen_cities.add(canonical_city)
                 cities.append(canonical_city)
             # Only infer default_country if the segment didn't name a conflicting country
-            # (e.g. "London, Ontario, Canada" has "CA" already).
+            # (e.g. "Cambridge, MA" -> US, not GB; "London, Ontario, Canada" -> CA, not GB).
             if not seg_countries and default_country not in seen_countries:
                 seen_countries.add(default_country)
                 countries.append(default_country)
@@ -896,13 +895,42 @@ def _extract_cities_and_countries_from_text(text: str) -> tuple[list[str], list[
     return cities, countries
 
 
+def _has_only_whitelisted_remote_tokens(clause: str) -> bool:
+    """Return True iff the clause contains only Remote, recognised places, connectors, and 'only'."""
+    rem = clause
+    for _, override_pat in _PLACE_OVERRIDE_PATTERNS:
+        rem = override_pat.sub(" ", rem)
+    for _, region_pat in _REGION_PATTERNS:
+        rem = region_pat.sub(" ", rem)
+    for _, _, city_pat in _CITY_PATTERNS:
+        rem = city_pat.sub(" ", rem)
+    rem = _US_UPPER_RE.sub(" ", rem)
+    rem = _UK_UPPER_RE.sub(" ", rem)
+    for _, country_pat, case_sensitive_abbr in _COUNTRY_PATTERNS:
+        if not case_sensitive_abbr:
+            rem = country_pat.sub(" ", rem)
+    rem = _US_STATE_RE.sub(
+        lambda m: " " if m.group(1) in _US_STATE_CODES else m.group(0),
+        rem,
+    )
+    rem = _REMOTE_FILLER_RE.sub(" ", rem)
+    leftover = re.sub(r"[\s,.;:/&|\-–—()\[\]'’]+", "", rem)
+    return not leftover
+
+
 def _extract_eligible_from_clause(clause: str) -> list[str] | None:
     positive_clause, excluded_spans = _split_exclusions(clause)
     if excluded_spans or _TRAILING_EXCLUSION_RE.search(clause):
         return None
     if _ANYWHERE_RE.search(clause):
-        return ["*"]
+        rem = _ANYWHERE_RE.sub(" ", clause)
+        rem = _REMOTE_FILLER_RE.sub(" ", rem)
+        if not re.sub(r"[\s,.;:/&|\-–—()\[\]'’]+", "", rem):
+            return ["*"]
+        return None
     if not positive_clause.strip():
+        return None
+    if not _has_only_whitelisted_remote_tokens(positive_clause):
         return None
 
     # Check regional scopes like EMEA, EU, APAC, LATAM.
@@ -911,12 +939,11 @@ def _extract_eligible_from_clause(clause: str) -> list[str] | None:
         if pattern.search(positive_clause):
             region_codes.extend(region_tuple)
 
-    # Check explicit country names/codes in the positive clause.
-    explicit_countries = _extract_countries_from_segment(positive_clause)
-    # Also check cities inside a remote-scoped header (e.g. "Remote - Bengaluru, India").
+    # Extract cities/countries consistently so shared city names ("Remote - Cambridge, MA")
+    # resolve via state code ("US") rather than duplicating the foreign default ("GB").
     _, city_countries = _extract_cities_and_countries_from_text(positive_clause)
 
-    combined = list(dict.fromkeys([*region_codes, *explicit_countries, *city_countries]))
+    combined = list(dict.fromkeys([*region_codes, *city_countries]))
     return combined or None
 
 
@@ -934,14 +961,20 @@ def extract_locations(
         header_parts.append(location_raw)
     for match in _TITLE_PAREN_LOC_RE.finditer(title):
         header_parts.append(match.group(1))
-    # Also capture a trailing "- Bengaluru" from the title, and the whole tail from a "Remote" segment on, so
-    # "Backend Engineer - Remote - India" scopes the remote part to India rather than seeing "India" alone.
+    # Also capture a trailing "- Bengaluru" from the title, and the remote segment + trailing
+    # location segments so "Backend Engineer - Remote - India" and "Remote, EMEA - Backend Engineer"
+    # both keep pure Remote + place clauses for eligibility checks.
     trailing_title_loc = re.search(r"(?:-|–|—|\|)\s*([^|–—-]+)$", title)
     if trailing_title_loc:
         header_parts.append(trailing_title_loc.group(1))
     title_segments = [seg for seg in _TITLE_SEGMENT_SPLIT_RE.split(title) if seg.strip()]
     for index, segment in enumerate(title_segments):
         if _REMOTE_LOCATION_RE.search(segment):
+            if _has_only_whitelisted_remote_tokens(segment):
+                header_parts.append(segment)
+            tail_segments = title_segments[index + 1 :]
+            if tail_segments:
+                header_parts.append(" - ".join(["Remote", *tail_segments]))
             header_parts.append(" - ".join(title_segments[index:]))
             break
 
@@ -987,23 +1020,23 @@ _CURR_CODES_PAT = r"(?:INR|USD|EUR|GBP|SGD|CAD|AUD|NZD|HKD|MXN|CHF|JPY|AED)"
 # Dollar codes written apart from the sign ("CAD $120k") must win over the bare "$", which would read as USD.
 _DOLLAR_CODES_PAT = r"(?:USD|CAD|AUD|SGD|NZD|HKD|MXN)"
 _CURR_PREFIX_PAT = (
-    rf"(?:{_DOLLAR_CODES_PAT}[ \t]*\$|US\$|CA\$|C\$|A\$|AU\$|S\$|SG\$|NZ\$|HK\$|MX\$|Rs\.?|"
+    rf"(?:{_DOLLAR_CODES_PAT}[ \t]{{0,2}}\$|US\$|CA\$|C\$|A\$|AU\$|S\$|SG\$|NZ\$|HK\$|MX\$|Rs\.?|"
     rf"{_CURR_CODES_PAT}|[$₹€£])"
 )
 # (?!\w) rather than \b: a token ending in "." has no word boundary before a space or the end of text.
 _SCALE_PAT = r"(?:l\.p\.a\.|lpa|lakhs?|lacs?|crores?|cpa|cr|k|m|l)(?!\w)"
-_CURR_SUFFIX_PAT = rf"(?:\(\s*{_CURR_CODES_PAT}\s*\)|\b{_CURR_CODES_PAT}\b)"
+_CURR_SUFFIX_PAT = rf"(?:\(\s{{0,4}}{_CURR_CODES_PAT}\s{{0,4}}\)|\b{_CURR_CODES_PAT}\b)"
 _PERIOD_PAT = (
-    r"(?:/\s*(?:hr|hour|h|day|d|wk|week|w|mo|month|m|yr|year|y|annum)(?!\w)|"
-    r"(?:per|an?)\s+(?:hour|day|week|month|year|annum)(?!\w)|"
+    r"(?:/[ \t]{0,4}(?:hr|hour|h|day|d|wk|week|w|mo|month|m|yr|year|y|annum)(?!\w)|"
+    r"(?:per|an?)[ \t]{1,4}(?:hour|day|week|month|year|annum)(?!\w)|"
     r"\b(?:hourly|daily|weekly|monthly|yearly|annually|annual|p\.a\.|pa|p\.m\.|pm|pcm|p\.w\.)(?!\w)|"
-    r"\(\s*(?:(?:1\s+)?(?:hr|hour|day|wk|week|mo|month|yr|year)s?|"
+    r"\([ \t]{0,4}(?:(?:1[ \t]{1,4})?(?:hr|hour|day|wk|week|mo|month|yr|year)s?|"
     r"per-(?:hour|day|week|month|year)(?:-(?:salary|wage))?|"
-    r"hourly|daily|weekly|monthly|yearly|annually|annual)\s*\))"
+    r"hourly|daily|weekly|monthly|yearly|annually|annual)[ \t]{0,4}\))"
 )
 _PRESENT_UNKNOWN_INTERVAL_RE = re.compile(
-    r"^\s*(?:"
-    r"/\s*(?!base\b|ote\b|total\b|cash\b|equity\b|bonus\b)[A-Za-z0-9_-]+|"
+    r"^[ \t]{0,4}(?:"
+    r"/[ \t]{0,4}(?!base\b|ote\b|total\b|cash\b|equity\b|bonus\b)[A-Za-z0-9_-]+|"
     r"\b(?:per|an?|every|each)\s+"
     r"(?:(?:\d+(?:st|nd|rd|th)?|two|three|four|five|six|eight|ten|twelve|"
     r"other|second|third|fourth|alternate|couple\s+of|few)[\s-]+)?"
@@ -1019,25 +1052,32 @@ _PRESENT_UNKNOWN_INTERVAL_RE = re.compile(
     r")",
     re.IGNORECASE,
 )
-_ANY_PAREN_INTERVAL_RE = re.compile(r"^\s*\(\s*([^)]+?)\s*\)")
+_ANY_PAREN_INTERVAL_RE = re.compile(r"^[ \t]{0,4}\(\s*([^)]+?)\s*\)")
 
-_SALARY_RANGE_RE = re.compile(
-    rf"(?P<prefix_bound>\b(?:up\s+to|from|starting\s+at)\s+)?"
-    rf"(?P<c1>{_CURR_PREFIX_PAT})?\s*"
-    rf"(?P<prefix_bound_post>\b(?:up\s+to|from|starting\s+at)\s+)?"
-    rf"(?P<n1>{_NUM_PAT})(?P<plus_n1>\+(?![ \t]*(?:\d|[$₹€£])))?\s*"
-    rf"(?P<s1>{_SCALE_PAT})?"
-    rf"(?:\s*(?P<c1_post>{_CURR_SUFFIX_PAT}))?"
-    rf"(?P<plus>\+(?![ \t]*(?:\d|[$₹€£]|(?:INR|USD|EUR|GBP|SGD|CAD|AUD|NZD|HKD|MXN|CHF|JPY|AED)\b)))?"
-    rf"(?:\s*(?P<sep>-|–|—|\bto\b)\s*"
-    rf"(?P<c2>{_CURR_PREFIX_PAT})?\s*"
-    rf"(?P<n2>{_NUM_PAT})\s*"
-    rf"(?P<s2>{_SCALE_PAT})?"
-    rf"(?:\s*(?P<c2_post>{_CURR_SUFFIX_PAT}))?"
+# Never start a match with optional whitespace before n1, so whitespace runs scan in O(N).
+_SALARY_LEAD_PAT = (
+    rf"(?:"
+    rf"(?P<prefix_bound>\b(?:up[ \t]{{1,4}}to|from|starting[ \t]{{1,4}}at)[ \t]{{1,4}})"
+    rf"(?:(?P<c1_a>{_CURR_PREFIX_PAT})[ \t]{{0,4}})?"
+    rf"|(?P<c1_b>{_CURR_PREFIX_PAT})[ \t]{{0,4}}"
+    rf"(?P<prefix_bound_post>\b(?:up[ \t]{{1,4}}to|from|starting[ \t]{{1,4}}at)[ \t]{{1,4}})?"
     rf")?"
-    rf"(?:\s*(?P<c_end>{_CURR_SUFFIX_PAT}))?"
-    rf"(?:\s*(?P<period>{_PERIOD_PAT}))?"
-    rf"(?:\s*(?P<c_tail>{_CURR_SUFFIX_PAT}))?",
+)
+_SALARY_RANGE_RE = re.compile(
+    rf"{_SALARY_LEAD_PAT}"
+    rf"(?P<n1>{_NUM_PAT})(?P<plus_n1>\+(?![ \t]*(?:\d|[$₹€£])))?[ \t]{{0,4}}"
+    rf"(?P<s1>{_SCALE_PAT})?"
+    rf"(?:[ \t]{{0,4}}(?P<c1_post>{_CURR_SUFFIX_PAT}))?"
+    rf"(?P<plus>\+(?![ \t]*(?:\d|[$₹€£]|(?:INR|USD|EUR|GBP|SGD|CAD|AUD|NZD|HKD|MXN|CHF|JPY|AED)\b)))?"
+    rf"(?:[ \t]{{0,4}}(?P<sep>-|–|—|\bto\b)[ \t]{{0,4}}"
+    rf"(?P<c2>{_CURR_PREFIX_PAT})?[ \t]{{0,4}}"
+    rf"(?P<n2>{_NUM_PAT})[ \t]{{0,4}}"
+    rf"(?P<s2>{_SCALE_PAT})?"
+    rf"(?:[ \t]{{0,4}}(?P<c2_post>{_CURR_SUFFIX_PAT}))?"
+    rf")?"
+    rf"(?:[ \t]{{0,4}}(?P<c_end>{_CURR_SUFFIX_PAT}))?"
+    rf"(?:[ \t]{{0,4}}(?P<period>{_PERIOD_PAT}))?"
+    rf"(?:[ \t]{{0,4}}(?P<c_tail>{_CURR_SUFFIX_PAT}))?",
     re.IGNORECASE,
 )
 
@@ -1048,14 +1088,49 @@ _NON_SALARY_CONTEXT_RE = re.compile(
     r"stock\s+options?|tuition|reimbursements?|payments?|cloud\s+credits?|credits?|"
     r"ad\s+spend|spend(?:ing)?|refunds?|charg(?:e|es|ing)|pricing|subscriptions?|"
     r"perks?|benefits?|gym|fitness|wellness|lunch|meals?|dinner|breakfast|coffee|"
-    r"commut(?:e|er)|equipment|home\s+office|learning|conference)\b",
+    r"commut(?:e|er)|equipment|home\s+office|learning|conference|"
+    r"housing|internet|wifi|broadband|phone(?:\s+bill)?|bills?|childcare|daycare|"
+    r"dependent\s+care|utilities|towards\s+(?:your|the)|"
+    r"save|saving|savings|costs?|worth|valued\s+at|transfers?|payouts?|transactions?|invoices?|payroll|process(?:ing)?|"
+    r"(?:housing|internet|wifi|broadband|phone|cell|mobile|childcare|daycare|commut(?:e|er)|transit|"
+    r"wellness|fitness|gym|lunch|meal|meals|food|coffee|equipment|home\s+office|wfh|"
+    r"learning|education|training|tuition|relocation|travel|health|dental|vision|medical)\s+"
+    r"(?:stipend|allowance|benefit|credit|reimbursement|budget|support|assistance|subsidy))\b",
     re.IGNORECASE,
 )
 _SALARY_CUE_RE = re.compile(
-    r"\b(?:salary|salaries|compensation|ctc|ote|remuneration|stipend|lpa|l\.p\.a\.|cpa|"
+    r"\b(?:"
+    r"salar(?:y|ies)(?!\s+(?:costs?|transfers?|payouts?|expenses?|budgets?|benchmarks?|data|surveys?|"
+    r"software|tools?|platform|processing|management|administration|calculations?|tax(?:es)?)\b)|"
+    r"compensation(?!\s+includes\b)|ctc|ote|remuneration|lpa|l\.p\.a\.|cpa|"
+    r"(?<!housing\s)(?<!internet\s)(?<!wifi\s)(?<!broadband\s)(?<!phone\s)(?<!cell\s)(?<!mobile\s)"
+    r"(?<!childcare\s)(?<!daycare\s)(?<!commuter\s)(?<!commute\s)(?<!transit\s)(?<!wellness\s)"
+    r"(?<!fitness\s)(?<!gym\s)(?<!lunch\s)(?<!meal\s)(?<!meals\s)(?<!food\s)(?<!coffee\s)"
+    r"(?<!equipment\s)(?<!office\s)(?<!wfh\s)(?<!learning\s)(?<!education\s)(?<!training\s)"
+    r"(?<!tuition\s)(?<!relocation\s)(?<!travel\s)(?<!health\s)(?<!dental\s)(?<!vision\s)(?<!medical\s)stipend|"
     r"(?<!customer\s)(?<!user\s)(?<!client\s)(?<!installed\s)(?<!fan\s)(?<!knowledge\s)(?<!revenue\s)base|"
-    r"(?<!customers\s)(?<!users\s)(?<!clients\s)(?<!subscribers\s)(?<!people\s)(?<!they\s)pay(?!\s+(?:for|off|back)\b)|"
-    r"wage|wages|(?:contract|hourly|day|daily|weekly|monthly|pay)\s+rate)\b",
+    r"(?:base|annual|yearly|monthly|weekly|daily|hourly|total|starting|target|fixed|guaranteed|"
+    r"gross|net|cash|competitive)\s+pay|"
+    r"pay(?=\s*(?:[:\-–—]|(?:is|are|range|ranges|ranging|starts?|starting|rate|band|scale|structure|package)\b))|"
+    r"wage|wages|(?:contract|hourly|day|daily|weekly|monthly|pay)\s+rate"
+    r")\b",
+    re.IGNORECASE,
+)
+_DURATION_IN_SENT_RE = re.compile(
+    r"\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|twelve)\s*[-\s]?"
+    r"(?:months?|mos?|weeks?|wks?|days?|hours?|hrs?|quarters?|qtrs?)\b"
+    r"|\bfor\s+(?:a\s+)?(?:\d+|one|two|three|four|five|six)\s*[-\s]?(?:years?|yrs?)\b",
+    re.IGNORECASE,
+)
+_OTHER_PERIOD_IN_SENT_RE = re.compile(
+    r"\b(?:hourly|daily|weekly|monthly|quarterly|bi[-\s]?weekly|fortnightly|p\.m\.|pcm|p\.w\.|"
+    r"per\s+(?:hour|hr|day|week|wk|month|mo|quarter|qtr)|"
+    r"an?\s+(?:hour|day|week|month|quarter))\b|"
+    r"/\s*(?:hr|hour|h|day|d|wk|week|w|mo|month|m|qtr|quarter)\b",
+    re.IGNORECASE,
+)
+_TRAILING_QUALIFIER_PERIOD_RE = re.compile(
+    rf"^(?:[ \t]+(?:in[ \t]+hand|gross|net|fixed|base|take[-\s]?home)){{1,3}}[ \t]+(?P<period>{_PERIOD_PAT})",
     re.IGNORECASE,
 )
 _SENTENCE_SPLIT_RE = re.compile(
@@ -1152,7 +1227,7 @@ def _parse_currency_token(token: str | None) -> str | None:
 def _resolve_currency(match: re.Match[str], *, s1_inr: bool, s2_inr: bool) -> str | None:
     explicit: list[str] = []
     ambiguous_dollar = False
-    for tok in (match.group("c1"), match.group("c2")):
+    for tok in (match.group("c1_a"), match.group("c1_b"), match.group("c2")):
         if tok is None:
             continue
         if tok.strip() == "$":
@@ -1357,10 +1432,26 @@ def _parse_salary_from_text(
         period = _parse_period_token(match.group("period"))
         if period is None:
             # If an interval is present right after the match but not understood, stay unknown.
-            if _has_unknown_interval(text[match.end() :], from_pay=from_pay):
+            tail_text = text[match.end() :]
+            if _has_unknown_interval(tail_text, from_pay=from_pay):
                 continue
             if s1_ann or s2_ann:
-                period = "year"
+                s1_norm = (match.group("s1") or "").strip().lower().replace(".", "")
+                s2_norm = (match.group("s2") or "").strip().lower().replace(".", "")
+                is_explicit_pa = s1_norm in {"lpa", "cpa"} or s2_norm in {"lpa", "cpa"}
+                if not is_explicit_pa:
+                    sent = _enclosing_sentence(text, match.start(), match.end())
+                    if _DURATION_IN_SENT_RE.search(sent):
+                        continue
+                    qual_period_match = _TRAILING_QUALIFIER_PERIOD_RE.match(tail_text)
+                    if qual_period_match is not None:
+                        period = _parse_period_token(qual_period_match.group("period"))
+                    if period is None:
+                        if _OTHER_PERIOD_IN_SENT_RE.search(sent):
+                            continue
+                        period = "year"
+                else:
+                    period = "year"
             else:
                 continue
 
@@ -1472,19 +1563,38 @@ _VISA_ADV_GAP = (
     r"(?:\s+(?:currently|presently|at\s+this\s+time|at\s+the\s+moment|right\s+now|"
     r"generally|typically|usually|able|eligible|willing|ready|in\s+a\s+position|to)){0,4}"
 )
-_VISA_NO_RE = re.compile(
-    rf"\b(?:no\s+(?:visa\s+)?sponsorship|"
-    rf"(?:unable|cannot|can't|will\s+not|won't|does\s+not|do\s+not|doesn't|don't|"
-    rf"are\s+not|is\s+not|aren't|isn't|not|never|no\s+longer){_VISA_ADV_GAP}\s+"
+_VISA_CONTEXT_TOKEN_RE = re.compile(r"\b(?:visas?|h[- ]?1b|immigration)\b", re.IGNORECASE)
+_VISA_WITH_OR_WITHOUT_RE = re.compile(r"\bwith\s+or\s+without\b", re.IGNORECASE)
+_VISA_NO_EXPLICIT_RE = re.compile(
+    rf"\b(?:"
+    rf"(?<!or )no\s+(?:work\s+|h[- ]?1b\s+)?visa\s+sponsorship"
+    rf"(?!\s+(?:is\s+)?(?:required|needed|necessary)\b)"
+    rf"(?=(?:\s+(?:is\s+)?(?:available|offered|provided|supported)|(?:\s+for\s+this\s+role)?\s*(?:[,.;!\n]|$)))|"
+    rf"(?:unable|cannot|can['’]t|will\s+not|won['’]t|does\s+not|do\s+not|doesn['’]t|don['’]t|"
+    rf"are\s+not|is\s+not|aren['’]t|isn['’]t|not|never|no\s+longer){_VISA_ADV_GAP}\s+"
     rf"(?:provide|provides|providing|offer|offers|offering|support|supports|supporting|"
-    rf"sponsor|sponsors|sponsoring)?\s*"
-    rf"(?:any\s+)?(?:work\s+)?(?:h[- ]?1b\s+)?(?:visa\s+)?sponsor(?:ship|ing)?|"
-    rf"(?:cannot|can't|will\s+not|won't|does\s+not|do\s+not|doesn't|don't|never|not|unable\s+to)"
+    rf"sponsor|sponsors|sponsoring)\s+"
+    rf"(?:any\s+)?(?:work\s+|h[- ]?1b\s+)?visa\s+sponsorship|"
+    rf"(?:cannot|can['’]t|will\s+not|won['’]t|does\s+not|do\s+not|doesn['’]t|don['’]t|never|not|unable\s+to)"
     rf"{_VISA_ADV_GAP}\s+sponsor\s+(?:work\s+|h[- ]?1b\s+)?visas?|"
-    rf"sponsorship\s+(?:is\s+)?(?:not{_VISA_ADV_GAP}\s+(?:available|offered|provided|supported)|unavailable)|"
+    rf"(?:work\s+|h[- ]?1b\s+)?visa\s+sponsorship\s+(?:is\s+)?"
+    rf"(?:not{_VISA_ADV_GAP}\s+(?:available|offered|provided|supported)|unavailable)|"
     rf"visa\s+sponsorship\s*[:\-]\s*no\b|"
-    rf"without\s+(?:requiring\s+)?(?:future\s+)?(?:visa\s+)?sponsorship|"
-    rf"not\s+(?:able|eligible)\s+to\s+sponsor)\b",
+    rf"(?:authorized|eligible|work)[^.!?\n;]{{0,40}}\bwithout\s+(?:requiring\s+|needing\s+)?(?:future\s+)?"
+    rf"(?:work\s+|h[- ]?1b\s+)?(?:visa\s+)?sponsorship|"
+    rf"not\s+(?:able|eligible)\s+to\s+sponsor\s+(?:work\s+|h[- ]?1b\s+)?visas?"
+    rf")\b",
+    re.IGNORECASE,
+)
+_VISA_NO_SPONSORSHIP_WITH_CONTEXT_RE = re.compile(
+    rf"\b(?:"
+    rf"(?:unable|cannot|can['’]t|will\s+not|won['’]t|does\s+not|do\s+not|doesn['’]t|don['’]t|"
+    rf"are\s+not|is\s+not|aren['’]t|isn['’]t|not|never|no\s+longer){_VISA_ADV_GAP}\s+"
+    rf"(?:provide|provides|providing|offer|offers|offering|support|supports|supporting|"
+    rf"sponsor|sponsors|sponsoring)\s+(?:any\s+)?sponsorship|"
+    rf"sponsorship\s+(?:is\s+)?(?:not{_VISA_ADV_GAP}\s+(?:available|offered|provided|supported)|unavailable)|"
+    rf"no\s+sponsorship\s+(?:is\s+)?(?:available|offered|provided|supported)"
+    rf")\b",
     re.IGNORECASE,
 )
 _VISA_YES_RE = re.compile(
@@ -1500,6 +1610,11 @@ _VISA_CLAUSE_NEG_RE = re.compile(
     r"except|unless|decline|declines|declining|refuse|refuses|refusing|rarely|seldom|impossible)\b|n['’]t\b",
     re.IGNORECASE,
 )
+_VISA_CONDITIONAL_RE = re.compile(
+    r"\b(?:if|whether|depends?|depending|may|might|could|possibly|potential(?:ly)?|"
+    r"case[-\s]?by[-\s]?case|subject\s+to|select|certain)\b",
+    re.IGNORECASE,
+)
 _SENTENCE_BOUNDARY_RE = re.compile(r"[.!?\n;]")
 
 
@@ -1507,24 +1622,43 @@ def extract_visa_sponsorship(description: str) -> VisaSponsorship | None:
     """Extract explicit visa sponsorship policy ('yes' or 'no'); return None if mixed or unstated."""
     if not description or not description.strip():
         return None
-    has_no = bool(_VISA_NO_RE.search(description))
+    has_no = False
     has_yes = False
-    for match in _VISA_YES_RE.finditer(description):
-        prev_sep = -1
-        for sep_match in _SENTENCE_BOUNDARY_RE.finditer(description, 0, match.start()):
-            prev_sep = sep_match.end()
-        sent_start = 0 if prev_sep == -1 else prev_sep
-        next_sep_match = _SENTENCE_BOUNDARY_RE.search(description, match.end())
-        if next_sep_match is not None and next_sep_match.group(0) == "?":
-            continue
-        sent_end = len(description) if next_sep_match is None else next_sep_match.start()
-        if _VISA_CLAUSE_NEG_RE.search(description[sent_start:sent_end]):
-            continue
-        has_yes = True
-        break
+    sent_start = 0
+    desc_len = len(description)
+    while sent_start < desc_len:
+        sep_match = _SENTENCE_BOUNDARY_RE.search(description, sent_start)
+        if sep_match is None:
+            sent_end = desc_len
+            delim = ""
+            next_start = desc_len
+        else:
+            sent_end = sep_match.start()
+            delim = sep_match.group(0)
+            next_start = sep_match.end()
 
-    if has_no and has_yes:
-        return None
+        sentence = description[sent_start:sent_end]
+        sent_start = next_start
+        if not sentence.strip():
+            continue
+
+        check_sentence = _VISA_WITH_OR_WITHOUT_RE.sub(" ", sentence)
+        if _VISA_NO_EXPLICIT_RE.search(check_sentence) or (
+            _VISA_CONTEXT_TOKEN_RE.search(check_sentence)
+            and _VISA_NO_SPONSORSHIP_WITH_CONTEXT_RE.search(check_sentence)
+        ):
+            has_no = True
+        if (
+            delim != "?"
+            and _VISA_YES_RE.search(sentence)
+            and not _VISA_CLAUSE_NEG_RE.search(sentence)
+            and not _VISA_CONDITIONAL_RE.search(sentence)
+        ):
+            has_yes = True
+
+        if has_no and has_yes:
+            return None
+
     if has_no:
         return "no"
     if has_yes:

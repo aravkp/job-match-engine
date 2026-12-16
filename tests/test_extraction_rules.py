@@ -20,6 +20,7 @@ from jobmatch.extraction.rules import (
     extract_title_norm,
     extract_visa_sponsorship,
 )
+from jobmatch.ingest.normalize import normalize_posting
 from jobmatch.models.posting import RawPosting
 
 
@@ -121,13 +122,28 @@ def test_extract_seniority(title: str, description: str, expected: str | None) -
     [
         ("Backend Engineer", "Requires 3+ years of Python experience.", 3),
         ("SWE", "At least 5 years of software engineering experience.", 5),
-        ("ML Engineer", "2-4 years of hands-on ML experience.", 2),
-        ("Entry SWE", "0-2 years of industry experience.", 0),
+        ("ML Engineer", "Requires 2-4 years of hands-on ML experience.", 2),
+        ("Entry SWE", "Requires 0-2 years of industry experience.", 0),
         ("Senior SWE", "Minimum 6 years of backend experience. 8 years preferred.", 6),
-        ("Staff SWE", "7+ years of distributed systems experience and 2+ years with SQL.", 7),
-        ("SWE", "3+ years of experience with Python.", 3),
+        ("Staff SWE", "Must have 7+ years of distributed systems experience and 2+ years with SQL.", 7),
+        ("SWE", "You have 3+ years of experience with Python.", 3),
+        ("SWE", "Requirements: 3+ years of Python experience.", 3),
+        ("SWE", "3+ years of Python experience is required.", 3),
+        ("SWE", "Requires 5+ years of experience as an engineering manager.", 5),
         ("SWE", "You bring at least 4 years of Go experience.", 4),
         ("SWE", "You have 5+ years of backend experience and must have 2+ years of Python experience.", 2),
+        # Uncued experience phrases and non-candidate / company / team tenure stay unknown.
+        ("ML Engineer", "2-4 years of hands-on ML experience.", None),
+        ("Entry SWE", "0-2 years of industry experience.", None),
+        ("Staff SWE", "7+ years of distributed systems experience and 2+ years with SQL.", None),
+        ("SWE", "3+ years of experience with Python.", None),
+        ("SWE", "The CEO brings 18+ years of payments experience.", None),
+        ("SWE", "Examplecorp offers 25+ years of industry experience to clients.", None),
+        ("SWE", "Freshers welcome. Mentors provide 12+ years of domain experience.", None),
+        ("SWE", "You will learn from engineers who each bring 10+ years of experience.", None),
+        ("SWE", "Your manager brings 15+ years of experience.", None),
+        ("SWE", "Our team requires 5+ years of experience.", None),
+        ("SWE", "Does not require 5+ years of experience.", None),
         ("SWE", "Our founders have 20+ years of experience in fintech. Freshers welcome.", None),
         ("SWE", "Join a team with 15+ years of combined experience.", None),
         ("SWE", "With 12 years of industry experience, Acme Labs leads.", None),
@@ -246,6 +262,22 @@ def test_extract_remote_type(title: str, location_raw: str | None, description: 
         ("Backend Engineer", "Remote, not US", "", None, None, None),
         ("Backend Engineer", "Remote (EMEA, excluding Germany)", "", None, None, None),
         ("Backend Engineer", "Remote (Global, excluding India)", "", None, None, None),
+        ("Backend Engineer", "Remote, no US", "", None, None, None),
+        ("Backend Engineer", "Remote - anywhere but India", "", None, None, None),
+        ("Backend Engineer", "Remote - all countries but the US", "", None, None, None),
+        ("Backend Engineer", "Remote (ex-US)", "", None, None, None),
+        ("Backend Engineer", "Remote - minus Germany", "", None, None, None),
+        ("Backend Engineer", "Remote (non-US)", "", None, None, None),
+        ("Backend Engineer", "Remote (US time zones)", "", ["US"], None, None),
+        # Shared US/foreign city names resolve to US when paired with a US state code.
+        ("Backend Engineer", "Cambridge, MA", "", ["US"], ["Cambridge"], None),
+        ("Backend Engineer", "Dublin, CA", "", ["US"], ["Dublin"], None),
+        ("Backend Engineer", "Paris, TX", "", ["US"], ["Paris"], None),
+        ("Backend Engineer", "Melbourne, FL", "", ["US"], ["Melbourne"], None),
+        ("Backend Engineer", "Manchester, NH", "", ["US"], ["Manchester"], None),
+        ("Backend Engineer", "Vancouver, WA", "", ["US"], ["Vancouver"], None),
+        ("Backend Engineer", "Remote - Cambridge, MA", "", ["US"], ["Cambridge"], ["US"]),
+        ("Backend Engineer", "Cambridge, UK", "", ["GB"], ["Cambridge"], None),
         # Non-US cities or workplace labels followed by ", IN" / ", DE" are not US states.
         ("Backend Engineer", "Remote, IN", "", None, None, None),
         ("Backend Engineer", "Remote, DE", "", None, None, None),
@@ -412,6 +444,25 @@ def test_extract_locations_and_eligibility(
         (None, "We offer a $15,000 signing bonus.", None, None, None, None, None),
         (None, "Relocation package of $10,000.", None, None, None, None, None),
         (None, "You will own a $500k cloud budget.", None, None, None, None, None),
+        (None, "Compensation includes a $500/month housing stipend.", None, None, None, None, None),
+        (None, "Compensation includes a $200/month internet stipend.", None, None, None, None, None),
+        (None, "We pay $100/month towards your phone bill.", None, None, None, None, None),
+        (None, "We pay up to $2,000 per month for childcare.", None, None, None, None, None),
+        (None, "You will help firms save $50,000 per year on salary costs.", None, None, None, None, None),
+        (None, "We process salary transfers worth ₹80 crore for small firms.", None, None, None, None, None),
+        (None, "Build payroll tools handling $10M/month in salary payouts.", None, None, None, None, None),
+        (
+            None,
+            "Compensation includes a $500/month housing stipend. Base salary is ₹30 LPA.",
+            3_000_000,
+            3_000_000,
+            "INR",
+            "year",
+            "₹30 LPA",
+        ),
+        (None, "Salary: ₹1.5 lakh in hand per month.", 1_800_000, 1_800_000, "INR", "month", "₹1.5 lakh"),
+        (None, "Stipend: ₹1.5 lakh for a 3 month internship.", None, None, None, None, None),
+        (None, "Stipend: ₹1.5 lakh for 6 months.", None, None, None, None, None),
         (
             None,
             "Salary is $120k/yr. We also give a $15,000 signing bonus.",
@@ -573,6 +624,15 @@ def test_perks_before_salary_with_default_null_fx_keeps_stated_salary() -> None:
         ("We offer visa sponsorship for US roles. We do not offer visa sponsorship for Canada roles.", None),
         ("We offer visa sponsorship for senior roles, though we cannot offer sponsorship for this role.", "no"),
         ("We sponsor work visas, except for contract roles.", None),
+        ("We do not sponsor events or meetups.", None),
+        ("Examplecorp does not sponsor political campaigns.", None),
+        ("We accept no sponsorship from vendors.", None),
+        ("Candidates with or without visa sponsorship needs are welcome to apply.", None),
+        ("No visa sponsorship is required for this role.", None),
+        ("Whether we sponsor visas depends on the role.", None),
+        ("If visa sponsorship is available, we will tell you during the process.", None),
+        ("Visa sponsorship may be available for select roles.", None),
+        ("H-1B sponsorship is not available.", "no"),
         ("Competitive pay and health insurance.", None),
     ],
 )
@@ -654,6 +714,9 @@ def test_description_never_sets_location_or_remote_fields(description: str) -> N
         "1," + ("11," * 60_000),
         "$1," + ("11," * 30_000),
         "from " * 20_000,
+        "x" + (" " * 40_000) + "y",
+        "$ " * 20_000,
+        "visa sponsorship is available not. " * 10_000,
     ],
 )
 def test_extract_rules_linear_time_on_adversarial_inputs(adversarial_text: str) -> None:
@@ -664,9 +727,33 @@ def test_extract_rules_linear_time_on_adversarial_inputs(adversarial_text: str) 
     assert salary.min_inr is None
     assert salary.max_inr is None
 
+    visa_started = time.perf_counter()
+    visa = extract_visa_sponsorship(adversarial_text)
+    visa_elapsed = time.perf_counter() - visa_started
+    assert visa_elapsed < 0.2
+    assert visa is None
+
     started = time.perf_counter()
     fields = extract_rules(title="x", description=adversarial_text, fx=_test_fx())
     elapsed = time.perf_counter() - started
     assert elapsed < 2.0
+    assert fields.salary_min_inr is None
+    assert fields.salary_max_inr is None
+    assert fields.visa_sponsorship is None
+
+
+def test_normalize_and_extract_linear_time_on_u2028_runs() -> None:
+    raw = RawPosting(
+        external_id="syn-u2028",
+        url="https://example.invalid/jobs/u2028",
+        title="SYNTHETIC Engineer",
+        company="Acme Labs",
+        description="x" + ("\u2028" * 15_000) + "y",
+    )
+    started = time.perf_counter()
+    normalized = normalize_posting(raw)
+    fields = extract_rules_from_posting(normalized, fx=_test_fx())
+    elapsed = time.perf_counter() - started
+    assert elapsed < 0.5
     assert fields.salary_min_inr is None
     assert fields.salary_max_inr is None
