@@ -31,6 +31,8 @@ from jobmatch.ingest.dedup import (
     merge_city_lists,
     plan_company_dedup,
     shingle_description,
+    title_key,
+    titles_match,
     write_candidate_pairs_csv,
 )
 from jobmatch.ingest.normalize import normalize_posting
@@ -325,6 +327,42 @@ def test_merge_city_lists_and_plan_company_dedup() -> None:
     }
 
 
+def _titled(posting_id: int, title: str, location: str | None, own_cities: list[str] | None) -> DedupPosting:
+    return DedupPosting(
+        id=posting_id,
+        company_norm="examplecorp",
+        title=title,
+        location_raw=location,
+        url=f"https://example.invalid/{posting_id}",
+        description=_BASE_DESCRIPTION,
+        first_seen_at=datetime(2026, 12, 10, 9, 0, tzinfo=UTC),
+        cities=own_cities,
+    )
+
+
+def test_title_key_ignores_own_place_words_only() -> None:
+    blr = _titled(1, "Backend Engineer - Bengaluru", "Bengaluru, India", ["Bengaluru"])
+    pune = _titled(2, "Backend Engineer (Pune)", "Pune", ["Pune"])
+    plain = _titled(3, "Backend Engineer", "Hyderabad, India", ["Hyderabad"])
+    senior = _titled(4, "Senior Backend Engineer", "Bengaluru, India", ["Bengaluru"])
+    frontend = _titled(5, "Frontend Engineer", "Bengaluru, India", ["Bengaluru"])
+    no_location = _titled(6, "Backend Engineer", None, None)
+    only_place = _titled(7, "Bengaluru", "Bengaluru", ["Bengaluru"])
+    # A city named in the title but not in this posting's own location is part of the title.
+    other_city_in_title = _titled(8, "Backend Engineer Pune", "Bengaluru", ["Bengaluru"])
+
+    assert title_key(blr) == ("backend", "engineer")
+    assert title_key(pune) == ("backend", "engineer")
+    assert titles_match(blr, pune)
+    assert titles_match(blr, plain)
+    assert titles_match(plain, no_location)
+    assert not titles_match(blr, senior)
+    assert not titles_match(blr, frontend)
+    assert title_key(only_place) == ("bengaluru",)
+    assert title_key(other_city_in_title) == ("backend", "engineer", "pune")
+    assert not titles_match(other_city_in_title, plain)
+
+
 # ---------- Postgres integration tests ----------
 
 
@@ -516,6 +554,66 @@ def test_dedup_rejects_pair_passing_minhash_but_failing_embedding_check(
         ([p1, p2],),
     ).fetchall()
     assert rows == [(p1, None), (p2, None)]
+
+
+def test_dedup_rejects_pair_passing_minhash_and_embedding_but_with_different_titles(
+    db_conn: Connection[TupleRow],
+) -> None:
+    t1 = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
+    board = BoardConfig(kind="greenhouse", slug="examplecorp", name="Examplecorp")
+
+    # One shared description and near-identical embeddings (cosine > 0.99): only the titles differ.
+    # The pinned model gives such pairs cosine above 0.98, so the embedding check alone would merge them.
+    backend = _insert_posting_with_embedding(
+        db_conn,
+        board=board,
+        external_id="title-backend",
+        title="Backend Engineer",
+        company="Examplecorp",
+        location="Bengaluru, India",
+        description=_BASE_DESCRIPTION,
+        first_seen_at=t1,
+        vector=_unit_vec(1.0, 0.0),
+    )
+    senior = _insert_posting_with_embedding(
+        db_conn,
+        board=board,
+        external_id="title-senior",
+        title="Senior Backend Engineer",
+        company="Examplecorp",
+        location="Bengaluru, India",
+        description=_BASE_DESCRIPTION,
+        first_seen_at=t1 + timedelta(hours=1),
+        vector=_unit_vec(0.99, 0.05),
+    )
+    # The same role with the city in its title still merges with the first posting.
+    pune = _insert_posting_with_embedding(
+        db_conn,
+        board=board,
+        external_id="title-pune",
+        title="Backend Engineer - Pune",
+        company="Examplecorp",
+        location="Pune, India",
+        description=_BASE_DESCRIPTION,
+        first_seen_at=t1 + timedelta(hours=2),
+        vector=_unit_vec(0.99, 0.05),
+    )
+
+    result = dedup_company(db_conn, company_norm="examplecorp")
+    assert result.candidate_pairs_minhash == 3
+    assert result.rejected_embedding == 0
+    assert result.rejected_title == 2  # senior-backend and senior-pune
+    assert result.verified_pairs == 1
+
+    rows = db_conn.execute(
+        "SELECT id, canonical_id, cities FROM postings WHERE id = ANY(%s) ORDER BY id",
+        ([backend, senior, pune],),
+    ).fetchall()
+    assert rows == [
+        (backend, None, ["Bengaluru", "Pune"]),
+        (senior, None, ["Bengaluru"]),
+        (pune, backend, ["Pune"]),
+    ]
 
 
 def test_dedup_waits_for_missing_embeddings_and_promotes_when_canonical_expires(
@@ -809,6 +907,23 @@ def test_worker_default_registry_handles_dedup_jobs(
         assert p3_row == (p1,)
         assert p1_row == (["Bengaluru", "Hyderabad", "Pune"],)
 
+    # A posting_id job for a canonical row that has since expired still re-deduplicates its
+    # company, so the surviving duplicates are promoted rather than hidden from search.
+    with db_pool.connection() as conn, conn.transaction():
+        conn.execute("UPDATE postings SET status = 'expired' WHERE id = %s", (p1,))
+        expired_job_id = enqueue_job(conn, kind="dedup", dedupe_key="dedup:p1-expired", payload={"posting_id": p1})
+        assert expired_job_id is not None
+
+    assert worker.run_once() == 1
+    with db_pool.connection() as conn:
+        expired_job = get_job(conn, expired_job_id)
+        assert expired_job is not None and expired_job.status == "done"
+        rows = conn.execute(
+            "SELECT id, canonical_id, cities FROM postings WHERE id = ANY(%s) ORDER BY id",
+            ([p2, p3],),
+        ).fetchall()
+        assert rows == [(p2, None, ["Hyderabad", "Pune"]), (p3, p2, ["Pune"])]
+
 
 # ---------- CLI tests ----------
 
@@ -862,6 +977,7 @@ def test_write_candidate_pairs_csv_and_cli_pairs_command(
     res = runner.invoke(app, ["dedup", "pairs", "--sample", "2", "--out", str(out_file)])
     assert res.exit_code == 0, res.output
     assert "Wrote 2 candidate dedup pairs (out of 3 total)" in res.stdout
+    assert "posting_id_a, posting_id_b, is_duplicate" in res.stdout
 
     with out_file.open("r", encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))

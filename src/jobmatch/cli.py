@@ -154,6 +154,11 @@ def dedup_pairs(
         seed=cfg.limits.dedup.seed,
     )
     typer.echo(f"Wrote {written} candidate dedup pairs (out of {total} total) to {out}")
+    typer.echo(
+        "Titles, locations and URLs are for checking only. Copy just "
+        "posting_id_a, posting_id_b, is_duplicate into eval/labels/dedup_pairs.csv: "
+        "the public repo holds ids and labels, never posting text."
+    )
 
 
 @dedup_app.command("precision")
