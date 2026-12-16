@@ -1,6 +1,6 @@
 # Autopilot status
 
-Updated 16/12/2026, 8:10:01 am. 8 of 31 done, 1 blocked.
+Updated 16/12/2026, 8:44:47 am. 8 of 31 done, 1 blocked.
 
 | Task | Phase | What | Status | Notes |
 |---|---|---|---|---|
@@ -11,7 +11,7 @@ Updated 16/12/2026, 8:10:01 am. 8 of 31 done, 1 blocked.
 | T05 | 1 Ingestion | Source adapters: protocol, polite HTTP client, Greenhouse, Ashby and Lever | done | Final check on 5eed95e. autopilot/verify.sh passes (ruff, mypy, migrations, 153 tests). I read the diff and tests against all 7 acceptance lines. The http tests use a real injected clock and assert exact sleeps: 0.75 s and 1.0 s spacing per host, Retry-After of 4 and an HTTP-date giving [4.0, 7.0],  |
 | T06 | 1 Ingestion | Idempotent upsert, source runs and safe expiry | done | Final check on 61483e6. verify.sh passes: ruff, format, mypy strict on 43 files, migrations up/down/up, 178 tests. I read the whole diff since 12fd030 (ingest.sql, upsert.py, expire.py, runs.py, pool.py, the tests, DECISIONS #18-20, WHAT_BROKE). Acceptance tests 1-7 run run_board_ingest against real |
 | T07 | 1 Ingestion | Job queue, worker and daily schedule | done | Final check on 1e8e01a. verify.sh green (215 tests, ruff, mypy, migrations). Checked on a throwaway Postgres beyond the suite: (1) 4 real worker processes drained 1200 jobs, each run exactly once; on the DB-clock path a 16-min lock was reclaimed (attempt 2) and a 14-min one was not. (2) Handler erro |
-| T08 | 1 Ingestion | Rules extractor and field precedence | blocked | agy pre-check: Found two reproducible bugs in src/jobmatch/extraction/rules.py: (1) lines 1109-1116 (_parse_salary_from_text): 'elif prefix_bound in {"from", "starting at"} or has_plus:' is missing 'and raw_v2 is None' (unlike the 'up to' branch right above it). Consequently, bounded ranges introduc |
+| T08 | 1 Ingestion | Rules extractor and field precedence | blocked | verify.sh passes on cdb2c2c (480 tests), config/fx.yaml is unchanged, and the literal acceptance strings work, but the extractor invents and inverts values on ordinary posting text. All reproduced on cdb2c2c; 1-5 also confirmed end to end through extract_and_persist_posting into the postings columns |
 | T09 | 1 Ingestion | ONNX embedder with pinned model files | todo |  |
 | T10 | 1 Ingestion | Deduplication with MinHash and embedding check | todo |  |
 | T11 | 1 Ingestion | Ingest command, boards check, dev seed, and Phase 1 report | todo |  |
