@@ -1,4 +1,4 @@
-.PHONY: up down migrate test check eval eval-test eval-llm bench ingest
+.PHONY: up down migrate models test check eval eval-test eval-llm bench ingest
 
 up:
 	docker compose up -d db
@@ -8,6 +8,9 @@ down:
 
 migrate:
 	uv run alembic upgrade head
+
+models:
+	uv run jobmatch models fetch
 
 test:
 	uv run pytest
