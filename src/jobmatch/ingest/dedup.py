@@ -13,7 +13,7 @@ from datasketch import MinHash, MinHashLSH
 from numpy.typing import NDArray
 from psycopg import Connection
 from psycopg.rows import TupleRow
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from jobmatch.config import DedupConfig, load_limits
 from jobmatch.db.sql import get_query
@@ -21,7 +21,7 @@ from jobmatch.queue.jobs import ClaimedJob
 
 DedupHandler = Callable[[Connection[TupleRow], ClaimedJob], None]
 
-_TOKEN_RE = re.compile(r"[a-z0-9]+(?:[+#][a-z0-9+#]*)*")
+_TOKEN_RE = re.compile(r"[^\W_]+(?:[+#][^\W_+#]*)*")
 _EXACT_MINHASH_PAIRWISE_LIMIT = 500
 _TRUTHY_LABELS = frozenset({"1", "true", "yes", "y", "duplicate", "dup"})
 _FALSY_LABELS = frozenset({"0", "false", "no", "n", "not_duplicate", "distinct"})
@@ -56,6 +56,13 @@ class DedupPosting(BaseModel):
     first_seen_at: datetime
     canonical_id: int | None = None
     cities: list[str] | None = None
+    own_cities: list[str] | None = None
+
+    @model_validator(mode="after")
+    def _default_own_cities(self) -> DedupPosting:
+        if "own_cities" not in self.model_fields_set:
+            self.own_cities = list(self.cities) if self.cities is not None else None
+        return self
 
 
 class CandidatePair(BaseModel):
@@ -316,7 +323,7 @@ def plan_company_dedup(
     postings: Sequence[DedupPosting],
     verified_pairs: Sequence[CandidatePair],
 ) -> tuple[dict[int, int | None], dict[int, list[str] | None]]:
-    """Compute target `canonical_id` for all postings and target `cities` for canonical rows."""
+    """Compute target `canonical_id` and target `cities` for all active postings."""
     if not postings:
         return {}, {}
 
@@ -329,22 +336,39 @@ def plan_company_dedup(
         clusters.setdefault(uf.find(posting.id), []).append(posting)
 
     target_canonical_ids: dict[int, int | None] = {}
-    target_canonical_cities: dict[int, list[str] | None] = {}
+    target_cities: dict[int, list[str] | None] = {}
 
     for members in clusters.values():
         ordered = sorted(members, key=lambda item: (_ensure_utc(item.first_seen_at), item.id))
         canonical = ordered[0]
         target_canonical_ids[canonical.id] = None
-        if len(ordered) > 1:
-            target_canonical_cities[canonical.id] = merge_city_lists([member.cities for member in ordered])
-            for duplicate in ordered[1:]:
-                target_canonical_ids[duplicate.id] = canonical.id
+        target_cities[canonical.id] = merge_city_lists([member.own_cities for member in ordered])
+        for duplicate in ordered[1:]:
+            target_canonical_ids[duplicate.id] = canonical.id
+            target_cities[duplicate.id] = merge_city_lists([duplicate.own_cities])
 
-    return target_canonical_ids, target_canonical_cities
+    return target_canonical_ids, target_cities
+
+
+def _parse_text_array(raw: object) -> list[str] | None:
+    if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
+        return [str(c) for c in raw]
+    return None
 
 
 def _row_to_dedup_posting(row: tuple[object, ...]) -> DedupPosting:
-    posting_id, company_norm, title, location_raw, url, description, first_seen_at, canonical_id, raw_cities = row
+    (
+        posting_id,
+        company_norm,
+        title,
+        location_raw,
+        url,
+        description,
+        first_seen_at,
+        canonical_id,
+        raw_cities,
+        raw_own_cities,
+    ) = row
     if isinstance(posting_id, bool) or not isinstance(posting_id, int):
         raise TypeError(f"Expected int for postings.id, got {type(posting_id).__name__}")
     if not isinstance(first_seen_at, datetime):
@@ -354,9 +378,6 @@ def _row_to_dedup_posting(row: tuple[object, ...]) -> DedupPosting:
         if isinstance(canonical_id, bool) or not isinstance(canonical_id, int):
             raise TypeError(f"Expected int | None for postings.canonical_id, got {type(canonical_id).__name__}")
         resolved_canonical_id = canonical_id
-    cities = (
-        [str(c) for c in raw_cities] if isinstance(raw_cities, Sequence) and not isinstance(raw_cities, str) else None
-    )
     return DedupPosting(
         id=posting_id,
         company_norm=str(company_norm),
@@ -366,14 +387,20 @@ def _row_to_dedup_posting(row: tuple[object, ...]) -> DedupPosting:
         description=str(description),
         first_seen_at=first_seen_at,
         canonical_id=resolved_canonical_id,
-        cities=cities,
+        cities=_parse_text_array(raw_cities),
+        own_cities=_parse_text_array(raw_own_cities),
     )
 
 
-def _fetch_company_postings(conn: Connection[TupleRow], company_norm: str) -> list[DedupPosting]:
+def _fetch_company_postings(
+    conn: Connection[TupleRow],
+    company_norm: str,
+    *,
+    use_llm_cities: bool = False,
+) -> list[DedupPosting]:
     rows = conn.execute(
         get_query("get_active_postings_for_company", "dedup.sql"),
-        {"company_norm": company_norm},
+        {"company_norm": company_norm, "use_llm_cities": use_llm_cities},
     ).fetchall()
     return [_row_to_dedup_posting(row) for row in rows]
 
@@ -405,13 +432,15 @@ def find_company_duplicate_pairs(
     company_norm: str,
     dedup_config: DedupConfig | None = None,
     model_id: int | None = None,
+    use_llm_cities: bool | None = None,
 ) -> tuple[list[DedupPosting], list[CandidatePair], int, int, int]:
     """Scan one company's active postings and return verified duplicate pairs and stage counts."""
     limits = load_limits()
     active_dedup = limits.dedup if dedup_config is None else dedup_config
     active_model_id = limits.embedding.model_id if model_id is None else model_id
+    active_use_llm_cities = limits.extraction.llm_fields_enabled.cities if use_llm_cities is None else use_llm_cities
 
-    postings = _fetch_company_postings(conn, company_norm)
+    postings = _fetch_company_postings(conn, company_norm, use_llm_cities=active_use_llm_cities)
     minhash_candidates = find_minhash_candidates(postings, active_dedup)
     if not minhash_candidates:
         return postings, [], 0, 0, 0
@@ -468,7 +497,7 @@ def dedup_company(
         dedup_config=dedup_config,
         model_id=model_id,
     )
-    target_canonical_ids, target_canonical_cities = plan_company_dedup(postings, verified)
+    target_canonical_ids, target_cities_by_id = plan_company_dedup(postings, verified)
     current_by_id = {posting.id: posting for posting in postings}
 
     canonical_sql = get_query("update_posting_canonical_id", "dedup.sql")
@@ -487,15 +516,14 @@ def dedup_company(
             if updated is not None:
                 canonical_rows_updated += 1
 
-        if posting_id in target_canonical_cities:
-            target_cities = target_canonical_cities[posting_id]
-            if posting.cities != target_cities:
-                updated_cities = conn.execute(
-                    cities_sql,
-                    {"posting_id": posting_id, "cities": target_cities},
-                ).fetchone()
-                if updated_cities is not None:
-                    city_lists_updated += 1
+        target_cities = target_cities_by_id[posting_id]
+        if posting.cities != target_cities:
+            updated_cities = conn.execute(
+                cities_sql,
+                {"posting_id": posting_id, "cities": target_cities},
+            ).fetchone()
+            if updated_cities is not None:
+                city_lists_updated += 1
 
     return DedupCompanyResult(
         company_norm=company_norm,

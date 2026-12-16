@@ -14,11 +14,47 @@ WHERE id = %(posting_id)s
   AND status = 'active';
 
 -- name: get_active_postings_for_company
-SELECT id, company_norm, title, location_raw, url, description, first_seen_at, canonical_id, cities
-FROM postings
-WHERE status = 'active'
-  AND company_norm = %(company_norm)s
-ORDER BY first_seen_at ASC, id ASC;
+SELECT
+    p.id,
+    p.company_norm,
+    p.title,
+    p.location_raw,
+    p.url,
+    p.description,
+    p.first_seen_at,
+    p.canonical_id,
+    p.cities,
+    COALESCE(
+        CASE
+            WHEN %(use_llm_cities)s::boolean THEN (
+                SELECT ARRAY(SELECT jsonb_array_elements_text(pe.fields->'cities'))
+                FROM posting_extractions pe
+                WHERE pe.posting_id = p.id
+                  AND pe.content_hash = p.content_hash
+                  AND pe.extractor <> 'rules-v1'
+                  AND jsonb_typeof(pe.fields->'cities') = 'array'
+                  AND jsonb_array_length(pe.fields->'cities') > 0
+                ORDER BY pe.created_at DESC, pe.extractor DESC
+                LIMIT 1
+            )
+            ELSE NULL
+        END,
+        (
+            SELECT ARRAY(SELECT jsonb_array_elements_text(pe.fields->'cities'))
+            FROM posting_extractions pe
+            WHERE pe.posting_id = p.id
+              AND pe.content_hash = p.content_hash
+              AND pe.extractor = 'rules-v1'
+              AND jsonb_typeof(pe.fields->'cities') = 'array'
+              AND jsonb_array_length(pe.fields->'cities') > 0
+            ORDER BY pe.created_at DESC
+            LIMIT 1
+        )
+    ) AS own_cities
+FROM postings p
+WHERE p.status = 'active'
+  AND p.company_norm = %(company_norm)s
+ORDER BY p.first_seen_at ASC, p.id ASC;
 
 -- name: get_embeddings_for_postings
 SELECT posting_id, embedding::real[]

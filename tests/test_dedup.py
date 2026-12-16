@@ -148,6 +148,12 @@ def test_shingle_description_and_minhash_determinism() -> None:
     # Fallback when fewer tokens than shingle_size.
     assert shingle_description("Python SQL", shingle_size=3) == [b"python", b"sql"]
 
+    # Non-Latin words are tokenized so shared ASCII tokens do not cause false 1.0 MinHash matches.
+    zh_backend = compute_minhash("数据工程师 Python SQL", num_perm=128, shingle_size=3, seed=1)
+    zh_frontend = compute_minhash("前端工程师 Python SQL", num_perm=128, shingle_size=3, seed=1)
+    assert zh_backend is not None and zh_frontend is not None
+    assert zh_backend.jaccard(zh_frontend) == 0.0
+
     m1 = compute_minhash(_BASE_DESCRIPTION, num_perm=128, shingle_size=3, seed=1)
     m2 = compute_minhash(_BASE_DESCRIPTION, num_perm=128, shingle_size=3, seed=1)
     assert m1 is not None and m2 is not None
@@ -256,7 +262,67 @@ def test_merge_city_lists_and_plan_company_dedup() -> None:
     canon_ids, canon_cities = plan_company_dedup([p_late_low_id, p_early_high_id, p_tie_lowest_id], pairs)
     # Earliest first_seen_at (t1) ties between id=2 and id=5 -> lowest id=2 wins.
     assert canon_ids == {2: None, 5: 2, 1: 2}
-    assert canon_cities == {2: ["Pune", "Bengaluru", "Hyderabad"]}
+    assert canon_cities == {
+        2: ["Pune", "Bengaluru", "Hyderabad"],
+        5: ["Bengaluru"],
+        1: ["Hyderabad"],
+    }
+
+    # Stale merged cities on a singleton or demoted canonical are reset from own_cities.
+    demoted_canon = DedupPosting(
+        id=10,
+        company_norm="examplecorp",
+        title="Backend Engineer",
+        url="https://example.invalid/10",
+        description=_BASE_DESCRIPTION,
+        first_seen_at=t2,
+        canonical_id=None,
+        cities=["Hyderabad", "Pune"],
+        own_cities=["Hyderabad"],
+    )
+    new_canon = DedupPosting(
+        id=11,
+        company_norm="examplecorp",
+        title="Backend Engineer",
+        url="https://example.invalid/11",
+        description=_BASE_DESCRIPTION,
+        first_seen_at=t1,
+        canonical_id=None,
+        cities=["Bengaluru"],
+        own_cities=["Bengaluru"],
+    )
+    solo_formerly_merged = DedupPosting(
+        id=12,
+        company_norm="examplecorp",
+        title="Frontend Engineer",
+        url="https://example.invalid/12",
+        description=_BASE_DESCRIPTION,
+        first_seen_at=t1,
+        canonical_id=None,
+        cities=["Chennai", "Mumbai"],
+        own_cities=["Chennai"],
+    )
+    demote_pair = CandidatePair(
+        posting_id_a=10,
+        posting_id_b=11,
+        company_norm="examplecorp",
+        title_a="Backend Engineer",
+        title_b="Backend Engineer",
+        url_a="https://example.invalid/10",
+        url_b="https://example.invalid/11",
+        minhash_jaccard=1.0,
+        cosine_similarity=1.0,
+    )
+    re_canon_ids, re_cities = plan_company_dedup(
+        [demoted_canon, new_canon, solo_formerly_merged],
+        [demote_pair],
+    )
+    assert re_canon_ids == {11: None, 10: 11, 12: None}
+    assert re_cities == {
+        11: ["Bengaluru", "Hyderabad"],
+        10: ["Hyderabad"],
+        12: ["Chennai"],
+    }
 
 
 # ---------- Postgres integration tests ----------
@@ -505,6 +571,165 @@ def test_dedup_waits_for_missing_embeddings_and_promotes_when_canonical_expires(
     assert after_expire.canonical_rows_updated == 1
     row_p2 = db_conn.execute("SELECT canonical_id FROM postings WHERE id = %s", (p2,)).fetchone()
     assert row_p2 == (None,)
+
+
+def test_dedup_drops_city_when_duplicate_expires_or_text_changes(
+    db_conn: Connection[TupleRow],
+) -> None:
+    t1 = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
+    t2 = datetime(2026, 12, 11, 9, 0, tzinfo=UTC)
+    board = BoardConfig(kind="greenhouse", slug="examplecorp", name="Examplecorp")
+
+    p1 = _insert_posting_with_embedding(
+        db_conn,
+        board=board,
+        external_id="unmerge-1",
+        title="Backend Engineer",
+        company="Examplecorp",
+        location="Bengaluru, India",
+        description=_BASE_DESCRIPTION,
+        first_seen_at=t1,
+        vector=_unit_vec(1.0, 0.0),
+    )
+    p2 = _insert_posting_with_embedding(
+        db_conn,
+        board=board,
+        external_id="unmerge-2",
+        title="Backend Engineer",
+        company="Examplecorp",
+        location="Hyderabad, India",
+        description=_BASE_DESCRIPTION,
+        first_seen_at=t2,
+        vector=_unit_vec(1.0, 0.0),
+    )
+
+    first = dedup_company(db_conn, company_norm="examplecorp")
+    assert first.canonical_rows_updated == 1
+    assert first.city_lists_updated == 1
+    assert db_conn.execute("SELECT cities FROM postings WHERE id = %s", (p1,)).fetchone() == (
+        ["Bengaluru", "Hyderabad"],
+    )
+
+    # Duplicate expires -> canonical must drop Hyderabad on the next dedup pass.
+    db_conn.execute("UPDATE postings SET status = 'expired' WHERE id = %s", (p2,))
+    after_expire = dedup_company(db_conn, company_norm="examplecorp")
+    assert after_expire.city_lists_updated == 1
+    assert db_conn.execute("SELECT canonical_id, cities FROM postings WHERE id = %s", (p1,)).fetchone() == (
+        None,
+        ["Bengaluru"],
+    )
+    assert dedup_company(db_conn, company_norm="examplecorp").city_lists_updated == 0
+
+    # Reactivate p2 -> merges again.
+    db_conn.execute("UPDATE postings SET status = 'active' WHERE id = %s", (p2,))
+    re_merged = dedup_company(db_conn, company_norm="examplecorp")
+    assert re_merged.canonical_rows_updated == 0  # p2 still had canonical_id = p1
+    assert re_merged.city_lists_updated == 1
+    assert db_conn.execute("SELECT cities FROM postings WHERE id = %s", (p1,)).fetchone() == (
+        ["Bengaluru", "Hyderabad"],
+    )
+
+    # Change p2's description and embedding so it no longer matches p1 -> un-merges and drops Hyderabad.
+    new_desc = (
+        "SYNTHETIC Brand new mobile iOS and SwiftUI engineer role building consumer camera filters "
+        "and Metal shaders in Hyderabad."
+    )
+    _insert_posting_with_embedding(
+        db_conn,
+        board=board,
+        external_id="unmerge-2",
+        title="iOS Engineer",
+        company="Examplecorp",
+        location="Hyderabad, India",
+        description=new_desc,
+        first_seen_at=t2,
+        vector=_unit_vec(0.0, 1.0),
+    )
+    after_edit = dedup_company(db_conn, company_norm="examplecorp")
+    assert after_edit.canonical_rows_updated == 1
+    assert after_edit.city_lists_updated == 1
+    assert db_conn.execute(
+        "SELECT id, canonical_id, cities FROM postings WHERE id = ANY(%s) ORDER BY id",
+        ([p1, p2],),
+    ).fetchall() == [
+        (p1, None, ["Bengaluru"]),
+        (p2, None, ["Hyderabad"]),
+    ]
+
+
+def test_dedup_resets_cities_when_canonical_changes_and_on_repromotion(
+    db_conn: Connection[TupleRow],
+) -> None:
+    t_early = datetime(2026, 12, 9, 9, 0, tzinfo=UTC)
+    t_mid = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
+    t_late = datetime(2026, 12, 11, 9, 0, tzinfo=UTC)
+    board = BoardConfig(kind="greenhouse", slug="examplecorp", name="Examplecorp")
+
+    p_mid = _insert_posting_with_embedding(
+        db_conn,
+        board=board,
+        external_id="shift-mid",
+        title="Platform Engineer",
+        company="Examplecorp",
+        location="Hyderabad, India",
+        description=_BASE_DESCRIPTION,
+        first_seen_at=t_mid,
+        vector=_unit_vec(1.0, 0.0),
+    )
+    p_late = _insert_posting_with_embedding(
+        db_conn,
+        board=board,
+        external_id="shift-late",
+        title="Platform Engineer",
+        company="Examplecorp",
+        location="Pune, India",
+        description=_BASE_DESCRIPTION,
+        first_seen_at=t_late,
+        vector=_unit_vec(1.0, 0.0),
+    )
+
+    dedup_company(db_conn, company_norm="examplecorp")
+    assert db_conn.execute(
+        "SELECT id, canonical_id, cities FROM postings WHERE id = ANY(%s) ORDER BY id",
+        ([p_mid, p_late],),
+    ).fetchall() == [
+        (p_mid, None, ["Hyderabad", "Pune"]),
+        (p_late, p_mid, ["Pune"]),
+    ]
+
+    # Earlier-seen posting arrives and takes over as canonical: p_mid must drop Pune and get its own city back.
+    p_early = _insert_posting_with_embedding(
+        db_conn,
+        board=board,
+        external_id="shift-early",
+        title="Platform Engineer",
+        company="Examplecorp",
+        location="Bengaluru, India",
+        description=_BASE_DESCRIPTION,
+        first_seen_at=t_early,
+        vector=_unit_vec(1.0, 0.0),
+    )
+    shift = dedup_company(db_conn, company_norm="examplecorp")
+    assert shift.canonical_rows_updated == 2
+    assert shift.city_lists_updated == 2
+    assert db_conn.execute(
+        "SELECT id, canonical_id, cities FROM postings WHERE id = ANY(%s) ORDER BY id",
+        ([p_mid, p_late, p_early],),
+    ).fetchall() == [
+        (p_mid, p_early, ["Hyderabad"]),
+        (p_late, p_early, ["Pune"]),
+        (p_early, None, ["Bengaluru", "Hyderabad", "Pune"]),
+    ]
+
+    # Expire p_early and p_late -> p_mid is promoted again, keeping only its own city.
+    db_conn.execute("UPDATE postings SET status = 'expired' WHERE id = ANY(%s)", ([p_early, p_late],))
+    repromoted = dedup_company(db_conn, company_norm="examplecorp")
+    assert repromoted.canonical_rows_updated == 1
+    assert repromoted.city_lists_updated == 0
+    assert db_conn.execute("SELECT canonical_id, cities FROM postings WHERE id = %s", (p_mid,)).fetchone() == (
+        None,
+        ["Hyderabad"],
+    )
 
 
 def test_worker_default_registry_handles_dedup_jobs(
