@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from jobmatch.config import FxConfig
 from jobmatch.extraction.rules import (
     EMEA_COUNTRIES,
-    EU_COUNTRIES,
     extract_locations,
     extract_min_years,
     extract_remote_type,
@@ -102,7 +103,12 @@ def test_extract_role_family(title: str, expected: str | None) -> None:
         ("Eng. Manager", "", "manager"),
         ("Eng. Mgr", "", "manager"),
         ("Associate Director of Engineering", "", "manager"),
-        ("Software Engineer", "Level: Senior", "senior"),
+        ("Chief of Staff", "", None),
+        ("Staff Accountant", "", None),
+        ("Member of Technical Staff", "", None),
+        ("Assistant to the Director", "", None),
+        ("Executive Assistant to VP", "", None),
+        ("Software Engineer", "Level: Senior", None),
         ("Software Engineer", "Build APIs in Python.", None),
     ],
 )
@@ -119,6 +125,13 @@ def test_extract_seniority(title: str, description: str, expected: str | None) -
         ("Entry SWE", "0-2 years of industry experience.", 0),
         ("Senior SWE", "Minimum 6 years of backend experience. 8 years preferred.", 6),
         ("Staff SWE", "7+ years of distributed systems experience and 2+ years with SQL.", 7),
+        ("SWE", "3+ years of experience with Python.", 3),
+        ("SWE", "You bring at least 4 years of Go experience.", 4),
+        ("SWE", "You have 5+ years of backend experience and must have 2+ years of Python experience.", 2),
+        ("SWE", "Our founders have 20+ years of experience in fintech. Freshers welcome.", None),
+        ("SWE", "Join a team with 15+ years of combined experience.", None),
+        ("SWE", "With 12 years of industry experience, Acme Labs leads.", None),
+        ("SWE", "With 12+ years of industry experience, Acme Labs leads.", None),
         ("SWE", "Founded 10 years ago with 4-year vesting and 4 year degree.", None),
         ("SWE", "Great benefits and collaborative culture.", None),
     ],
@@ -131,9 +144,16 @@ def test_extract_min_years(title: str, description: str, expected: int | None) -
     ("title", "location_raw", "description", "expected"),
     [
         ("SWE", "Remote (US only)", "", "remote"),
-        ("SWE", "Bengaluru, India", "Hybrid work model (3 days in office).", "hybrid"),
+        ("SWE", "Hybrid - Bengaluru, India", "", "hybrid"),
         ("SWE (On-site)", "Bengaluru, India", "", "onsite"),
-        ("SWE", "London, UK", "This is not a remote role.", "onsite"),
+        ("SWE", "Not remote - London, UK", "", "onsite"),
+        ("SWE", "Bengaluru, India", "Hybrid work model (3 days in office).", None),
+        ("SWE", "London, UK", "This is not a remote role.", None),
+        ("SWE", "Bengaluru, India", "Office role in Bengaluru. Perk: work from anywhere for 4 weeks a year.", None),
+        ("SWE", "New York, NY", "Onsite in New York. We do not offer work from anywhere.", None),
+        ("SWE", None, "Remote, open to candidates in India", None),
+        ("SWE", None, "not open to candidates in India", None),
+        ("SWE", None, "Perk: work from anywhere for 4 weeks a year", None),
         ("SWE", "Bengaluru, India", "We have an on-site gym and cafeteria.", None),
         ("SWE", "Remote-friendly", "Collaborate with remote teams.", None),
         ("SWE", None, "Join our growing engineering team.", None),
@@ -154,28 +174,64 @@ def test_extract_remote_type(title: str, location_raw: str | None, description: 
         ("Backend Engineer", "Flexible location", "Distributed team collaborating globally.", None, None, None),
         ("Backend Engineer", "Bangalore, India; Hyderabad, India", "", ["IN"], ["Bengaluru", "Hyderabad"], None),
         ("Backend Engineer", "San Francisco, CA", "", ["US"], ["San Francisco"], None),
+        ("Backend Engineer", "Albuquerque, New Mexico", "", ["US"], None, None),
+        ("Backend Engineer", "Boston, New England", "", ["US"], ["Boston"], None),
+        ("Backend Engineer", "Belfast, Northern Ireland", "", ["GB"], None, None),
+        ("Backend Engineer", None, "Build services at our office.", None, None, None),
+        # The description never sets countries, cities, or eligible_countries.
+        ("Backend Engineer", None, "Remote, open to candidates in India", None, None, None),
+        ("Backend Engineer", None, "not open to candidates in India", None, None, None),
+        ("Backend Engineer", None, "Perk: work from anywhere for 4 weeks a year", None, None, None),
         (
             "Backend Engineer",
             "London, UK",
             "Open to candidates in Germany and France.",
             ["GB"],
             ["London"],
-            ["DE", "FR"],
+            None,
         ),
-        ("Backend Engineer", None, "Build services at our office.", None, None, None),
-        # "Anywhere" followed by a place is a restriction to that place, not worldwide.
-        ("SWE", "Remote", "Work from anywhere in the US.", None, None, ["US"]),
-        ("SWE", "Remote", "Work from anywhere in India.", None, None, ["IN"]),
-        ("SWE", "Remote", "Work from anywhere in the U.S.", None, None, ["US"]),
-        ("SWE", "Remote", "Work remotely from anywhere in the EU.", None, None, list(EU_COUNTRIES)),
+        (
+            "Backend Engineer",
+            "Remote",
+            "This remote role is not open to candidates in India.",
+            None,
+            None,
+            None,
+        ),
+        (
+            "Backend Engineer",
+            "Remote",
+            "Unfortunately this role is not open to candidates from Germany or France.",
+            None,
+            None,
+            None,
+        ),
+        (
+            "Backend Engineer",
+            "Remote",
+            "Candidates who are not authorized to work in India are welcome.",
+            None,
+            None,
+            None,
+        ),
+        (
+            "Backend Engineer",
+            "New York, NY",
+            "Onsite in New York. We do not offer work from anywhere.",
+            ["US"],
+            ["New York"],
+            None,
+        ),
+        (
+            "Backend Engineer",
+            "Bengaluru, India",
+            "Office role in Bengaluru. Perk: work from anywhere for 4 weeks a year.",
+            ["IN"],
+            ["Bengaluru"],
+            None,
+        ),
         ("SWE", "Remote, anywhere in the US", "", ["US"], None, ["US"]),
-        ("SWE", "Remote", "Work from anywhere in the world.", None, None, ["*"]),
-        ("SWE", None, "You can work from anywhere.", None, None, ["*"]),
-        # A scope that names no place, or travel rather than residence, stays unknown.
-        ("SWE", "Remote", "Work from anywhere in our timezone.", None, None, None),
-        ("SWE", "Remote", "You may travel anywhere in India occasionally.", None, None, None),
-        # Dots inside "U.S." do not end the eligibility clause.
-        ("SWE", "Remote", "Must be located in the U.S. or Canada.", None, None, ["US", "CA"]),
+        ("SWE", "Remote, anywhere in the world", "", None, None, ["*"]),
         # The remote segment of a title is read together with the segments after it (including segment 0).
         ("Backend Engineer - Remote - India", None, "", ["IN"], None, ["IN"]),
         ("Senior Engineer - Platform - Remote - EMEA", None, "", None, None, list(EMEA_COUNTRIES)),
@@ -183,21 +239,13 @@ def test_extract_remote_type(title: str, location_raw: str | None, description: 
         ("Remote (US only) - Backend Engineer", None, "", ["US"], None, ["US"]),
         ("Remote Backend Engineer - India", None, "", ["IN"], None, ["IN"]),
         ("Remote, EMEA", None, "", None, None, list(EMEA_COUNTRIES)),
-        # Exclusions and negated scopes must stay unknown (or subtract from a positive region), never invert.
+        # Exclusions and negated scopes in location/title stay unknown.
         ("Backend Engineer", "Remote (outside the US)", "", None, None, None),
         ("Backend Engineer", "Remote - excluding India", "", None, None, None),
         ("Backend Engineer", "Remote (except Germany)", "", None, None, None),
         ("Backend Engineer", "Remote, not US", "", None, None, None),
-        ("Backend Engineer", "Remote", "Remote, but not in India.", None, None, None),
-        ("Backend Engineer", "Remote", "Work from anywhere outside the US.", None, None, None),
-        (
-            "Backend Engineer",
-            "Remote (EMEA, excluding Germany)",
-            "",
-            None,
-            None,
-            [c for c in EMEA_COUNTRIES if c != "DE"],
-        ),
+        ("Backend Engineer", "Remote (EMEA, excluding Germany)", "", None, None, None),
+        ("Backend Engineer", "Remote (Global, excluding India)", "", None, None, None),
         # Non-US cities or workplace labels followed by ", IN" / ", DE" are not US states.
         ("Backend Engineer", "Remote, IN", "", None, None, None),
         ("Backend Engineer", "Remote, DE", "", None, None, None),
@@ -223,6 +271,7 @@ def test_extract_locations_and_eligibility(
     ("pay", "description", "exp_min", "exp_max", "exp_currency", "exp_period", "exp_text"),
     [
         (None, "Compensation: ₹12-18 LPA plus equity.", 1_200_000, 1_800_000, "INR", "year", "₹12-18 LPA"),
+        ("₹12-18 LPA", "", 1_200_000, 1_800_000, "INR", "year", "₹12-18 LPA"),
         (
             None,
             "Salary range is $120k–$150k/yr depending on level.",
@@ -232,7 +281,9 @@ def test_extract_locations_and_eligibility(
             "year",
             "$120k–$150k/yr",
         ),
+        ("$120k–$150k/yr", "", 10_200_000, 12_750_000, "USD", "year", "$120k–$150k/yr"),
         (None, "Contract rate: €45/hour.", 8_611_200, 8_611_200, "EUR", "hour", "€45/hour"),
+        ("€45/hour", "", 8_611_200, 8_611_200, "EUR", "hour", "€45/hour"),
         (
             None,
             "Annual CTC: 18,00,000 INR per annum.",
@@ -242,6 +293,10 @@ def test_extract_locations_and_eligibility(
             "year",
             "18,00,000 INR per annum",
         ),
+        ("18,00,000 INR per annum", "", 1_800_000, 1_800_000, "INR", "year", "18,00,000 INR per annum"),
+        ("Salary: ₹18 lakhs", "", 1_800_000, 1_800_000, "INR", "year", "₹18 lakhs"),
+        (None, "CTC is ₹1.2 crore.", 12_000_000, 12_000_000, "INR", "year", "₹1.2 crore"),
+        (None, "Internship stipend: ₹25,000/month.", 300_000, 300_000, "INR", "month", "₹25,000/month"),
         ("USD 120000 - 150000 (Year)", "", 10_200_000, 12_750_000, "USD", "year", "USD 120000 - 150000 (Year)"),
         ("USD up to 150000 (Year)", "", None, 12_750_000, "USD", "year", "USD up to 150000 (Year)"),
         # Ashby & Lever adapter interval formats ("1 MONTH", "1 HOUR", "per-week-salary", etc.).
@@ -284,21 +339,23 @@ def test_extract_locations_and_eligibility(
             "$120,000 - $150,000 CAD per year",
         ),
         (None, "Compensation: $180,000 AUD per year", 9_900_000, 9_900_000, "AUD", "year", "$180,000 AUD per year"),
-        (None, "Pay: $90k-$110k SGD", None, None, "SGD", "year", "$90k-$110k SGD"),
-        (None, "Salary: $120k CAD", 7_440_000, 7_440_000, "CAD", "year", "$120k CAD"),
+        (None, "Pay: $90k-$110k/yr SGD", None, None, "SGD", "year", "$90k-$110k/yr SGD"),
+        (None, "Salary: $120k/yr CAD", 7_440_000, 7_440_000, "CAD", "year", "$120k/yr CAD"),
         # A currency code written apart from "$", or in parentheses, is not read as USD.
         (None, "Salary: CAD $120k - $150k/yr", 7_440_000, 9_300_000, "CAD", "year", "CAD $120k - $150k/yr"),
         (None, "Salary: AUD $90,000/yr", 4_950_000, 4_950_000, "AUD", "year", "AUD $90,000/yr"),
         (None, "Salary: SGD $120,000/yr", None, None, "SGD", "year", "SGD $120,000/yr"),
         (
             None,
-            "Salary: $90,000 - $120,000 (CAD)",
+            "Salary: $90,000 - $120,000/yr (CAD)",
             5_580_000,
             7_440_000,
             "CAD",
             "year",
-            "$90,000 - $120,000 (CAD)",
+            "$90,000 - $120,000/yr (CAD)",
         ),
+        ("$120,000 CAD per year", "", 7_440_000, 7_440_000, "CAD", "year", "$120,000 CAD per year"),
+        (None, "Salary: $120,000 CAD per year", 7_440_000, 7_440_000, "CAD", "year", "$120,000 CAD per year"),
         (None, "Salary: $120k (USD) per year", 10_200_000, 10_200_000, "USD", "year", "$120k (USD) per year"),
         (None, "Salary: USD $120k/yr", 10_200_000, 10_200_000, "USD", "year", "USD $120k/yr"),
         (None, "Salary: NZ$100k/yr", None, None, "NZD", "year", "NZ$100k/yr"),
@@ -327,7 +384,29 @@ def test_extract_locations_and_eligibility(
         # Hostile non-finite or implausible numbers give unknown bounds without crashing.
         (None, "Salary: $" + "9" * 400 + " per year", None, None, None, None, None),
         (None, "Salary: $99999999999999999999 per year", None, None, None, None, None),
-        # Non-pay monetary amounts without period or salary cue stay unknown.
+        (None, "Salary: $0 per year", None, None, None, None, None),
+        (None, "Salary: $1 per year", None, None, None, None, None),
+        # No period or no salary cue in description gives unknown (no big-number annual fallback).
+        (None, "Compensation: $140,000", None, None, None, None, None),
+        (None, "Salary: $120k CAD", None, None, None, None, None),
+        (None, "Pay: $90k-$110k SGD", None, None, None, None, None),
+        (None, "We offer $120k–$150k/yr.", None, None, None, None, None),
+        (None, "Salary is competitive. We charge clients $99/month.", None, None, None, None, None),
+        # Non-pay monetary amounts (even with explicit period) stay unknown.
+        (None, "You will manage an ad spend of $20,000 per month.", None, None, None, None, None),
+        (None, "We process $5,000 per day in refunds.", None, None, None, None, None),
+        (None, "We charge clients $99/month.", None, None, None, None, None),
+        (None, "Lunch is covered up to $15 per day.", None, None, None, None, None),
+        (None, "Perks: gym worth $50/month. Salary: ₹30 LPA.", 3_000_000, 3_000_000, "INR", "year", "₹30 LPA"),
+        (
+            None,
+            "Perks: gym membership worth $50/month. Salary: ₹30 LPA.",
+            3_000_000,
+            3_000_000,
+            "INR",
+            "year",
+            "₹30 LPA",
+        ),
         (None, "We process $50M in payments for small shops.", None, None, None, None, None),
         (None, "We are backed by a $25M seed round.", None, None, None, None, None),
         (None, "We offer a $15,000 signing bonus.", None, None, None, None, None),
@@ -342,7 +421,6 @@ def test_extract_locations_and_eligibility(
             "year",
             "$120k/yr",
         ),
-        (None, "Compensation: $140,000", 11_900_000, 11_900_000, "USD", "year", "$140,000"),
         # Null FX rate (SGD is null in _test_fx) keeps original text and returns unknown bounds.
         (None, "Pay: SGD 120,000/yr", None, None, "SGD", "year", "SGD 120,000/yr"),
         # Nearby non-salary clauses do not drop real salaries.
@@ -366,7 +444,7 @@ def test_extract_locations_and_eligibility(
         ),
         (
             None,
-            "We offer $120k–$150k/yr plus $2k/yr learning allowance.",
+            "We offer a salary of $120k–$150k/yr plus $2k/yr learning allowance.",
             10_200_000,
             12_750_000,
             "USD",
@@ -423,7 +501,7 @@ def test_extract_locations_and_eligibility(
         (None, "Compensation from ₹12 LPA.", 1_200_000, None, "INR", "year", "from ₹12 LPA"),
         # Non-salary amounts and missing numbers stay unknown.
         (None, "We raised $100M Series C funding and serve 50k users.", None, None, None, None, None),
-        (None, "Stipend: $500/month stipend plus $1,000 home office allowance.", None, None, None, None, None),
+        (None, "Home office allowance: $500/month plus $1,000 equipment budget.", None, None, None, None, None),
         (None, "401(k) match up to $5,000/yr.", None, None, None, None, None),
         (None, "Competitive salary and benefits.", None, None, None, None, None),
     ],
@@ -459,16 +537,24 @@ def test_extract_salary_with_default_null_fx_returns_unknown_inr_but_keeps_text(
     assert inr_salary.original_text == "₹12-18 LPA"
 
     for text, exp_curr in (
-        ("$120,000 - $150,000 CAD per year", "CAD"),
-        ("$180,000 AUD per year", "AUD"),
-        ("Pay: $90k-$110k SGD", "SGD"),
-        ("Salary: $120k CAD", "CAD"),
+        ("Salary: $120,000 - $150,000 CAD per year", "CAD"),
+        ("Compensation: $180,000 AUD per year", "AUD"),
+        ("Pay: $90k-$110k/yr SGD", "SGD"),
+        ("Salary: $120k/yr CAD", "CAD"),
     ):
         extracted = extract_salary(None, "Engineer", text)
         assert extracted.min_inr is None
         assert extracted.max_inr is None
         assert extracted.currency == exp_curr
         assert extracted.original_text is not None
+
+
+def test_perks_before_salary_with_default_null_fx_keeps_stated_salary() -> None:
+    extracted = extract_salary(None, "Engineer", "Perks: gym membership worth $50/month. Salary: ₹30 LPA.")
+    assert extracted.min_inr == 3_000_000
+    assert extracted.max_inr == 3_000_000
+    assert extracted.currency == "INR"
+    assert extracted.original_text == "₹30 LPA"
 
 
 @pytest.mark.parametrize(
@@ -484,6 +570,9 @@ def test_extract_salary_with_default_null_fx_returns_unknown_inr_but_keeps_text(
         ("This company never offers visa sponsorship.", "no"),
         ("Do we offer visa sponsorship? No.", None),
         ("We regretfully decline to offer visa sponsorship.", None),
+        ("We offer visa sponsorship for US roles. We do not offer visa sponsorship for Canada roles.", None),
+        ("We offer visa sponsorship for senior roles, though we cannot offer sponsorship for this role.", "no"),
+        ("We sponsor work visas, except for contract roles.", None),
         ("Competitive pay and health insurance.", None),
     ],
 )
@@ -541,3 +630,43 @@ def test_extract_rules_all_unknown_posting() -> None:
     assert fields.salary_text is None
     assert fields.visa_sponsorship is None
     assert fields.skills == []
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Remote, open to candidates in India.",
+        "This role is not open to candidates in India.",
+        "Perk: work from anywhere for 4 weeks a year.",
+    ],
+)
+def test_description_never_sets_location_or_remote_fields(description: str) -> None:
+    fields = extract_rules(title="Backend Engineer", location_raw=None, description=description, fx=_test_fx())
+    assert fields.remote_type is None
+    assert fields.countries is None
+    assert fields.cities is None
+    assert fields.eligible_countries is None
+
+
+@pytest.mark.parametrize(
+    "adversarial_text",
+    [
+        "1," + ("11," * 60_000),
+        "$1," + ("11," * 30_000),
+        "from " * 20_000,
+    ],
+)
+def test_extract_rules_linear_time_on_adversarial_inputs(adversarial_text: str) -> None:
+    salary_started = time.perf_counter()
+    salary = extract_salary(None, "x", adversarial_text, fx=_test_fx())
+    salary_elapsed = time.perf_counter() - salary_started
+    assert salary_elapsed < 0.2
+    assert salary.min_inr is None
+    assert salary.max_inr is None
+
+    started = time.perf_counter()
+    fields = extract_rules(title="x", description=adversarial_text, fx=_test_fx())
+    elapsed = time.perf_counter() - started
+    assert elapsed < 2.0
+    assert fields.salary_min_inr is None
+    assert fields.salary_max_inr is None

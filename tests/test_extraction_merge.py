@@ -571,3 +571,69 @@ def test_extract_and_persist_ashby_monthly_and_hostile_salary_postgres(
                 (hostile_upsert.posting_id,),
             ).fetchone()
             assert row == (None, None)
+
+
+def test_cautious_rules_do_not_invent_columns_end_to_end_postgres(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+) -> None:
+    postings = [
+        RawPosting(
+            external_id="syn-cautious-1",
+            url="https://example.invalid/jobs/cautious-1",
+            title="SYNTHETIC Chief of Staff",
+            company="Acme Labs",
+            location="Albuquerque, New Mexico",
+            description=(
+                "Our founders have 20+ years of experience in fintech. Freshers welcome. "
+                "This remote role is not open to candidates in India. "
+                "You will manage an ad spend of $20,000 per month. "
+                "Perks: gym membership worth $50/month. Salary: ₹30 LPA. "
+                "We take swift action on customer feedback."
+            ),
+            source_kind="greenhouse",
+        ),
+        RawPosting(
+            external_id="syn-cautious-2",
+            url="https://example.invalid/jobs/cautious-2",
+            title="SYNTHETIC Backend Engineer",
+            company="Acme Labs",
+            location="Bengaluru, India",
+            description=(
+                "Office role in Bengaluru. Perk: work from anywhere for 4 weeks a year. "
+                "Join a team with 15+ years of combined experience. "
+                "3+ years of experience with Python. "
+                "We do not currently offer visa sponsorship."
+            ),
+            source_kind="greenhouse",
+        ),
+    ]
+    board = BoardConfig(kind="greenhouse", slug="acmelabs", name="Acme Labs")
+    with db_pool.connection() as conn, conn.transaction():
+        source_id = ensure_source(conn, board)
+
+        p1_norm = normalize_posting(postings[0])
+        p1_upsert = upsert_posting(conn, source_id, p1_norm)
+        extract_and_persist_posting(conn, posting_id=p1_upsert.posting_id, posting=p1_norm, fx=_test_fx())
+        row1 = conn.execute(
+            """
+            SELECT seniority, min_years, remote_type, countries, eligible_countries,
+                   salary_min_inr, salary_max_inr, skills
+            FROM postings
+            WHERE id = %s
+            """,
+            (p1_upsert.posting_id,),
+        ).fetchone()
+        assert row1 == (None, None, None, ["US"], None, 3_000_000, 3_000_000, [])
+
+        p2_norm = normalize_posting(postings[1])
+        p2_upsert = upsert_posting(conn, source_id, p2_norm)
+        extract_and_persist_posting(conn, posting_id=p2_upsert.posting_id, posting=p2_norm, fx=_test_fx())
+        row2 = conn.execute(
+            """
+            SELECT min_years, remote_type, countries, cities, eligible_countries, visa_sponsorship, skills
+            FROM postings
+            WHERE id = %s
+            """,
+            (p2_upsert.posting_id,),
+        ).fetchone()
+        assert row2 == (3, None, ["IN"], ["Bengaluru"], None, "no", ["python"])

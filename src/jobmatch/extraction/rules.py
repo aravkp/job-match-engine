@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import math
 import re
+from functools import lru_cache
 
-from jobmatch.config import FxConfig, load_fx
+from jobmatch.config import ExtractionConfig, FxConfig, load_fx, load_limits
 from jobmatch.extraction.skills import extract_skills
 from jobmatch.models.extraction import (
     ExtractedFields,
@@ -14,6 +15,12 @@ from jobmatch.models.extraction import (
     VisaSponsorship,
 )
 from jobmatch.models.posting import NormalizedPosting, RawPosting, RemoteType
+
+
+@lru_cache(maxsize=1)
+def _default_extraction_config() -> ExtractionConfig:
+    return load_limits().extraction
+
 
 # Standard ISO 3166-1 alpha-2 regional sets for remote eligibility.
 EU_COUNTRIES: tuple[str, ...] = (
@@ -336,7 +343,9 @@ _SENIORITY_RULES: tuple[tuple[Seniority, re.Pattern[str]], ...] = (
     (
         "staff_plus",
         re.compile(
-            r"\b(?:staff|principal|distinguished|fellow|solutions?\s+architect|"
+            r"\b(?:(?<!of\s)(?<!technical\s)staff"
+            r"(?!\s+(?:accountant|assistant|coordinator|nurse|recruiter|member|writer|attorney|counsel|ing\b))|"
+            r"principal|distinguished|fellow|solutions?\s+architect|"
             r"software\s+architect|enterprise\s+architect|l6|l7|ic5|ic6)\b",
             re.IGNORECASE,
         ),
@@ -369,22 +378,20 @@ _SENIORITY_RULES: tuple[tuple[Seniority, re.Pattern[str]], ...] = (
         ),
     ),
 )
-_DESC_SENIORITY_LINE_RE = re.compile(
-    r"(?:^|\n)\s*(?:seniority|level|career\s+level)\s*[:\-]\s*([^\n]+)",
+_SENIORITY_ASSISTANT_TO_RE = re.compile(
+    r"\b(?:assistant|aide)\s+to\b",
     re.IGNORECASE,
 )
 
 
 def extract_seniority(title: str, description: str = "") -> Seniority | None:
-    """Extract seniority level from title or explicit metadata lines; never guess."""
+    """Extract seniority level strictly from the posting title; return None if unclear."""
+    _ = description
+    if _SENIORITY_ASSISTANT_TO_RE.search(title):
+        return None
     for level, pattern in _SENIORITY_RULES:
         if pattern.search(title):
             return level
-    for match in _DESC_SENIORITY_LINE_RE.finditer(description):
-        line_val = match.group(1)
-        for level, pattern in _SENIORITY_RULES:
-            if pattern.search(line_val):
-                return level
     return None
 
 
@@ -394,13 +401,34 @@ _EXP_PREFERRED_TAIL_RE = re.compile(
     r"(?:\bis\s+(?:a\s+)?(?:plus|bonus|preferred)|preferred|nice\s+to\s+have|desired)\b",
     re.IGNORECASE,
 )
-_EXP_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(
-        r"(?:minimum(?:\s+of)?|min\.?|at\s+least|requires?|requiring|with)\s+"
-        r"(\d{1,2})\s*(?:\+|plus)?\s*(?:(?:-|to|–|—)\s*(\d{1,2})\s*)?(?:years?|yrs?)"
-        r"(?:\s+of)?(?:\s+[A-Za-z0-9+#./-]+){0,5}\s+experience\b",
-        re.IGNORECASE,
-    ),
+_EXP_COMPANY_RE = re.compile(
+    r"\b(?:our|ours|we've|we\s+have|team|teams|founders?|co-?founders?|company|companies|"
+    r"organization|firm|agency|studio|combined|collective(?:ly)?|between\s+us|founded|established)\b",
+    re.IGNORECASE,
+)
+_EXP_CANDIDATE_CUE_RE = re.compile(
+    r"\b(?:you\s+have|you\s+bring|you\s+possess|your|requires?|required|requiring|require|"
+    r"minimum(?:\s+of)?|min\.?|at\s+least|must\s+have|candidates?\s+(?:must|should|with)|"
+    r"looking\s+for|seeking|qualifications?|requirements?)\b",
+    re.IGNORECASE,
+)
+_EXP_NON_REQ_PREFIX_RE = re.compile(
+    r"\b(?:with|have|has|having|had|over|after|than|nearly|almost|around|about|roughly|approximately)\s+$",
+    re.IGNORECASE,
+)
+_EXP_CUED_PATTERN = re.compile(
+    r"\b(?:minimum(?:\s+of)?|min\.?|at\s+least|requires?|requiring|require|must\s+have|"
+    r"you\s+have|you\s+bring)\s+"
+    r"(\d{1,2})\s*(?:\+|plus)?\s*(?:(?:-|to|–|—)\s*(\d{1,2})\s*)?(?:years?|yrs?)"
+    r"(?:\s+of)?(?:\s+[A-Za-z0-9+#./-]+){0,5}\s+experience\b",
+    re.IGNORECASE,
+)
+_EXP_COLON_PATTERN = re.compile(
+    r"\b(?:minimum\s+)?(?:years\s+of\s+)?experience\s*[:\-]\s*"
+    r"(\d{1,2})(?:\s*(?:\+|(?:-|to|–|—)\s*(\d{1,2})))?\s*(?:years?|yrs?)\b",
+    re.IGNORECASE,
+)
+_EXP_BARE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
         r"(\d{1,2})\s*(?:\+|plus)\s*(?:years?|yrs?)"
         r"(?:\s+of)?(?:\s+[A-Za-z0-9+#./-]+){0,5}\s+experience\b",
@@ -411,38 +439,44 @@ _EXP_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"(?:\s+of)?(?:\s+[A-Za-z0-9+#./-]+){0,5}\s+experience\b",
         re.IGNORECASE,
     ),
-    re.compile(
-        r"\b(?:minimum\s+)?(?:years\s+of\s+)?experience\s*[:\-]\s*"
-        r"(\d{1,2})(?:\s*(?:\+|(?:-|to|–|—)\s*(\d{1,2})))?\s*(?:years?|yrs?)\b",
-        re.IGNORECASE,
-    ),
 )
+_EXP_SENTENCE_SPLIT_RE = re.compile(r"(?<![Mm]in)(?<!\d)\.(?!\d)|[!?\n;]+")
 
 
 def extract_min_years(title: str, description: str) -> int | None:
-    """Extract required minimum years of experience; return None when not stated."""
+    """Extract required minimum years of candidate experience; take smallest if several differ."""
     combined = f"{title}\n{description}"
     found_years: list[int] = []
-    for pattern in _EXP_PATTERNS:
-        for match in pattern.finditer(combined):
-            sentence_end = len(combined)
-            for delim in ("\n", ".", ";"):
-                idx = combined.find(delim, match.end())
-                if idx != -1 and idx < sentence_end:
-                    sentence_end = idx
-            tail = combined[match.end() : min(sentence_end, match.end() + 40)]
-            if _EXP_PREFERRED_TAIL_RE.search(tail):
-                continue
+    for sentence in _EXP_SENTENCE_SPLIT_RE.split(combined):
+        sent = sentence.strip()
+        if not sent or _EXP_COMPANY_RE.search(sent):
+            continue
 
-            low = int(match.group(1))
-            high_group = match.group(2) if match.lastindex and match.lastindex >= 2 else None
-            if high_group is not None:
-                high = int(high_group)
-                if low > high or high > 25:
+        has_cue = bool(_EXP_CANDIDATE_CUE_RE.search(sent))
+        patterns: tuple[tuple[re.Pattern[str], bool], ...] = (
+            (_EXP_CUED_PATTERN, True),
+            (_EXP_COLON_PATTERN, True),
+            *[(pat, False) for pat in _EXP_BARE_PATTERNS],
+        )
+        for pattern, is_cued_pattern in patterns:
+            for match in pattern.finditer(sent):
+                if not is_cued_pattern and not has_cue:
+                    prefix = sent[max(0, match.start() - 24) : match.start()]
+                    if _EXP_NON_REQ_PREFIX_RE.search(prefix):
+                        continue
+                tail = sent[match.end() : min(len(sent), match.end() + 40)]
+                if _EXP_PREFERRED_TAIL_RE.search(tail):
                     continue
-            if 0 <= low <= 25:
-                found_years.append(low)
-    return max(found_years) if found_years else None
+
+                low = int(match.group(1))
+                high_group = match.group(2) if match.lastindex and match.lastindex >= 2 else None
+                if high_group is not None:
+                    high = int(high_group)
+                    if low > high or high > 25:
+                        continue
+                if 0 <= low <= 25:
+                    found_years.append(low)
+    return min(found_years) if found_years else None
 
 
 # ---------- Remote type ----------
@@ -457,22 +491,6 @@ _HYBRID_RE = re.compile(
     re.IGNORECASE,
 )
 _REMOTE_LOCATION_RE = re.compile(r"\bremote(?![-\s]?friendly\b)\b|\bwfh\b|\bwork\s+from\s+home\b", re.IGNORECASE)
-_REMOTE_DESC_RE = re.compile(
-    r"\b(?:fully\s+remote|100%\s+remote|remote[-\s]?only|remote[-\s]?first|"
-    r"work\s+from\s+home|wfh|work\s+from\s+anywhere|"
-    r"(?:this\s+(?:is\s+a|role\s+is|position\s+is)\s+|workplace(?:\s+type)?\s*[:\-]\s*|"
-    r"location\s*[:\-]\s*)remote|"
-    r"remote\s+(?:role|position|opportunity|job))\b",
-    re.IGNORECASE,
-)
-_ONSITE_CONTEXT_RE = re.compile(
-    r"\b(?:on[-\s]?site|in[-\s]?office|in[-\s]?person)\s+"
-    r"(?:role|position|work|job|only|in\b|at\b)|"
-    r"\b(?:fully|100%|strictly)\s+(?:on[-\s]?site|in[-\s]?office|in[-\s]?person)\b|"
-    r"\b(?:work|working|located)\s+(?:on[-\s]?site|in[-\s]?office|in[-\s]?person)\b|"
-    r"\b(?:workplace(?:\s+type)?|location)\s*[:\-][^\n]*?\b(?:on[-\s]?site|in[-\s]?office|in[-\s]?person)\b",
-    re.IGNORECASE,
-)
 _ONSITE_TOKEN_RE = re.compile(r"\b(?:on[-\s]?site|in[-\s]?office|in[-\s]?person)\b", re.IGNORECASE)
 
 
@@ -488,26 +506,15 @@ def _classify_remote_header(text: str) -> RemoteType | None:
     return None
 
 
-def extract_remote_type(title: str, location_raw: str | None, description: str) -> RemoteType | None:
-    """Classify workplace arrangement (remote, hybrid, onsite) or return None if unclear."""
+def extract_remote_type(title: str, location_raw: str | None, description: str = "") -> RemoteType | None:
+    """Classify workplace arrangement strictly from location_raw and title; never from description."""
+    _ = description
     if location_raw:
         loc_hit = _classify_remote_header(location_raw)
         if loc_hit is not None:
             return loc_hit
 
-    title_hit = _classify_remote_header(title)
-    if title_hit is not None:
-        return title_hit
-
-    if _HYBRID_RE.search(description):
-        return "hybrid"
-    if _REMOTE_NEGATED_RE.search(description):
-        return "onsite"
-    if _ONSITE_CONTEXT_RE.search(description):
-        return "onsite"
-    if _REMOTE_DESC_RE.search(description):
-        return "remote"
-    return None
+    return _classify_remote_header(title)
 
 
 # ---------- Countries, cities, eligible countries ----------
@@ -740,6 +747,27 @@ _COUNTRY_PATTERNS: list[tuple[str, re.Pattern[str], bool]] = [
 _US_UPPER_RE = re.compile(r"(?<!\w)(?:US|U\.S\.A\.|U\.S\.|USA)(?!\w)")
 _UK_UPPER_RE = re.compile(r"(?<!\w)(?:UK|U\.K\.)(?!\w)")
 _US_STATE_RE = re.compile(r",\s*([A-Z]{2})(?!\w)")
+# Compound place names that must be resolved and masked before single-word country aliases
+# (so "New Mexico" -> US, never MX; "New England" -> US, never GB; "Northern Ireland" -> GB, never IE).
+_PLACE_OVERRIDE_PATTERNS: tuple[tuple[str | None, re.Pattern[str]], ...] = (
+    (
+        "US",
+        re.compile(
+            r"(?<!\w)(?:new\s+mexico|new\s+england|district\s+of\s+columbia|"
+            r"alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|"
+            r"florida|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|"
+            r"maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|"
+            r"nebraska|nevada|new\s+hampshire|new\s+jersey|new\s+york|north\s+carolina|"
+            r"north\s+dakota|ohio|oklahoma|oregon|pennsylvania|rhode\s+island|"
+            r"south\s+carolina|south\s+dakota|tennessee|texas|utah|vermont|virginia|"
+            r"washington|west\s+virginia|wisconsin|wyoming)(?!\w)",
+            re.IGNORECASE,
+        ),
+    ),
+    ("GB", re.compile(r"(?<!\w)northern\s+ireland(?!\w)", re.IGNORECASE)),
+    ("AU", re.compile(r"(?<!\w)new\s+south\s+wales(?!\w)", re.IGNORECASE)),
+    (None, re.compile(r"(?<!\w)gulf\s+of\s+mexico(?!\w)", re.IGNORECASE)),
+)
 
 # "Anywhere in the US" is a restriction, not worldwide eligibility: "anywhere" only means "*" when no
 # place or exclusion follows it (or the place is "the world").
@@ -765,29 +793,6 @@ _REGION_PATTERNS: tuple[tuple[tuple[str, ...], re.Pattern[str]], ...] = (
     (LATAM_COUNTRIES, re.compile(r"\b(?:LATAM|Latin\s+America)\b", re.IGNORECASE)),
     (NORTH_AMERICA_COUNTRIES, re.compile(r"\b(?:North\s+America|NAMER)\b", re.IGNORECASE)),
 )
-# A clause runs to the end of the sentence, but the dots inside "U.S." / "U.K." do not end it.
-_CLAUSE_PAT = r"((?:U\.S\.(?:A\.)?|U\.K\.|[^\n.;]){2,80})"
-_ELIGIBILITY_CLAUSE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\bremote\s*[\(\[]\s*([^)\]]{2,80})\s*[\)\]]", re.IGNORECASE),
-    re.compile(
-        rf"\bremote\s*(?:-|–|—|,|:|\bin\b|\bwithin\b)\s*(?!friendly\b|first\b|only\b){_CLAUSE_PAT}",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        rf"\b(?:eligible|authorized|permitted)\s+to\s+work\s+in\s+{_CLAUSE_PAT}",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\b(?:must\s+(?:be\s+located|reside)\s+(?:in|within)|open\s+to\s+candidates\s+(?:in|from))\s+" + _CLAUSE_PAT,
-        re.IGNORECASE,
-    ),
-    # Only where the person works or lives: "travel anywhere in India" says nothing about eligibility.
-    re.compile(
-        r"\b(?:work(?:ing)?(?:\s+remotely)?\s+from|remote(?:ly)?(?:\s+from)?|live|living|based|located|reside)"
-        rf"\s+anywhere\s+(?:in|within|across)\s+(?!the\s+world\b){_CLAUSE_PAT}",
-        re.IGNORECASE,
-    ),
-)
 _TITLE_PAREN_LOC_RE = re.compile(r"[\(\[]([^)\]]+)[\)\]]")
 _TITLE_SEGMENT_SPLIT_RE = re.compile(r"\s*[|–—]\s*|\s+-\s+")
 _STATE_NON_CITY_PREFIX_RE = re.compile(
@@ -795,9 +800,13 @@ _STATE_NON_CITY_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 _EXCLUSION_SPAN_RE = re.compile(
-    r"\b(?:outside(?:\s+of)?|excluding|exclude|excludes|excl\.?|except(?:\s+for)?|"
-    r"other\s+than|apart\s+from|(?:but\s+)?not(?:\s+(?:in|from|within|for|available\s+in|open\s+to))?)\s+"
+    r"\b(?:outside(?:\s+of)?|excluding|exclude|excludes|excluded|excl\.?|except(?:\s+for)?|"
+    r"other\s+than|apart\s+from|(?:but\s+)?not(?:\s+(?:in|from|within|for|available\s+in|open\s+to|eligible))?)\s+"
     r"(?:(?!(?:\s+(?:-|–|—|\|)\s+|[.;\n\)\]])).)+",
+    re.IGNORECASE,
+)
+_TRAILING_EXCLUSION_RE = re.compile(
+    r"\b(?:excluded|ineligible|prohibited|not\s+(?:eligible|included|allowed|open|available))\b",
     re.IGNORECASE,
 )
 _NON_PREFIX_COUNTRY_RE = re.compile(
@@ -821,21 +830,30 @@ def _split_exclusions(text: str) -> tuple[str, list[str]]:
 
 def _extract_countries_from_segment(segment: str, *, allow_us_state_abbrev: bool = True) -> list[str]:
     found: list[str] = []
-    if _US_UPPER_RE.search(segment):
+    masked = segment
+    for override_code, override_pat in _PLACE_OVERRIDE_PATTERNS:
+        if override_pat.search(masked):
+            if override_code is not None and override_code not in found:
+                found.append(override_code)
+            masked = override_pat.sub(" ", masked)
+
+    if _US_UPPER_RE.search(masked) and "US" not in found:
         found.append("US")
-    if _UK_UPPER_RE.search(segment):
+    if _UK_UPPER_RE.search(masked) and "GB" not in found:
         found.append("GB")
     for code, pattern, case_sensitive_abbr in _COUNTRY_PATTERNS:
         if case_sensitive_abbr:
             continue
-        if pattern.search(segment):
+        if pattern.search(masked) and code not in found:
             found.append(code)
     # Handle ", CA" / ", NY" etc. only when Canada/Ontario isn't explicitly named, no non-US city
     # was matched in this segment, and the prefix is not a workplace label like "Remote, IN".
     if allow_us_state_abbrev and "CA" not in found:
-        for state_match in _US_STATE_RE.finditer(segment):
-            if state_match.group(1) in _US_STATE_CODES and not _STATE_NON_CITY_PREFIX_RE.search(
-                segment[: state_match.start()]
+        for state_match in _US_STATE_RE.finditer(masked):
+            if (
+                state_match.group(1) in _US_STATE_CODES
+                and not _STATE_NON_CITY_PREFIX_RE.search(masked[: state_match.start()])
+                and "US" not in found
             ):
                 found.append("US")
     return found
@@ -879,10 +897,11 @@ def _extract_cities_and_countries_from_text(text: str) -> tuple[list[str], list[
 
 
 def _extract_eligible_from_clause(clause: str) -> list[str] | None:
+    positive_clause, excluded_spans = _split_exclusions(clause)
+    if excluded_spans or _TRAILING_EXCLUSION_RE.search(clause):
+        return None
     if _ANYWHERE_RE.search(clause):
         return ["*"]
-
-    positive_clause, excluded_spans = _split_exclusions(clause)
     if not positive_clause.strip():
         return None
 
@@ -897,29 +916,19 @@ def _extract_eligible_from_clause(clause: str) -> list[str] | None:
     # Also check cities inside a remote-scoped header (e.g. "Remote - Bengaluru, India").
     _, city_countries = _extract_cities_and_countries_from_text(positive_clause)
 
-    excluded_codes: set[str] = set()
-    for span in excluded_spans:
-        for region_tuple, pattern in _REGION_PATTERNS:
-            if pattern.search(span):
-                excluded_codes.update(region_tuple)
-        excluded_codes.update(_extract_countries_from_segment(span, allow_us_state_abbrev=False))
-
-    combined = [
-        code
-        for code in dict.fromkeys([*region_codes, *explicit_countries, *city_countries])
-        if code not in excluded_codes
-    ]
+    combined = list(dict.fromkeys([*region_codes, *explicit_countries, *city_countries]))
     return combined or None
 
 
 def extract_locations(
     title: str,
     location_raw: str | None,
-    description: str,
+    description: str = "",
     *,
     remote_type: RemoteType | None = None,
 ) -> tuple[list[str] | None, list[str] | None, list[str] | None]:
-    """Extract (countries, cities, eligible_countries) without guessing from vague text."""
+    """Extract (countries, cities, eligible_countries) strictly from location_raw and title."""
+    _ = description
     header_parts: list[str] = []
     if location_raw:
         header_parts.append(location_raw)
@@ -963,19 +972,6 @@ def extract_locations(
         if eligible is None and location_raw and _REMOTE_LOCATION_RE.search(location_raw):
             eligible = _extract_eligible_from_clause(location_raw)
 
-    if eligible is None and description:
-        if _ANYWHERE_RE.search(description):
-            eligible = ["*"]
-        else:
-            for pattern in _ELIGIBILITY_CLAUSE_PATTERNS:
-                for match in pattern.finditer(description):
-                    candidate = _extract_eligible_from_clause(match.group(1))
-                    if candidate is not None:
-                        eligible = candidate
-                        break
-                if eligible is not None:
-                    break
-
     return (
         countries or None,
         cities or None,
@@ -985,10 +981,8 @@ def extract_locations(
 
 # ---------- Salary ----------
 
-_MAX_PLAUSIBLE_RAW_ANNUAL = 10_000_000_000.0
-_MAX_PLAUSIBLE_ANNUAL_INR = 1_000_000_000
-
-_NUM_PAT = r"(?:\d{1,2}(?:,\d{2})+,\d{3}|\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+_NUM_PAT = r"\d+(?:,\d+)*(?:\.\d+)?"
+_VALID_NUM_RE = re.compile(r"^(?:\d{1,2}(?:,\d{2})+,\d{3}|\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$")
 _CURR_CODES_PAT = r"(?:INR|USD|EUR|GBP|SGD|CAD|AUD|NZD|HKD|MXN|CHF|JPY|AED)"
 # Dollar codes written apart from the sign ("CAD $120k") must win over the bare "$", which would read as USD.
 _DOLLAR_CODES_PAT = r"(?:USD|CAD|AUD|SGD|NZD|HKD|MXN)"
@@ -1048,20 +1042,28 @@ _SALARY_RANGE_RE = re.compile(
 )
 
 _NON_SALARY_CONTEXT_RE = re.compile(
-    r"\b(?:funding|raised|series\s+[a-e]|seed\s+round|valuation|revenue|arr|mrr|stipend|"
-    r"allowance|referral|401\s*\(?k\)?|market\s+cap|users|customers|downloads|"
-    r"signing\s+bonus|sign[-\s]?on(?:\s+bonus)?|relocation|budget|bonus|equity|rsu|"
-    r"stock\s+options?|tuition|reimbursement|payments?|cloud\s+credits?|credits)\b",
+    r"\b(?:funding|raised|series\s+[a-e]|seed\s+round|valuation|revenue|arr|mrr|"
+    r"allowance|referral|401\s*\(?k\)?|market\s+cap|users|customers?|clients?|downloads|"
+    r"signing\s+bonus|sign[-\s]?on(?:\s+bonus)?|relocation|budgets?|bonus(?:es)?|equity|rsu|"
+    r"stock\s+options?|tuition|reimbursements?|payments?|cloud\s+credits?|credits?|"
+    r"ad\s+spend|spend(?:ing)?|refunds?|charg(?:e|es|ing)|pricing|subscriptions?|"
+    r"perks?|benefits?|gym|fitness|wellness|lunch|meals?|dinner|breakfast|coffee|"
+    r"commut(?:e|er)|equipment|home\s+office|learning|conference)\b",
     re.IGNORECASE,
 )
 _SALARY_CUE_RE = re.compile(
-    r"\b(?:salary|salaries|compensation|ctc|ote|remuneration|"
-    r"base\s+pay|(?:annual|yearly|monthly|weekly|hourly|starting|base|target|total)\s+(?:pay|package|comp)|"
-    r"pay\s+(?:range|is|of|starts?\s+at|from)|"
-    r"wage|wages|hourly\s+rate|day\s+rate)\b|\bpay\s*[:\-]",
+    r"\b(?:salary|salaries|compensation|ctc|ote|remuneration|stipend|lpa|l\.p\.a\.|cpa|"
+    r"(?<!customer\s)(?<!user\s)(?<!client\s)(?<!installed\s)(?<!fan\s)(?<!knowledge\s)(?<!revenue\s)base|"
+    r"(?<!customers\s)(?<!users\s)(?<!clients\s)(?<!subscribers\s)(?<!people\s)(?<!they\s)pay(?!\s+(?:for|off|back)\b)|"
+    r"wage|wages|(?:contract|hourly|day|daily|weekly|monthly|pay)\s+rate)\b",
     re.IGNORECASE,
 )
-_SALARY_CLAUSE_SPLIT_RE = re.compile(r"(?:[.;!?\n,+]|\s[+&]\s|\b(?:and|plus|with)\b)", re.IGNORECASE)
+_SENTENCE_SPLIT_RE = re.compile(
+    r"(?:\b(?:p\.a|p\.m|p\.w|l\.p\.a|u\.s\.a|u\.s|u\.k|rs|mr|ms|dr|etc|e\.g|i\.e)\."
+    r"|\d+\.\d+)"
+    r"|([.!?\n;]+)",
+    re.IGNORECASE,
+)
 _NON_SALARY_BEFORE_DELIM_RE = re.compile(
     r"(?:[.;,\n]|\s+[\(\[]|\b(?:and|plus|with|offer|offers|offering|paying|pays|"
     r"salary|compensation|pay|ctc|ote|wage|rate|base|package)\b|\s[+&]\s)",
@@ -1074,25 +1076,36 @@ _NON_SALARY_AFTER_DELIM_RE = re.compile(
 )
 
 
+def _enclosing_sentence(text: str, start: int, end: int) -> str:
+    """Return the sentence enclosing [start, end) within a bounded window."""
+    win_start = max(0, start - 500)
+    win_end = min(len(text), end + 500)
+    sent_start = win_start
+    sent_end = win_end
+    for sep_match in _SENTENCE_SPLIT_RE.finditer(text, win_start, win_end):
+        if sep_match.group(1) is None:
+            continue
+        if sep_match.end() <= start:
+            sent_start = sep_match.end()
+        elif sep_match.start() >= end:
+            sent_end = sep_match.start()
+            break
+    return text[sent_start:sent_end]
+
+
 def _has_salary_cue(text: str, start: int, end: int) -> bool:
-    """Check whether the immediate clause around a match explicitly names pay/salary."""
-    before = text[max(0, start - 60) : start]
-    before_clause = _SALARY_CLAUSE_SPLIT_RE.split(before)[-1]
-    if _SALARY_CUE_RE.search(before_clause):
-        return True
-    after = text[end : min(len(text), end + 40)]
-    after_clause = _SALARY_CLAUSE_SPLIT_RE.split(after)[0]
-    return bool(_SALARY_CUE_RE.search(after_clause))
+    """Check whether the enclosing sentence explicitly names pay/salary."""
+    return bool(_SALARY_CUE_RE.search(_enclosing_sentence(text, start, end)))
 
 
 def _is_non_salary_context(text: str, start: int, end: int) -> bool:
     """Check whether the immediate clause around a monetary match marks it as non-salary."""
-    before = text[max(0, start - 45) : start]
+    before = text[max(0, start - 60) : start]
     before_phrase = _NON_SALARY_BEFORE_DELIM_RE.split(before)[-1]
     if _NON_SALARY_CONTEXT_RE.search(before_phrase):
         return True
 
-    after = text[end : min(len(text), end + 35)]
+    after = text[end : min(len(text), end + 45)]
     after_phrase = _NON_SALARY_AFTER_DELIM_RE.split(after)[0]
     return bool(_NON_SALARY_CONTEXT_RE.search(after_phrase))
 
@@ -1177,12 +1190,14 @@ def _parse_scale(token: str | None) -> tuple[float, bool, bool]:
         return (1_000_000.0, False, False)
     if norm == "lpa":
         return (100_000.0, True, True)
-    if norm in {"lakh", "lakhs", "lac", "lacs", "l"}:
+    if norm in {"lakh", "lakhs", "lac", "lacs"}:
+        return (100_000.0, True, True)
+    if norm == "l":
         return (100_000.0, False, True)
     if norm == "cpa":
         return (10_000_000.0, True, True)
     if norm in {"crore", "crores", "cr"}:
-        return (10_000_000.0, False, True)
+        return (10_000_000.0, True, True)
     return (1.0, False, False)
 
 
@@ -1292,10 +1307,24 @@ def _has_unknown_interval(tail: str, *, from_pay: bool) -> bool:
     return False
 
 
-def _parse_salary_from_text(text: str, fx: FxConfig, *, from_pay: bool = False) -> SalaryExtraction | None:
+def _parse_salary_from_text(
+    text: str,
+    fx: FxConfig,
+    *,
+    from_pay: bool = False,
+    extraction_config: ExtractionConfig | None = None,
+) -> SalaryExtraction | None:
     if not text or not text.strip():
         return None
+    bounds = _default_extraction_config() if extraction_config is None else extraction_config
     for match in _SALARY_RANGE_RE.finditer(text):
+        n1_raw = match.group("n1")
+        if len(n1_raw) > 30 or not _VALID_NUM_RE.match(n1_raw):
+            continue
+        n2_raw = match.group("n2")
+        if n2_raw is not None and (len(n2_raw) > 30 or not _VALID_NUM_RE.match(n2_raw)):
+            continue
+
         s1_mult, s1_ann, s1_inr = _parse_scale(match.group("s1"))
         s2_mult, s2_ann, s2_inr = _parse_scale(match.group("s2"))
 
@@ -1303,12 +1332,13 @@ def _parse_salary_from_text(text: str, fx: FxConfig, *, from_pay: bool = False) 
         if currency is None:
             continue
 
-        # Exclude non-salary monetary mentions when the amount itself is in a non-salary phrase.
+        # Exclude non-salary monetary mentions and require a same-sentence salary cue outside structured pay.
         if _is_non_salary_context(text, match.start(), match.end()):
             continue
+        if not from_pay and not _has_salary_cue(text, match.start(), match.end()):
+            continue
 
-        n1_val = float(match.group("n1").replace(",", ""))
-        n2_raw = match.group("n2")
+        n1_val = float(n1_raw.replace(",", ""))
         n2_val = float(n2_raw.replace(",", "")) if n2_raw is not None else None
         if not math.isfinite(n1_val) or (n2_val is not None and not math.isfinite(n2_val)):
             continue
@@ -1329,9 +1359,7 @@ def _parse_salary_from_text(text: str, fx: FxConfig, *, from_pay: bool = False) 
             # If an interval is present right after the match but not understood, stay unknown.
             if _has_unknown_interval(text[match.end() :], from_pay=from_pay):
                 continue
-            if (s1_ann or s2_ann) or (
-                raw_v1 >= 10_000 and (from_pay or _has_salary_cue(text, match.start(), match.end()))
-            ):
+            if s1_ann or s2_ann:
                 period = "year"
             else:
                 continue
@@ -1356,7 +1384,11 @@ def _parse_salary_from_text(text: str, fx: FxConfig, *, from_pay: bool = False) 
             for bound in (raw_min, raw_max):
                 if bound is not None:
                     annual_raw = bound * period_mult
-                    if not math.isfinite(annual_raw) or annual_raw > _MAX_PLAUSIBLE_RAW_ANNUAL:
+                    if (
+                        not math.isfinite(annual_raw)
+                        or annual_raw < bounds.min_plausible_raw_annual
+                        or annual_raw > bounds.max_plausible_raw_annual
+                    ):
                         bound_plausible = False
                         break
             else:
@@ -1379,8 +1411,20 @@ def _parse_salary_from_text(text: str, fx: FxConfig, *, from_pay: bool = False) 
 
         min_inr_f = raw_min * period_mult * rate if raw_min is not None else None
         max_inr_f = raw_max * period_mult * rate if raw_max is not None else None
-        if (min_inr_f is not None and (not math.isfinite(min_inr_f) or min_inr_f > _MAX_PLAUSIBLE_ANNUAL_INR)) or (
-            max_inr_f is not None and (not math.isfinite(max_inr_f) or max_inr_f > _MAX_PLAUSIBLE_ANNUAL_INR)
+        if (
+            min_inr_f is not None
+            and (
+                not math.isfinite(min_inr_f)
+                or min_inr_f < bounds.min_plausible_annual_inr
+                or min_inr_f > bounds.max_plausible_annual_inr
+            )
+        ) or (
+            max_inr_f is not None
+            and (
+                not math.isfinite(max_inr_f)
+                or max_inr_f < bounds.min_plausible_annual_inr
+                or max_inr_f > bounds.max_plausible_annual_inr
+            )
         ):
             continue
 
@@ -1404,17 +1448,18 @@ def extract_salary(
     description: str,
     *,
     fx: FxConfig | None = None,
+    extraction_config: ExtractionConfig | None = None,
 ) -> SalaryExtraction:
     """Extract salary bounds converted to annual INR via `fx`, always keeping original text."""
     active_fx = load_fx() if fx is None else fx
     if pay and pay.strip():
-        from_pay = _parse_salary_from_text(pay, active_fx, from_pay=True)
+        from_pay = _parse_salary_from_text(pay, active_fx, from_pay=True, extraction_config=extraction_config)
         if from_pay is not None:
             return from_pay
         return SalaryExtraction(original_text=pay)
 
     for source_text in (title, description):
-        parsed = _parse_salary_from_text(source_text, active_fx, from_pay=False)
+        parsed = _parse_salary_from_text(source_text, active_fx, from_pay=False, extraction_config=extraction_config)
         if parsed is not None:
             return parsed
 
@@ -1452,18 +1497,18 @@ _VISA_YES_RE = re.compile(
 )
 _VISA_CLAUSE_NEG_RE = re.compile(
     r"\b(?:no|not|never|none|neither|nor|unable|cannot|unavailable|without|"
-    r"decline|declines|declining|refuse|refuses|refusing|rarely|seldom|impossible)\b|n['’]t\b",
+    r"except|unless|decline|declines|declining|refuse|refuses|refusing|rarely|seldom|impossible)\b|n['’]t\b",
     re.IGNORECASE,
 )
 _SENTENCE_BOUNDARY_RE = re.compile(r"[.!?\n;]")
 
 
 def extract_visa_sponsorship(description: str) -> VisaSponsorship | None:
-    """Extract explicit visa sponsorship policy ('yes' or 'no'); return None if unstated."""
+    """Extract explicit visa sponsorship policy ('yes' or 'no'); return None if mixed or unstated."""
     if not description or not description.strip():
         return None
-    if _VISA_NO_RE.search(description):
-        return "no"
+    has_no = bool(_VISA_NO_RE.search(description))
+    has_yes = False
     for match in _VISA_YES_RE.finditer(description):
         prev_sep = -1
         for sep_match in _SENTENCE_BOUNDARY_RE.finditer(description, 0, match.start()):
@@ -1472,8 +1517,17 @@ def extract_visa_sponsorship(description: str) -> VisaSponsorship | None:
         next_sep_match = _SENTENCE_BOUNDARY_RE.search(description, match.end())
         if next_sep_match is not None and next_sep_match.group(0) == "?":
             continue
-        if _VISA_CLAUSE_NEG_RE.search(description[sent_start : match.end()]):
+        sent_end = len(description) if next_sep_match is None else next_sep_match.start()
+        if _VISA_CLAUSE_NEG_RE.search(description[sent_start:sent_end]):
             continue
+        has_yes = True
+        break
+
+    if has_no and has_yes:
+        return None
+    if has_no:
+        return "no"
+    if has_yes:
         return "yes"
     return None
 
