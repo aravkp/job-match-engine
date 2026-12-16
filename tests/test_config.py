@@ -8,7 +8,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from jobmatch.config import DEFAULT_LIMITS_PATH, Settings, load_config, load_limits
+from jobmatch.config import DEFAULT_FX_PATH, DEFAULT_LIMITS_PATH, FxConfig, Settings, load_config, load_fx, load_limits
 
 
 def test_load_limits_reads_config_file() -> None:
@@ -18,6 +18,20 @@ def test_load_limits_reads_config_file() -> None:
     assert limits.retrieval.rrf_k == 60
     assert limits.extraction.batch_size == 8
     assert limits.agent.max_model_calls_per_turn == 4
+    llm_flags = limits.extraction.llm_fields_enabled.model_dump()
+    assert llm_flags == {
+        "title_norm": False,
+        "role_family": False,
+        "seniority": False,
+        "min_years": False,
+        "remote_type": False,
+        "countries": False,
+        "cities": False,
+        "eligible_countries": False,
+        "salary": False,
+        "visa_sponsorship": False,
+        "skills": False,
+    }
 
     model_limits = limits.llm.default_model_limits
     assert model_limits == limits.llm.models[limits.llm.default_model]
@@ -100,3 +114,35 @@ def test_settings_rejects_invalid_gemini_tier(monkeypatch: pytest.MonkeyPatch, t
         Settings()
 
     assert "gemini_tier" in str(exc_info.value)
+
+
+def test_load_fx_reads_author_config_with_null_rates(tmp_path: Path) -> None:
+    fx = load_fx()
+    assert DEFAULT_FX_PATH.is_file()
+    assert fx.rate_for("INR") == 1.0
+    assert fx.rate_for("USD") is None
+    assert fx.rate_for("EUR") is None
+    assert fx.periods == {
+        "hour": 2080.0,
+        "day": 260.0,
+        "week": 52.0,
+        "month": 12.0,
+        "year": 1.0,
+    }
+
+    custom_path = tmp_path / "fx.yaml"
+    custom_path.write_text(
+        yaml.safe_dump(
+            {
+                "as_of": "2026-12-16",
+                "source": "synthetic",
+                "inr_per": {"inr": 1, "usd": 85.5, "eur": None},
+                "periods": {"hour": 2080, "day": 260, "week": 52, "month": 12, "year": 1},
+            }
+        ),
+        encoding="utf-8",
+    )
+    custom_fx = load_fx(custom_path)
+    assert isinstance(custom_fx, FxConfig)
+    assert custom_fx.rate_for("USD") == 85.5
+    assert custom_fx.rate_for("EUR") is None

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -16,6 +17,7 @@ if TYPE_CHECKING:
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_LIMITS_PATH = PROJECT_ROOT / "config" / "limits.yaml"
 DEFAULT_BOARDS_PATH = PROJECT_ROOT / "config" / "boards.yaml"
+DEFAULT_FX_PATH = PROJECT_ROOT / "config" / "fx.yaml"
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 GeminiTier = Literal["free", "paid"]
@@ -93,6 +95,33 @@ class LLMConfig(BaseModel):
         return self.budgets.backfill if self.budget_mode == "backfill" else self.budgets.steady
 
 
+class LlmFieldsEnabled(BaseModel):
+    """Per-field feature flags controlling when LLM extraction overrides rules."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title_norm: bool = False
+    role_family: bool = False
+    seniority: bool = False
+    min_years: bool = False
+    remote_type: bool = False
+    countries: bool = False
+    cities: bool = False
+    eligible_countries: bool = False
+    salary: bool = False
+    visa_sponsorship: bool = False
+    skills: bool = False
+
+    def is_enabled(self, field_name: str) -> bool:
+        """Return whether LLM output is enabled for a logical field or salary column name."""
+        if field_name in {"salary", "salary_min_inr", "salary_max_inr"}:
+            return self.salary
+        value = getattr(self, field_name, None)
+        if not isinstance(value, bool):
+            raise KeyError(f"Unknown extraction field: {field_name!r}")
+        return value
+
+
 class ExtractionConfig(BaseModel):
     """Structured extraction parameters."""
 
@@ -101,6 +130,55 @@ class ExtractionConfig(BaseModel):
     batch_size: int = Field(gt=0)
     max_chars_per_posting: int = Field(gt=0)
     max_attempts: int = Field(gt=0)
+    llm_fields_enabled: LlmFieldsEnabled = Field(default_factory=LlmFieldsEnabled)
+
+
+class FxConfig(BaseModel):
+    """Static currency-to-INR conversion rates and annual period multipliers from config/fx.yaml."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    as_of: date | str | None = None
+    source: str | None = None
+    inr_per: dict[str, float | None]
+    periods: dict[str, float]
+
+    @field_validator("inr_per")
+    @classmethod
+    def _validate_inr_per(cls, value: dict[str, float | None]) -> dict[str, float | None]:
+        cleaned: dict[str, float | None] = {}
+        for code, rate in value.items():
+            norm_code = code.strip().upper()
+            if not norm_code:
+                raise ValueError("Currency code in inr_per must not be empty")
+            if rate is not None:
+                if isinstance(rate, bool) or not math.isfinite(rate) or rate <= 0:
+                    raise ValueError(f"FX rate for {norm_code} must be a positive finite number or null")
+                cleaned[norm_code] = float(rate)
+            else:
+                cleaned[norm_code] = None
+        return cleaned
+
+    @field_validator("periods")
+    @classmethod
+    def _validate_periods(cls, value: dict[str, float]) -> dict[str, float]:
+        cleaned: dict[str, float] = {}
+        for period, multiplier in value.items():
+            norm_period = period.strip().lower()
+            if not norm_period:
+                raise ValueError("Period name in periods must not be empty")
+            if isinstance(multiplier, bool) or not math.isfinite(multiplier) or multiplier <= 0:
+                raise ValueError(f"Period multiplier for {norm_period} must be a positive finite number")
+            cleaned[norm_period] = float(multiplier)
+        return cleaned
+
+    def rate_for(self, currency: str) -> float | None:
+        """Return the INR multiplier for a currency code, or None when unknown/null."""
+        return self.inr_per.get(currency.strip().upper())
+
+    def period_multiplier(self, period: str) -> float | None:
+        """Return the annualization multiplier for a period name, or None when unknown."""
+        return self.periods.get(period.strip().lower())
 
 
 class AgentConfig(BaseModel):
@@ -228,6 +306,18 @@ def load_limits(path: Path | None = None) -> LimitsConfig:
 def load_config(limits_path: Path | None = None) -> AppConfig:
     """Load environment settings and limits configuration together."""
     return AppConfig(settings=Settings(), limits=load_limits(limits_path))
+
+
+def load_fx(path: Path | None = None) -> FxConfig:
+    """Load and validate static FX rates and period multipliers from config/fx.yaml."""
+    target = DEFAULT_FX_PATH if path is None else path
+    if not target.is_file():
+        raise FileNotFoundError(f"FX config file not found: {target}")
+    with target.open("r", encoding="utf-8") as handle:
+        raw: object = yaml.safe_load(handle)
+    if not isinstance(raw, dict):
+        raise ValueError(f"Expected mapping in FX config file: {target}")
+    return FxConfig.model_validate(raw)
 
 
 def load_boards(path: Path | None = None) -> list[BoardConfig]:
