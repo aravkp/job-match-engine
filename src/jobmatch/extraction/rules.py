@@ -172,7 +172,8 @@ _ROLE_FAMILY_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "engineering_management",
         re.compile(
-            r"\b(?:engineering\s+manager|eng\.?\s+manager|software\s+development\s+manager|"
+            r"\b(?:engineering\s+manager|engineer\s+manager|eng\.?\s+(?:manager|mgr\.?)|"
+            r"software\s+development\s+manager|"
             r"vp\s+(?:of\s+)?engineering|vice\s+president\s+(?:of\s+)?engineering|"
             r"director\s+(?:of\s+)?engineering|head\s+of\s+engineering|tech\s+lead\s+manager|cto|"
             r"chief\s+technology\s+officer)\b",
@@ -324,7 +325,8 @@ _SENIORITY_RULES: tuple[tuple[Seniority, re.Pattern[str]], ...] = (
     (
         "manager",
         re.compile(
-            r"\b(?:engineering\s+manager|eng\.?\s+manager|software\s+development\s+manager|"
+            r"\b(?:engineering\s+manager|engineer\s+manager|eng\.?\s+(?:manager|mgr\.?)|"
+            r"software\s+development\s+manager|"
             r"product\s+manager|director|vp|vice\s+president|head\s+of|cto|"
             r"chief\s+technology\s+officer)\b",
             re.IGNORECASE,
@@ -923,10 +925,10 @@ _SALARY_RANGE_RE = re.compile(
     rf"(?P<prefix_bound>\b(?:up\s+to|from|starting\s+at)\s+)?"
     rf"(?P<c1>{_CURR_PREFIX_PAT})?\s*"
     rf"(?P<prefix_bound_post>\b(?:up\s+to|from|starting\s+at)\s+)?"
-    rf"(?P<n1>{_NUM_PAT})\s*"
+    rf"(?P<n1>{_NUM_PAT})(?P<plus_n1>\+(?![ \t]*(?:\d|[$₹€£])))?\s*"
     rf"(?P<s1>{_SCALE_PAT})?"
     rf"(?:\s*(?P<c1_post>{_CURR_SUFFIX_PAT}))?"
-    rf"(?:\s*(?P<plus>\+))?"
+    rf"(?P<plus>\+(?![ \t]*(?:\d|[$₹€£]|(?:INR|USD|EUR|GBP|SGD|CAD|AUD)\b)))?"
     rf"(?:\s*(?P<sep>-|–|—|\bto\b)\s*"
     rf"(?P<c2>{_CURR_PREFIX_PAT})?\s*"
     rf"(?P<n2>{_NUM_PAT})\s*"
@@ -943,6 +945,28 @@ _NON_SALARY_CONTEXT_RE = re.compile(
     r"allowance|referral|401\s*\(?k\)?|market\s+cap|users|customers|downloads)\b",
     re.IGNORECASE,
 )
+_NON_SALARY_BEFORE_DELIM_RE = re.compile(
+    r"(?:[.;,\n]|\s+[\(\[]|\b(?:and|plus|with|offer|offers|offering|paying|pays|"
+    r"salary|compensation|pay|ctc|ote|wage|rate|base|package)\b|\s[+&]\s)",
+    re.IGNORECASE,
+)
+_NON_SALARY_AFTER_DELIM_RE = re.compile(
+    r"(?:[.;,\n]|\s+[\(\[]|\b(?:plus|and|with|including|excluding|except|before|after)\b|"
+    r"\s[+&]\s|\b(?:at|for|in)\s+(?:a|an|our|the)\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_non_salary_context(text: str, start: int, end: int) -> bool:
+    """Check whether the immediate clause around a monetary match marks it as non-salary."""
+    before = text[max(0, start - 45) : start]
+    before_phrase = _NON_SALARY_BEFORE_DELIM_RE.split(before)[-1]
+    if _NON_SALARY_CONTEXT_RE.search(before_phrase):
+        return True
+
+    after = text[end : min(len(text), end + 35)]
+    after_phrase = _NON_SALARY_AFTER_DELIM_RE.split(after)[0]
+    return bool(_NON_SALARY_CONTEXT_RE.search(after_phrase))
 
 
 def _parse_currency_token(token: str | None) -> str | None:
@@ -1035,10 +1059,8 @@ def _parse_salary_from_text(text: str, fx: FxConfig) -> SalaryExtraction | None:
         if currency is None:
             continue
 
-        # Exclude non-salary monetary mentions nearby.
-        ctx_start = max(0, match.start() - 30)
-        ctx_end = min(len(text), match.end() + 30)
-        if _NON_SALARY_CONTEXT_RE.search(text[ctx_start:ctx_end]):
+        # Exclude non-salary monetary mentions when the amount itself is in a non-salary phrase.
+        if _is_non_salary_context(text, match.start(), match.end()):
             continue
 
         n1_val = float(match.group("n1").replace(",", ""))
@@ -1066,7 +1088,7 @@ def _parse_salary_from_text(text: str, fx: FxConfig) -> SalaryExtraction | None:
                 continue
 
         prefix_bound = (match.group("prefix_bound") or match.group("prefix_bound_post") or "").strip().lower()
-        has_plus = match.group("plus") is not None and raw_v2 is None
+        has_plus = (match.group("plus") is not None or match.group("plus_n1") is not None) and raw_v2 is None
         if prefix_bound == "up to" and raw_v2 is None:
             raw_min: float | None = None
             raw_max: float | None = raw_v1
