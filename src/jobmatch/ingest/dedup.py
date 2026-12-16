@@ -94,6 +94,7 @@ class DedupCompanyResult(BaseModel):
     verified_pairs: int = Field(ge=0)
     skipped_missing_embedding: int = Field(ge=0)
     rejected_embedding: int = Field(ge=0)
+    rejected_title: int = Field(ge=0)
     canonical_rows_updated: int = Field(ge=0)
     city_lists_updated: int = Field(ge=0)
 
@@ -109,6 +110,7 @@ class DedupRunSummary(BaseModel):
     verified_pairs: int = Field(ge=0)
     skipped_missing_embedding: int = Field(ge=0)
     rejected_embedding: int = Field(ge=0)
+    rejected_title: int = Field(ge=0)
     canonical_rows_updated: int = Field(ge=0)
     city_lists_updated: int = Field(ge=0)
 
@@ -217,6 +219,48 @@ def merge_city_lists(city_lists: Sequence[Sequence[str] | None]) -> list[str] | 
             seen.add(key)
             merged.append(cleaned)
     return merged or None
+
+
+def title_key(posting: DedupPosting) -> tuple[str, ...]:
+    """Casefolded title tokens without the posting's own place words.
+
+    "Backend Engineer - Bengaluru" (location "Bengaluru, India") and "Backend Engineer (Pune)"
+    (location "Pune") both give ("backend", "engineer"). Only the posting's own location field and
+    cities are removed, so an unlisted word keeps two titles apart. If every token is a place word
+    the full title is kept, so a key is never empty when the title has words.
+    """
+    place_tokens: set[str] = set()
+    if posting.location_raw:
+        place_tokens.update(_TOKEN_RE.findall(posting.location_raw.casefold()))
+    for city in posting.own_cities or ():
+        place_tokens.update(_TOKEN_RE.findall(city.casefold()))
+    tokens = _TOKEN_RE.findall(posting.title.casefold())
+    kept = tuple(token for token in tokens if token not in place_tokens)
+    return kept or tuple(tokens)
+
+
+def titles_match(a: DedupPosting, b: DedupPosting) -> bool:
+    """Whether two postings advertise the same role title once their own place words are removed.
+
+    Needed because a shared description passes both MinHash and the embedding check: with the pinned
+    model, "Backend Engineer" and "Frontend Engineer" over one made-up description had cosine above 0.98.
+    """
+    return title_key(a) == title_key(b)
+
+
+def filter_pairs_by_title(
+    pairs: Sequence[CandidatePair],
+    postings_by_id: Mapping[int, DedupPosting],
+) -> tuple[list[CandidatePair], int]:
+    """Keep only verified pairs whose titles match; return (kept, rejected count)."""
+    kept: list[CandidatePair] = []
+    rejected = 0
+    for pair in pairs:
+        if titles_match(postings_by_id[pair.posting_id_a], postings_by_id[pair.posting_id_b]):
+            kept.append(pair)
+        else:
+            rejected += 1
+    return kept, rejected
 
 
 def find_minhash_candidates(
@@ -433,8 +477,13 @@ def find_company_duplicate_pairs(
     dedup_config: DedupConfig | None = None,
     model_id: int | None = None,
     use_llm_cities: bool | None = None,
-) -> tuple[list[DedupPosting], list[CandidatePair], int, int, int]:
-    """Scan one company's active postings and return verified duplicate pairs and stage counts."""
+) -> tuple[list[DedupPosting], list[CandidatePair], int, int, int, int]:
+    """Scan one company's active postings and return verified duplicate pairs and stage counts.
+
+    Stages: MinHash over description shingles, then cosine similarity of stored embeddings, then the
+    title check. Returns (postings, verified, minhash candidates, skipped for a missing embedding,
+    rejected by embedding, rejected by title).
+    """
     limits = load_limits()
     active_dedup = limits.dedup if dedup_config is None else dedup_config
     active_model_id = limits.embedding.model_id if model_id is None else model_id
@@ -443,7 +492,7 @@ def find_company_duplicate_pairs(
     postings = _fetch_company_postings(conn, company_norm, use_llm_cities=active_use_llm_cities)
     minhash_candidates = find_minhash_candidates(postings, active_dedup)
     if not minhash_candidates:
-        return postings, [], 0, 0, 0
+        return postings, [], 0, 0, 0, 0
 
     candidate_ids: list[int] = []
     for p_a, p_b, _ in minhash_candidates:
@@ -455,7 +504,8 @@ def find_company_duplicate_pairs(
         embeddings_by_id,
         embedding_threshold=active_dedup.embedding_threshold,
     )
-    return postings, verified, len(minhash_candidates), skipped_missing, rejected_emb
+    verified, rejected_title = filter_pairs_by_title(verified, {posting.id: posting for posting in postings})
+    return postings, verified, len(minhash_candidates), skipped_missing, rejected_emb, rejected_title
 
 
 def find_all_duplicate_pairs(
@@ -472,7 +522,7 @@ def find_all_duplicate_pairs(
     companies = [str(row[0]) for row in conn.execute(get_query("list_active_dedup_companies", "dedup.sql")).fetchall()]
     all_pairs: list[CandidatePair] = []
     for company_norm in companies:
-        _, verified, _, _, _ = find_company_duplicate_pairs(
+        _, verified, _, _, _, _ = find_company_duplicate_pairs(
             conn,
             company_norm=company_norm,
             dedup_config=active_dedup,
@@ -491,7 +541,7 @@ def dedup_company(
     model_id: int | None = None,
 ) -> DedupCompanyResult:
     """Deduplicate active postings for one company_norm, setting canonical_id and merging cities."""
-    postings, verified, minhash_count, skipped_missing, rejected_emb = find_company_duplicate_pairs(
+    postings, verified, minhash_count, skipped_missing, rejected_emb, rejected_title = find_company_duplicate_pairs(
         conn,
         company_norm=company_norm,
         dedup_config=dedup_config,
@@ -532,6 +582,7 @@ def dedup_company(
         verified_pairs=len(verified),
         skipped_missing_embedding=skipped_missing,
         rejected_embedding=rejected_emb,
+        rejected_title=rejected_title,
         canonical_rows_updated=canonical_rows_updated,
         city_lists_updated=city_lists_updated,
     )
@@ -556,6 +607,7 @@ def dedup_all(
         verified_pairs=0,
         skipped_missing_embedding=0,
         rejected_embedding=0,
+        rejected_title=0,
         canonical_rows_updated=0,
         city_lists_updated=0,
     )
@@ -572,6 +624,7 @@ def dedup_all(
         summary.verified_pairs += res.verified_pairs
         summary.skipped_missing_embedding += res.skipped_missing_embedding
         summary.rejected_embedding += res.rejected_embedding
+        summary.rejected_title += res.rejected_title
         summary.canonical_rows_updated += res.canonical_rows_updated
         summary.city_lists_updated += res.city_lists_updated
     return summary
