@@ -68,6 +68,9 @@ def test_canonicalize_skill(raw_skill: str, expected: str | None) -> None:
         ("Frontend with TypeScript and JavaScript", ["javascript", "typescript"]),
         ("Series C startup hiring C-level advisor; visit careers.net", []),
         ("Tasks: (a) design (b) implement (c) ship", []),
+        ("We take swift action on customer feedback.", []),
+        ("iOS engineer building apps with Swift and Objective-C", ["objective-c", "swift"]),
+        ("Experience with swift and kotlin on mobile", ["kotlin", "swift"]),
         ("CI/CD pipelines with GitHub Actions and Terraform on AWS", ["aws", "ci/cd", "github actions", "terraform"]),
     ],
 )

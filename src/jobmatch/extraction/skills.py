@@ -84,7 +84,7 @@ CANONICAL_SKILL_ALIASES: dict[str, tuple[str, ...]] = {
     "sql": ("sql",),
     "sqlite": ("sqlite",),
     "svelte": ("svelte", "sveltekit"),
-    "swift": ("swift",),
+    "swift": ("swift programming", "swift language", "swiftui"),
     "tailwind": ("tailwind", "tailwindcss", "tailwind css"),
     "tensorflow": ("tensorflow",),
     "terraform": ("terraform",),
@@ -100,6 +100,7 @@ for _canonical in CANONICAL_SKILL_ALIASES:
     SKILL_ALIASES.setdefault(_canonical, _canonical)
 SKILL_ALIASES["c"] = "c"
 SKILL_ALIASES["go"] = "go"
+SKILL_ALIASES["swift"] = "swift"
 SKILL_ALIASES["node"] = "nodejs"
 SKILL_ALIASES["spark"] = "spark"
 
@@ -174,6 +175,31 @@ _C_BAD_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Contextual matchers for "Swift" so English prose ("take swift action") is not matched as the language.
+_SWIFT_NEIGHBOR_ALT = (
+    r"(?:ios|xcode|objective-c|obj-c|kotlin|flutter|react\s+native|uikit|swiftui|"
+    r"cocoa|python|java|go|golang|rust|typescript|c\+\+|dart)"
+)
+_SWIFT_REJECT_PHRASES_RE = re.compile(
+    r"\b(?:taylor\s+swift|"
+    r"swift\s+(?:action|actions|response|responses|decision|decisions|resolution|resolutions|"
+    r"execution|delivery|transition|recovery|feedback|turnaround|progress|movement|justice|"
+    r"change|changes|shift|shifts|onboarding|adoption|communication|remediation|escalation|"
+    r"wind|winds|water|current|currents|kick|kicks|blow|blows|fox))\b",
+    re.IGNORECASE,
+)
+_SWIFT_TECH_PHRASE_RE = re.compile(
+    rf"(?:"
+    rf"(?<![A-Za-z0-9_+#.-])swift\s+(?:developer|engineer|programmer|code|codebase|sdk|concurrency)\b"
+    rf"|(?<![A-Za-z0-9_+#.-]){_SWIFT_NEIGHBOR_ALT}\s*(?:,|/|&|\band\b|\bor\b)\s*swift(?![A-Za-z0-9_+#-])"
+    rf"|(?<![A-Za-z0-9_+#.-])swift\s*(?:,|/|&|\band\b|\bor\b)\s*{_SWIFT_NEIGHBOR_ALT}(?![A-Za-z0-9_+#-])"
+    rf"|\b(?:skills?|languages?|stack)\s*[:\-]\s*(?:[^\n.;]*?[,/&]\s*)?swift(?![A-Za-z0-9_+#-])"
+    rf"|\b(?:in|using|with)\s+swift(?=(?:\s*[.,;/)]|\s+(?:and|or)\b|$))"
+    rf")",
+    re.IGNORECASE,
+)
+_SWIFT_TITLECASE_RE = re.compile(r"(?<![A-Za-z0-9_+#.-])Swift(?![A-Za-z0-9_+#-])")
+
 
 def canonicalize_skill(raw_skill: str) -> str | None:
     """Normalise a raw skill name or alias onto its canonical skill key, or return None."""
@@ -205,6 +231,11 @@ def _has_c_language(text: str) -> bool:
     return False
 
 
+def _has_swift_language(text: str) -> bool:
+    sanitized = _SWIFT_REJECT_PHRASES_RE.sub(" ", text)
+    return bool(_SWIFT_TECH_PHRASE_RE.search(sanitized) or _SWIFT_TITLECASE_RE.search(sanitized))
+
+
 def extract_skills(text: str) -> list[str]:
     """Extract sorted, deduplicated canonical skill names from posting text."""
     if not text or not text.strip():
@@ -219,5 +250,7 @@ def extract_skills(text: str) -> list[str]:
         found.add("go")
     if "c" not in found and _has_c_language(text):
         found.add("c")
+    if "swift" not in found and _has_swift_language(text):
+        found.add("swift")
 
     return sorted(found)
