@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import threading
@@ -42,6 +43,22 @@ def format_halfvec_literal(vector: Sequence[float] | NDArray[np.float32]) -> str
     if not all(math.isfinite(x) for x in values):
         raise ValueError("Embedding vector contains non-finite values")
     return json.dumps(values, allow_nan=False, separators=(",", ":"))
+
+
+def compute_embedding_content_hash(
+    posting_content_hash: bytes,
+    *,
+    doc_text: str,
+) -> bytes:
+    """Compute a 32-byte SHA-256 staleness hash covering posting content and formatted doc text."""
+    hasher = hashlib.sha256()
+    hasher.update(b"embedding-doc-v1\x00")
+    hasher.update(len(posting_content_hash).to_bytes(4, "big"))
+    hasher.update(posting_content_hash)
+    encoded_doc = doc_text.encode("utf-8")
+    hasher.update(len(encoded_doc).to_bytes(4, "big"))
+    hasher.update(encoded_doc)
+    return hasher.digest()
 
 
 def ensure_embedding_model(conn: Connection[TupleRow], config: EmbeddingConfig) -> int:
@@ -98,14 +115,7 @@ def embed_posting(
         raise KeyError(f"Posting {posting_id} not found")
 
     _, title, company, raw_skills, description, raw_content_hash = posting_row
-    content_hash = bytes(raw_content_hash)
-
-    existing = conn.execute(
-        get_query("get_posting_embedding_hash", "embed.sql"),
-        {"posting_id": posting_id, "model_id": model_id},
-    ).fetchone()
-    if existing is not None and bytes(existing[0]) == content_hash:
-        return EmbedPostingResult(posting_id=posting_id, model_id=model_id, updated=False)
+    posting_content_hash = bytes(raw_content_hash)
 
     skills = [str(s) for s in raw_skills] if raw_skills is not None else []
     doc_text = format_document_text(
@@ -115,6 +125,15 @@ def embed_posting(
         description=str(description),
         max_description_tokens=config.doc_max_description_tokens,
     )
+    embedding_hash = compute_embedding_content_hash(posting_content_hash, doc_text=doc_text)
+
+    existing = conn.execute(
+        get_query("get_posting_embedding_hash", "embed.sql"),
+        {"posting_id": posting_id, "model_id": model_id},
+    ).fetchone()
+    if existing is not None and bytes(existing[0]) == embedding_hash:
+        return EmbedPostingResult(posting_id=posting_id, model_id=model_id, updated=False)
+
     vectors = encoder.encode_documents([doc_text], batch_size=1)
     if vectors.shape != (1, config.dims):
         raise ValueError(f"Expected vector shape (1, {config.dims}), got {vectors.shape}")
@@ -125,7 +144,7 @@ def embed_posting(
         {
             "posting_id": posting_id,
             "model_id": model_id,
-            "content_hash": content_hash,
+            "content_hash": embedding_hash,
             "embedding": vec_literal,
         },
     ).fetchone()

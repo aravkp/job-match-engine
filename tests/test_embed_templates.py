@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from jobmatch.config import load_limits
 from jobmatch.embed.templates import (
     DEFAULT_MAX_DESCRIPTION_TOKENS,
@@ -61,3 +63,7 @@ def test_format_query_text_applies_prefix_once_and_rejects_empty() -> None:
     )
     already_prefixed = f"{prefix}python backend engineer"
     assert format_query_text(already_prefixed, query_prefix=prefix) == already_prefixed
+    with pytest.raises(ValueError, match="empty"):
+        format_query_text("", query_prefix=prefix)
+    with pytest.raises(ValueError, match="empty"):
+        format_query_text("   \t\n ", query_prefix=prefix)

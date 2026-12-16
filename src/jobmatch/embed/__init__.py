@@ -12,6 +12,7 @@ from jobmatch.embed.fetch import (
 )
 from jobmatch.embed.handler import (
     EmbedPostingResult,
+    compute_embedding_content_hash,
     embed_posting,
     ensure_embedding_model,
     format_halfvec_literal,
@@ -36,6 +37,7 @@ __all__ = [
     "ModelIntegrityError",
     "OnnxEncoder",
     "TextEncoder",
+    "compute_embedding_content_hash",
     "embed_posting",
     "ensure_embedding_model",
     "fetch_embedding_models",
