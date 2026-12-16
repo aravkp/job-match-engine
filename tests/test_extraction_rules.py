@@ -1,0 +1,301 @@
+"""Table-driven tests for jobmatch.extraction.rules across all filter columns."""
+
+from __future__ import annotations
+
+import pytest
+
+from jobmatch.config import FxConfig
+from jobmatch.extraction.rules import (
+    EMEA_COUNTRIES,
+    extract_locations,
+    extract_min_years,
+    extract_remote_type,
+    extract_role_family,
+    extract_rules,
+    extract_rules_from_posting,
+    extract_salary,
+    extract_seniority,
+    extract_title_norm,
+    extract_visa_sponsorship,
+)
+from jobmatch.models.posting import RawPosting
+
+
+def _test_fx() -> FxConfig:
+    return FxConfig(
+        as_of="2026-12-16",
+        source="synthetic-test",
+        inr_per={
+            "INR": 1.0,
+            "USD": 85.0,
+            "EUR": 92.0,
+            "GBP": 108.0,
+            "SGD": None,
+        },
+        periods={
+            "hour": 2080.0,
+            "day": 260.0,
+            "week": 52.0,
+            "month": 12.0,
+            "year": 1.0,
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("Sr. Backend Engineer (Remote, US)", "senior backend engineer"),
+        ("Jr. SWE - Bengaluru", "junior software engineer"),
+        ("Staff MLE (m/f/d)", "staff machine learning engineer"),
+        ("C++ Systems Eng. [Req-42]", "c++ systems engineer"),
+        ("   ", None),
+    ],
+)
+def test_extract_title_norm(title: str, expected: str | None) -> None:
+    assert extract_title_norm(title) == expected
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("Senior Backend Engineer", "backend"),
+        ("Frontend Software Engineer (React)", "frontend"),
+        ("Full-Stack Developer", "fullstack"),
+        ("Machine Learning Engineer", "ml_ai"),
+        ("Data Engineer - Platform", "data_engineering"),
+        ("Data Scientist", "data_science"),
+        ("BI Analyst", "data_analytics"),
+        ("Site Reliability Engineer (SRE)", "devops_sre"),
+        ("Application Security Engineer", "security"),
+        ("QA Automation Engineer", "qa_test"),
+        ("Embedded Firmware Engineer", "embedded_firmware"),
+        ("iOS Engineer", "mobile"),
+        ("Engineering Manager", "engineering_management"),
+        ("Technical Product Manager", "product"),
+        ("Product Designer", "design"),
+        ("Software Engineer", "software"),
+        ("Go-To-Market Lead", None),
+        ("Account Executive", None),
+    ],
+)
+def test_extract_role_family(title: str, expected: str | None) -> None:
+    assert extract_role_family(title) == expected
+
+
+@pytest.mark.parametrize(
+    ("title", "description", "expected"),
+    [
+        ("Software Engineering Intern", "", "intern"),
+        ("Junior Backend Developer", "", "entry"),
+        ("Associate Software Engineer", "", "entry"),
+        ("Software Engineer II", "", "mid"),
+        ("Senior Data Engineer", "", "senior"),
+        ("Staff Software Engineer", "", "staff_plus"),
+        ("Principal Solutions Architect", "", "staff_plus"),
+        ("Engineering Manager, Core", "", "manager"),
+        ("Associate Director of Engineering", "", "manager"),
+        ("Software Engineer", "Level: Senior", "senior"),
+        ("Software Engineer", "Build APIs in Python.", None),
+    ],
+)
+def test_extract_seniority(title: str, description: str, expected: str | None) -> None:
+    assert extract_seniority(title, description) == expected
+
+
+@pytest.mark.parametrize(
+    ("title", "description", "expected"),
+    [
+        ("Backend Engineer", "Requires 3+ years of Python experience.", 3),
+        ("SWE", "At least 5 years of software engineering experience.", 5),
+        ("ML Engineer", "2-4 years of hands-on ML experience.", 2),
+        ("Entry SWE", "0-2 years of industry experience.", 0),
+        ("Senior SWE", "Minimum 6 years of backend experience. 8 years preferred.", 6),
+        ("Staff SWE", "7+ years of distributed systems experience and 2+ years with SQL.", 7),
+        ("SWE", "Founded 10 years ago with 4-year vesting and 4 year degree.", None),
+        ("SWE", "Great benefits and collaborative culture.", None),
+    ],
+)
+def test_extract_min_years(title: str, description: str, expected: int | None) -> None:
+    assert extract_min_years(title, description) == expected
+
+
+@pytest.mark.parametrize(
+    ("title", "location_raw", "description", "expected"),
+    [
+        ("SWE", "Remote (US only)", "", "remote"),
+        ("SWE", "Bengaluru, India", "Hybrid work model (3 days in office).", "hybrid"),
+        ("SWE (On-site)", "Bengaluru, India", "", "onsite"),
+        ("SWE", "London, UK", "This is not a remote role.", "onsite"),
+        ("SWE", "Bengaluru, India", "We have an on-site gym and cafeteria.", None),
+        ("SWE", "Remote-friendly", "Collaborate with remote teams.", None),
+        ("SWE", None, "Join our growing engineering team.", None),
+    ],
+)
+def test_extract_remote_type(title: str, location_raw: str | None, description: str, expected: str | None) -> None:
+    assert extract_remote_type(title, location_raw, description) == expected
+
+
+@pytest.mark.parametrize(
+    ("title", "location_raw", "description", "exp_countries", "exp_cities", "exp_eligible"),
+    [
+        ("Backend Engineer", "Remote (US only)", "", ["US"], None, ["US"]),
+        ("Backend Engineer", "Remote - India", "", ["IN"], None, ["IN"]),
+        ("Backend Engineer", "Remote, EMEA", "", None, None, list(EMEA_COUNTRIES)),
+        ("Backend Engineer", "Remote (Anywhere)", "", None, None, ["*"]),
+        ("Backend Engineer", "Remote", "We are a remote-friendly company with flexible hours.", None, None, None),
+        ("Backend Engineer", "Flexible location", "Distributed team collaborating globally.", None, None, None),
+        ("Backend Engineer", "Bangalore, India; Hyderabad, India", "", ["IN"], ["Bengaluru", "Hyderabad"], None),
+        ("Backend Engineer", "San Francisco, CA", "", ["US"], ["San Francisco"], None),
+        (
+            "Backend Engineer",
+            "London, UK",
+            "Open to candidates in Germany and France.",
+            ["GB"],
+            ["London"],
+            ["DE", "FR"],
+        ),
+        ("Backend Engineer", None, "Build services at our office.", None, None, None),
+    ],
+)
+def test_extract_locations_and_eligibility(
+    title: str,
+    location_raw: str | None,
+    description: str,
+    exp_countries: list[str] | None,
+    exp_cities: list[str] | None,
+    exp_eligible: list[str] | None,
+) -> None:
+    countries, cities, eligible = extract_locations(title, location_raw, description)
+    assert countries == exp_countries
+    assert cities == exp_cities
+    assert eligible == exp_eligible
+
+
+@pytest.mark.parametrize(
+    ("pay", "description", "exp_min", "exp_max", "exp_currency", "exp_period", "exp_text"),
+    [
+        (None, "Compensation: ₹12-18 LPA plus equity.", 1_200_000, 1_800_000, "INR", "year", "₹12-18 LPA"),
+        (
+            None,
+            "Salary range is $120k–$150k/yr depending on level.",
+            10_200_000,
+            12_750_000,
+            "USD",
+            "year",
+            "$120k–$150k/yr",
+        ),
+        (None, "Contract rate: €45/hour.", 8_611_200, 8_611_200, "EUR", "hour", "€45/hour"),
+        (
+            None,
+            "Annual CTC: 18,00,000 INR per annum.",
+            1_800_000,
+            1_800_000,
+            "INR",
+            "year",
+            "18,00,000 INR per annum",
+        ),
+        ("USD 120000 - 150000 (Year)", "", 10_200_000, 12_750_000, "USD", "year", "USD 120000 - 150000 (Year)"),
+        ("USD up to 150000 (Year)", "", None, 12_750_000, "USD", "year", "USD up to 150000 (Year)"),
+        # Null FX rate (SGD is null in _test_fx) keeps original text and returns unknown bounds.
+        (None, "Pay: SGD 120,000/yr", None, None, "SGD", "year", "SGD 120,000/yr"),
+        # Non-salary amounts and missing numbers stay unknown.
+        (None, "We raised $100M Series C funding and serve 50k users.", None, None, None, None, None),
+        (None, "Competitive salary and benefits.", None, None, None, None, None),
+    ],
+)
+def test_extract_salary_table(
+    pay: str | None,
+    description: str,
+    exp_min: int | None,
+    exp_max: int | None,
+    exp_currency: str | None,
+    exp_period: str | None,
+    exp_text: str | None,
+) -> None:
+    salary = extract_salary(pay, "Engineer", description, fx=_test_fx())
+    assert salary.min_inr == exp_min
+    assert salary.max_inr == exp_max
+    assert salary.currency == exp_currency
+    assert salary.period == exp_period
+    assert salary.original_text == exp_text
+
+
+def test_extract_salary_with_default_null_fx_returns_unknown_inr_but_keeps_text() -> None:
+    # Default config/fx.yaml has USD: null; INR: 1.
+    usd_salary = extract_salary(None, "Engineer", "Pay: $120k–$150k/yr")
+    assert usd_salary.min_inr is None
+    assert usd_salary.max_inr is None
+    assert usd_salary.currency == "USD"
+    assert usd_salary.original_text == "$120k–$150k/yr"
+
+    inr_salary = extract_salary(None, "Engineer", "Pay: ₹12-18 LPA")
+    assert inr_salary.min_inr == 1_200_000
+    assert inr_salary.max_inr == 1_800_000
+    assert inr_salary.original_text == "₹12-18 LPA"
+
+
+@pytest.mark.parametrize(
+    ("description", "expected"),
+    [
+        ("We offer visa sponsorship for qualified candidates.", "yes"),
+        ("Visa sponsorship: Yes", "yes"),
+        ("We are unable to offer visa sponsorship for this role.", "no"),
+        ("No visa sponsorship available; must work without sponsorship.", "no"),
+        ("Competitive pay and health insurance.", None),
+    ],
+)
+def test_extract_visa_sponsorship(description: str, expected: str | None) -> None:
+    assert extract_visa_sponsorship(description) == expected
+
+
+def test_extract_rules_end_to_end_from_raw_posting() -> None:
+    raw = RawPosting(
+        external_id="syn-1",
+        url="https://example.invalid/jobs/1",
+        title="SYNTHETIC Sr. Backend Engineer (Remote, US only)",
+        company="Examplecorp",
+        location="Remote (US only)",
+        description=(
+            "Requires 4+ years of backend experience with Go, Python, and Kubernetes. "
+            "Pay: $120k–$150k/yr. We are unable to sponsor visas."
+        ),
+        remote_type="remote",
+    )
+    fields = extract_rules_from_posting(raw, fx=_test_fx())
+    assert fields.title_norm == "synthetic senior backend engineer"
+    assert fields.role_family == "backend"
+    assert fields.seniority == "senior"
+    assert fields.min_years == 4
+    assert fields.remote_type == "remote"
+    assert fields.countries == ["US"]
+    assert fields.cities is None
+    assert fields.eligible_countries == ["US"]
+    assert fields.salary_min_inr == 10_200_000
+    assert fields.salary_max_inr == 12_750_000
+    assert fields.salary_text == "$120k–$150k/yr"
+    assert fields.visa_sponsorship == "no"
+    assert fields.skills == ["go", "kubernetes", "python"]
+
+
+def test_extract_rules_all_unknown_posting() -> None:
+    fields = extract_rules(
+        title="SYNTHETIC Opportunity",
+        description="Join Examplecorp to do impactful work. Competitive compensation.",
+        location_raw=None,
+        pay=None,
+        fx=_test_fx(),
+    )
+    assert fields.title_norm == "synthetic opportunity"
+    assert fields.role_family is None
+    assert fields.seniority is None
+    assert fields.min_years is None
+    assert fields.remote_type is None
+    assert fields.countries is None
+    assert fields.cities is None
+    assert fields.eligible_countries is None
+    assert fields.salary_min_inr is None
+    assert fields.salary_max_inr is None
+    assert fields.salary_text is None
+    assert fields.visa_sponsorship is None
+    assert fields.skills == []

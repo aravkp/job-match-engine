@@ -1,0 +1,80 @@
+"""Table-driven tests for jobmatch.extraction.skills."""
+
+from __future__ import annotations
+
+import pytest
+
+from jobmatch.extraction.skills import canonicalize_skill, extract_skills
+
+
+@pytest.mark.parametrize(
+    ("raw_skill", "expected"),
+    [
+        ("C++", "c++"),
+        ("cpp", "c++"),
+        ("cplusplus", "c++"),
+        ("C#", "c#"),
+        ("csharp", "c#"),
+        (".NET", ".net"),
+        ("dotnet", ".net"),
+        ("ASP.NET Core", ".net"),
+        ("F#", "f#"),
+        ("fsharp", "f#"),
+        ("Go", "go"),
+        ("Golang", "go"),
+        ("JS", "javascript"),
+        ("JavaScript", "javascript"),
+        ("TS", "typescript"),
+        ("TypeScript", "typescript"),
+        ("k8s", "kubernetes"),
+        ("Kubernetes", "kubernetes"),
+        ("Postgres", "postgresql"),
+        ("sklearn", "scikit-learn"),
+        ("C", "c"),
+        ("", None),
+        ("   ", None),
+        ("unknown-buzzword", None),
+    ],
+)
+def test_canonicalize_skill(raw_skill: str, expected: str | None) -> None:
+    assert canonicalize_skill(raw_skill) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Senior C++ systems engineer", ["c++"]),
+        ("Experience with C# and .NET Core", [".net", "c#"]),
+        ("Functional backend in F# and PostgreSQL", ["f#", "postgresql"]),
+        ("Embedded C developer working on RTOS", ["c"]),
+        ("Strong C/C++ and Python skills", ["c", "c++", "python"]),
+        ("C++20 and C# are different from .NET and C programming", [".net", "c", "c#", "c++"]),
+        ("Go-to-market lead for enterprise SaaS", []),
+        ("Go-To-Market Strategy Manager", []),
+        ("Take our go to market playbook global", []),
+        ("Go live with our customer success team and go beyond targets", []),
+        ("Backend engineer building microservices in Go and Kubernetes", ["go", "kubernetes"]),
+        ("Looking for a Golang developer (k8s, Docker, Postgres)", ["docker", "go", "kubernetes", "postgresql"]),
+        ("Stack: python/go/rust with gRPC", ["go", "grpc", "python", "rust"]),
+        ("Frontend with JS, TS, React.js, and Next.js", ["javascript", "nextjs", "react", "typescript"]),
+        ("Frontend with TypeScript and JavaScript", ["javascript", "typescript"]),
+        ("Series C startup hiring C-level advisor; visit careers.net", []),
+        ("Tasks: (a) design (b) implement (c) ship", []),
+        ("CI/CD pipelines with GitHub Actions and Terraform on AWS", ["aws", "ci/cd", "github actions", "terraform"]),
+    ],
+)
+def test_extract_skills_table(text: str, expected: list[str]) -> None:
+    assert extract_skills(text) == expected
+
+
+def test_c_family_languages_produce_distinct_skills() -> None:
+    cpp_skills = extract_skills("We build low-latency trading engines in C++.")
+    csharp_skills = extract_skills("We build services in C#.")
+    dotnet_skills = extract_skills("We maintain .NET applications.")
+    c_skills = extract_skills("We write firmware in Embedded C.")
+
+    assert cpp_skills == ["c++"]
+    assert csharp_skills == ["c#"]
+    assert dotnet_skills == [".net"]
+    assert c_skills == ["c"]
+    assert len({tuple(cpp_skills), tuple(csharp_skills), tuple(dotnet_skills), tuple(c_skills)}) == 4
