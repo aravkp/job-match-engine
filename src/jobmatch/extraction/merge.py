@@ -41,7 +41,7 @@ def source_fields_from_posting(
     salary_period: str | None = None
 
     if posting.pay:
-        salary = extract_salary(posting.pay, "", "", fx=fx)
+        salary = extract_salary(posting.pay, fx=fx)
         salary_min_inr = salary.min_inr
         salary_max_inr = salary.max_inr
         salary_text = salary.original_text

@@ -404,6 +404,7 @@ def test_extract_and_persist_posting_postgres_keeps_original_salary_text(
         description=(
             "Requires 4+ years of experience with Python, C++, and PostgreSQL. Salary: €45/hour. Visa sponsorship: Yes."
         ),
+        pay="€45/hour",
         remote_type="remote",
         source_kind="greenhouse",
     )
@@ -467,14 +468,14 @@ def test_extract_and_persist_posting_postgres_keeps_original_salary_text(
             "synthetic senior backend engineer",
             "backend",
             "senior",
-            4,
+            None,  # rules never read minimum years from the description
             "remote",
             ["IN"],
             None,
             ["IN"],
             None,
             None,
-            "yes",
+            None,  # rules never read visa sponsorship from the description
             ["c++", "postgresql", "python"],
         )
 
@@ -648,7 +649,9 @@ def test_cautious_rules_do_not_invent_columns_end_to_end_postgres(
             """,
             (p1_upsert.posting_id,),
         ).fetchone()
-        assert row1 == (None, None, None, ["US"], None, 3_000_000, 3_000_000, [])
+        # "Albuquerque" is not a known city, so the whole location is unknown; salary in the description is
+        # never read by the rules.
+        assert row1 == (None, None, None, None, None, None, None, [])
 
         p2_norm = normalize_posting(postings[1])
         p2_upsert = upsert_posting(conn, source_id, p2_norm)
@@ -661,7 +664,7 @@ def test_cautious_rules_do_not_invent_columns_end_to_end_postgres(
             """,
             (p2_upsert.posting_id,),
         ).fetchone()
-        assert row2 == (3, None, ["IN"], ["Bengaluru"], None, "no", ["python"])
+        assert row2 == (None, None, ["IN"], ["Bengaluru"], None, None, ["python"])
 
         p3_norm = normalize_posting(postings[2])
         p3_upsert = upsert_posting(conn, source_id, p3_norm)
@@ -687,4 +690,5 @@ def test_cautious_rules_do_not_invent_columns_end_to_end_postgres(
             """,
             (p4_upsert.posting_id,),
         ).fetchone()
-        assert row4 == (["US"], ["Cambridge"], ["US"], 1_800_000, 1_800_000)
+        # A city with a state gives a country but not eligibility; salary in the description is never read.
+        assert row4 == (["US"], ["Cambridge"], None, None, None)
