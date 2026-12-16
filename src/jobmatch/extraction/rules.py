@@ -179,224 +179,296 @@ def extract_title_norm(title: str) -> str | None:
     return normalized or None
 
 
-# ---------- Role family ----------
+# ---------- Role family & seniority (closed positive title-head shapes) ----------
 
-_ROLE_FAMILY_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+_TITLE_ANY_BRACKET_RE = re.compile(r"\s*[\(\[][^()\[\]]{0,120}[\)\]]")
+_TITLE_CLAUSE_SPLIT_RE = re.compile(r"\s+[-–—|/]\s+|[–—|]|,\s*|:\s*")
+
+_TITLE_PREFIX_LEVELS: tuple[tuple[str, Seniority], ...] = (
+    ("senior staff", "staff_plus"),
+    ("entry-level", "entry"),
+    ("entry level", "entry"),
+    ("mid-level", "mid"),
+    ("mid level", "mid"),
+    ("new graduate", "entry"),
+    ("new grad", "entry"),
+    ("tech lead", "senior"),
+    ("distinguished", "staff_plus"),
+    ("principal", "staff_plus"),
+    ("staff", "staff_plus"),
+    ("senior", "senior"),
+    ("lead", "senior"),
+    ("intermediate", "mid"),
+    ("associate", "entry"),
+    ("graduate", "entry"),
+    ("junior", "entry"),
+    ("fresher", "entry"),
+    ("intern", "intern"),
+)
+
+_SENIORITY_RANK: dict[Seniority, int] = {
+    "intern": 0,
+    "entry": 1,
+    "mid": 2,
+    "senior": 3,
+    "staff_plus": 4,
+    "manager": 5,
+}
+
+_TITLE_SUFFIX_LEVEL_RE = re.compile(
+    r"^(?P<body>.+?)(?:[\s-]+(?P<suffix>internship|intern|co-op|coop|apprentice|"
+    r"level\s+[123]|ic[456]|l[3-7]|iii|iv|ii|i|1|2))$",
+    re.IGNORECASE,
+)
+
+_SUFFIX_LEVEL_MAP: dict[str, Seniority] = {
+    "intern": "intern",
+    "internship": "intern",
+    "co-op": "intern",
+    "coop": "intern",
+    "apprentice": "intern",
+    "i": "entry",
+    "1": "entry",
+    "level 1": "entry",
+    "l3": "entry",
+    "ii": "mid",
+    "2": "mid",
+    "level 2": "mid",
+    "l4": "mid",
+    "iii": "senior",
+    "iv": "senior",
+    "level 3": "senior",
+    "l5": "senior",
+    "ic4": "senior",
+    "l6": "staff_plus",
+    "l7": "staff_plus",
+    "ic5": "staff_plus",
+    "ic6": "staff_plus",
+}
+
+_ROLE_FAMILY_BODY_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "engineering_management",
         re.compile(
-            r"\b(?:engineering\s+manager|engineer\s+manager|eng\.?\s+(?:manager|mgr\.?)|"
-            r"software\s+development\s+manager|"
-            r"vp\s+(?:of\s+)?engineering|vice\s+president\s+(?:of\s+)?engineering|"
-            r"director\s+(?:of\s+)?engineering|head\s+of\s+engineering|tech\s+lead\s+manager|cto|"
-            r"chief\s+technology\s+officer)\b",
-            re.IGNORECASE,
+            r"engineering\s+manager|engineer\s+manager|software\s+development\s+manager|"
+            r"vp(?:\s+of)?\s+engineering|vice\s+president(?:\s+of)?\s+engineering|"
+            r"director(?:\s+of)?\s+engineering|head\s+of\s+engineering|tech\s+lead\s+manager|"
+            r"cto|chief\s+technology\s+officer"
         ),
     ),
     (
         "ml_ai",
         re.compile(
-            r"\b(?:machine\s+learning|ml\s+engineer|ai\s+engineer|llm\s+engineer|nlp\s+engineer|"
-            r"computer\s+vision|deep\s+learning|applied\s+scientist|research\s+scientist|"
-            r"generative\s+ai|ai\s+researcher)\b",
-            re.IGNORECASE,
+            r"(?:machine\s+learning|ml|ai|llm|nlp|computer\s+vision|deep\s+learning|generative\s+ai)"
+            r"\s+(?:engineer|developer|scientist|researcher|architect)|"
+            r"applied\s+scientist|research\s+scientist|ai\s+researcher"
         ),
     ),
     (
         "data_engineering",
-        re.compile(
-            r"\b(?:data\s+engineer|analytics\s+engineer|data\s+platform\s+engineer|"
-            r"etl\s+engineer|big\s+data\s+engineer)\b",
-            re.IGNORECASE,
-        ),
+        re.compile(r"(?:data|analytics|data\s+platform|etl|big\s+data)\s+(?:engineer|developer)"),
     ),
     (
         "data_science",
-        re.compile(
-            r"\b(?:data\s+scientist|decision\s+scientist|quantitative\s+(?:researcher|analyst))\b",
-            re.IGNORECASE,
-        ),
+        re.compile(r"(?:data|decision)\s+scientist|quantitative\s+(?:researcher|analyst)"),
     ),
     (
         "data_analytics",
         re.compile(
-            r"\b(?:data\s+analyst|bi\s+analyst|business\s+intelligence\s+(?:analyst|engineer)|"
-            r"product\s+analyst|analytics\s+specialist)\b",
-            re.IGNORECASE,
+            r"(?:data|bi|business\s+intelligence|product)\s+analyst|"
+            r"business\s+intelligence\s+engineer|analytics\s+specialist"
         ),
     ),
     (
         "devops_sre",
         re.compile(
-            r"\b(?:devops|site\s+reliability|sre|infrastructure\s+engineer|cloud\s+engineer|"
-            r"platform\s+engineer|release\s+engineer|build\s+engineer)\b",
-            re.IGNORECASE,
+            r"(?:devops|site\s+reliability|infrastructure|cloud|platform|release|build)"
+            r"\s+(?:engineer|architect|developer)|sre"
         ),
     ),
     (
         "security",
         re.compile(
-            r"\b(?:security\s+engineer|application\s+security|appsec|infosec|cybersecurity|"
-            r"security\s+analyst|penetration\s+tester|detection\s+engineer)\b",
-            re.IGNORECASE,
+            r"(?:security|application\s+security|appsec|infosec|cybersecurity|detection)"
+            r"\s+(?:engineer|architect|analyst|specialist)|penetration\s+tester"
         ),
     ),
     (
         "qa_test",
         re.compile(
-            r"\b(?:qa\s+engineer|quality\s+assurance|sdet|test\s+engineer|"
-            r"automation\s+engineer|qa\s+analyst|software\s+tester)\b",
-            re.IGNORECASE,
+            r"(?:qa(?:\s+automation)?|quality\s+assurance|test|automation)\s+(?:engineer|analyst|tester)|"
+            r"sdet|software\s+tester"
         ),
     ),
     (
         "embedded_firmware",
-        re.compile(
-            r"\b(?:embedded\s+(?:software\s+)?(?:engineer|developer)|firmware\s+engineer|"
-            r"fpga\s+engineer|asic\s+engineer|rtos\s+engineer)\b",
-            re.IGNORECASE,
-        ),
+        re.compile(r"(?:embedded(?:\s+(?:software|firmware))?|firmware|fpga|asic|rtos)\s+(?:engineer|developer)"),
     ),
     (
         "mobile",
-        re.compile(
-            r"\b(?:ios\s+(?:engineer|developer)|android\s+(?:engineer|developer)|"
-            r"mobile\s+(?:software\s+)?(?:engineer|developer)|react\s+native\s+(?:engineer|developer)|"
-            r"flutter\s+(?:engineer|developer))\b",
-            re.IGNORECASE,
-        ),
+        re.compile(r"(?:ios|android|mobile(?:\s+software)?|react\s+native|flutter)\s+(?:engineer|developer)"),
     ),
     (
         "fullstack",
-        re.compile(
-            r"\b(?:full[-\s]?stack(?:\s+(?:software\s+)?(?:engineer|developer))?)\b",
-            re.IGNORECASE,
-        ),
+        re.compile(r"full[-\s]?stack(?:\s+(?:software\s+)?(?:engineer|developer))?"),
     ),
     (
         "frontend",
         re.compile(
-            r"\b(?:front[-\s]?end(?:\s+(?:software\s+)?(?:engineer|developer))?|"
-            r"ui\s+(?:software\s+)?(?:engineer|developer))\b",
-            re.IGNORECASE,
+            r"front[-\s]?end(?:\s+(?:software\s+)?(?:engineer|developer))?|ui\s+(?:software\s+)?(?:engineer|developer)"
         ),
     ),
     (
         "backend",
         re.compile(
-            r"\b(?:back[-\s]?end(?:\s+(?:software\s+)?(?:engineer|developer))?|"
+            r"back[-\s]?end(?:\s+(?:software\s+)?(?:engineer|developer))?|"
             r"server[-\s]?side\s+(?:engineer|developer)|api\s+(?:engineer|developer)|"
-            r"distributed\s+systems\s+engineer)\b",
-            re.IGNORECASE,
+            r"distributed\s+systems\s+(?:engineer|developer)"
         ),
     ),
     (
         "product",
-        re.compile(
-            r"\b(?:product\s+manager|technical\s+product\s+manager|product\s+owner|"
-            r"associate\s+product\s+manager)\b",
-            re.IGNORECASE,
-        ),
+        re.compile(r"(?:technical\s+)?product\s+manager|product\s+owner"),
     ),
     (
         "design",
-        re.compile(
-            r"\b(?:product\s+designer|ux\s+designer|ui/ux\s+designer|ux\s+researcher|"
-            r"interaction\s+designer)\b",
-            re.IGNORECASE,
-        ),
+        re.compile(r"(?:product|ux|ui/ux|interaction)\s+designer|ux\s+researcher"),
     ),
     (
         "software",
         re.compile(
-            r"\b(?:software\s+(?:development\s+)?engineer|software\s+developer|sde|swe|"
-            r"member\s+of\s+technical\s+staff|application\s+developer)\b",
-            re.IGNORECASE,
+            r"software(?:\s+development)?\s+engineer|software\s+developer|member\s+of\s+technical\s+staff|application\s+developer"
         ),
     ),
 )
 
+_PEOPLE_MANAGER_BODY_RE = _ROLE_FAMILY_BODY_RULES[0][1]
+_PRODUCT_MANAGER_BODY_RE = _ROLE_FAMILY_BODY_RULES[13][1]
+_ARCHITECT_STAFF_BODY_RE = re.compile(
+    r"(?:solutions?|software|enterprise)\s+architect|(?:engineering|technical)\s+fellow"
+)
+_IC_ROLE_BODY_RE = re.compile(
+    r"(?:(?:[a-z0-9+#.-]+\s+)?(?:systems?|solutions?|software|hardware|network|database|cloud|"
+    r"platform|infrastructure|security|data|ml|ai|research|product|design|support|sales|field|"
+    r"embedded|firmware|robotics|graphics|compiler|kernel|distributed|fullstack|full-stack|"
+    r"frontend|front-end|backend|back-end|devops|qa|test|automation|mobile|ios|android|web|"
+    r"application|analytics|release|build|detection|bi|business\s+intelligence|machine\s+learning|"
+    r"deep\s+learning|computer\s+vision|generative\s+ai|llm|nlp|sre|appsec|infosec)\s+)?"
+    r"(?:engineer|developer|programmer|architect)|"
+    r"(?:data|research|applied|ml|ai|decision)\s+scientist|"
+    r"(?:product|ux|ui/ux|interaction|graphic)\s+designer|"
+    r"(?:data|bi|business\s+intelligence|product|security|qa|quantitative)\s+analyst|"
+    r"(?:engineering|technical)\s+fellow|member\s+of\s+technical\s+staff|sdet|sre|tech\s+lead"
+)
+_INTERN_DISCIPLINE_BODY_RE = re.compile(
+    r"(?:software|backend|back-end|frontend|front-end|full[-\s]?stack|systems?|platform|cloud|"
+    r"infrastructure|data|ml|ai|machine\s+learning|security|qa|mobile|ios|android|embedded|"
+    r"firmware|product|ux|design)?\s*"
+    r"(?:engineering|science|analytics|design|development|management|research)"
+)
 
-def extract_role_family(title: str) -> str | None:
-    """Infer a canonical role family strictly from explicit title cues; return None if unclear."""
-    norm = extract_title_norm(title)
-    if norm is None:
+
+def _normalize_title_clause(clause: str) -> str:
+    cleaned = " ".join(clause.split()).strip(" -–—|/,:")
+    for pattern, replacement in _TITLE_ABBREV_PATTERNS:
+        cleaned = pattern.sub(replacement, cleaned)
+    normalized = " ".join(cleaned.casefold().split())
+    if normalized.startswith("synthetic "):
+        normalized = normalized[len("synthetic ") :]
+    return normalized
+
+
+def _extract_title_head(title: str) -> str | None:
+    """Return the normalized primary role clause of a title, skipping leading location tags."""
+    if not title or not title.strip() or len(title) > _MAX_TITLE_CHARS:
         return None
-    for family, pattern in _ROLE_FAMILY_RULES:
-        if pattern.search(norm):
-            return family
+    without_brackets = _TITLE_ANY_BRACKET_RE.sub(" ", title)
+    for clause in _TITLE_CLAUSE_SPLIT_RE.split(without_brackets):
+        stripped = clause.strip()
+        if not stripped:
+            continue
+        if _readable(stripped) is not None:
+            continue
+        normalized = _normalize_title_clause(stripped)
+        return normalized or None
     return None
 
 
-# ---------- Seniority ----------
+def _parse_title_head(head: str) -> tuple[Seniority | None, str, Seniority | None]:
+    """Split a normalized title head into (prefix_seniority, role_body, suffix_seniority)."""
+    rest = head
+    prefix_tier: Seniority | None = None
+    for _ in range(2):
+        matched_prefix: tuple[str, Seniority] | None = None
+        for word, tier in _TITLE_PREFIX_LEVELS:
+            if rest.startswith(word + " "):
+                matched_prefix = (word, tier)
+                break
+        if matched_prefix is None:
+            break
+        word, tier = matched_prefix
+        rest = rest[len(word) + 1 :].strip()
+        if prefix_tier is None or _SENIORITY_RANK[tier] > _SENIORITY_RANK[prefix_tier]:
+            prefix_tier = tier
 
-_SENIORITY_RULES: tuple[tuple[Seniority, re.Pattern[str]], ...] = (
-    (
-        "intern",
-        re.compile(r"\b(?:intern|internship|co-op|coop|apprentice)\b", re.IGNORECASE),
-    ),
-    (
-        "manager",
-        re.compile(
-            r"\b(?:engineering\s+manager|engineer\s+manager|eng\.?\s+(?:manager|mgr\.?)|"
-            r"software\s+development\s+manager|"
-            r"product\s+manager|director|vp|vice\s+president|head\s+of|cto|"
-            r"chief\s+technology\s+officer)\b",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "staff_plus",
-        re.compile(
-            r"\b(?:(?<!of\s)(?<!technical\s)staff"
-            r"(?!\s+(?:accountant|assistant|coordinator|nurse|recruiter|member|writer|attorney|counsel|ing\b))|"
-            r"principal|distinguished|fellow|solutions?\s+architect|"
-            r"software\s+architect|enterprise\s+architect|l6|l7|ic5|ic6)\b",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "senior",
-        re.compile(
-            r"\b(?:senior|sr\.?|tech\s+lead|lead\s+(?:software|backend|frontend|full[-\s]?stack|"
-            r"data|ml|ai|platform|security|qa|mobile|product|design)?\s*(?:engineer|developer|scientist|"
-            r"architect|designer)|iii|iv|l5|level\s+3|ic4)\b",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "mid",
-        re.compile(
-            r"\b(?:mid[-\s]?level|intermediate|sde[-\s]?(?:ii|2)|swe[-\s]?(?:ii|2)|"
-            r"engineer[-\s]?(?:ii|2)|developer[-\s]?(?:ii|2)|level\s+2|l4)\b",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "entry",
-        re.compile(
-            r"\b(?:junior|jr\.?|entry[-\s]?level|new\s+grad(?:uate)?|graduate\s+(?:engineer|developer)|"
-            r"fresher|associate\s+(?:software|engineer|developer|product|data|analyst|qa)|"
-            r"sde[-\s]?(?:i|1)|swe[-\s]?(?:i|1)|engineer[-\s]?(?:i|1)|developer[-\s]?(?:i|1)|"
-            r"level\s+1|l3)\b",
-            re.IGNORECASE,
-        ),
-    ),
-)
-_SENIORITY_ASSISTANT_TO_RE = re.compile(
-    r"\b(?:assistant|aide)\s+to\b",
-    re.IGNORECASE,
-)
+    suffix_tier: Seniority | None = None
+    suffix_match = _TITLE_SUFFIX_LEVEL_RE.fullmatch(rest)
+    if suffix_match is not None:
+        raw_suffix = " ".join(suffix_match.group("suffix").casefold().split())
+        suffix_tier = _SUFFIX_LEVEL_MAP.get(raw_suffix)
+        rest = suffix_match.group("body").strip(" -")
+
+    return prefix_tier, rest, suffix_tier
+
+
+def _role_family_from_head(head: str) -> str | None:
+    _, body, suffix_tier = _parse_title_head(head)
+    if not body:
+        return None
+    for family, pattern in _ROLE_FAMILY_BODY_RULES:
+        if pattern.fullmatch(body):
+            return family
+    if suffix_tier == "intern" and body == "software engineering":
+        return "software"
+    return None
+
+
+def extract_role_family(title: str) -> str | None:
+    """Infer a canonical role family only when the role itself is the head of the title."""
+    head = _extract_title_head(title)
+    if head is None:
+        return None
+    return _role_family_from_head(head)
 
 
 def extract_seniority(title: str, description: str = "") -> Seniority | None:
-    """Extract seniority level strictly from the posting title; return None if unclear."""
+    """Extract seniority level strictly from positive title-head shapes; return None if unclear."""
     _ = description
-    if len(title) > _MAX_TITLE_CHARS or _SENIORITY_ASSISTANT_TO_RE.search(title):
+    head = _extract_title_head(title)
+    if head is None:
         return None
-    for level, pattern in _SENIORITY_RULES:
-        if pattern.search(title):
-            return level
+    prefix_tier, body, suffix_tier = _parse_title_head(head)
+    if not body:
+        return None
+    if _PEOPLE_MANAGER_BODY_RE.fullmatch(body):
+        return "intern" if suffix_tier == "intern" else "manager"
+    if _PRODUCT_MANAGER_BODY_RE.fullmatch(body):
+        if suffix_tier is not None:
+            return suffix_tier
+        return prefix_tier if prefix_tier is not None else "manager"
+    if _ARCHITECT_STAFF_BODY_RE.fullmatch(body):
+        if suffix_tier is not None:
+            return suffix_tier
+        return prefix_tier if prefix_tier is not None else "staff_plus"
+    if body == "tech lead":
+        return suffix_tier or prefix_tier or "senior"
+    is_known_ic = any(pattern.fullmatch(body) for _, pattern in _ROLE_FAMILY_BODY_RULES) or bool(
+        _IC_ROLE_BODY_RE.fullmatch(body)
+    )
+    if is_known_ic:
+        return suffix_tier if suffix_tier is not None else prefix_tier
+    if suffix_tier == "intern" and _INTERN_DISCIPLINE_BODY_RE.fullmatch(body):
+        return "intern"
     return None
 
 
@@ -739,7 +811,8 @@ for _phrase in ("remote", "remotely", "wfh", "work from home"):
 _add_phrase("hybrid", _Entry("flag", "hybrid"))
 for _phrase in ("onsite", "on site", "in office", "office", "in person"):
     _add_phrase(_phrase, _Entry("flag", "onsite"))
-for _phrase in ("worldwide", "anywhere", "global", "globally", "world"):
+_add_phrase("anywhere", _Entry("global", "anywhere"))
+for _phrase in ("worldwide", "global", "globally", "world"):
     _add_phrase(_phrase, _Entry("global", "*"))
 for _phrase in ("only", "and", "or", "in", "within", "the", "based", "fully"):
     _add_phrase(_phrase, _Entry("filler", _phrase))
@@ -747,6 +820,14 @@ for _phrase in ("only", "and", "or", "in", "within", "the", "based", "fully"):
 _UPPER_CODE_LOWER_WORDS = frozenset({"us", "uk", "eu"})
 _TOKEN_RE = re.compile(r"[^\W\d_]+|\d+")
 _LOCATION_SPLIT_RE = re.compile(r"[;|\n]")
+_IANA_TZ_RE = re.compile(
+    r"(?<![A-Za-z0-9_])"
+    r"(?:America|Europe|Asia|Africa|Australia|Pacific|Atlantic)"
+    r"/(?:[A-Za-z]+_[A-Za-z_]+|[A-Za-z]{3,})"
+    r"(?:/(?:[A-Za-z]+_[A-Za-z_]+|[A-Za-z]{3,}))?"
+    r"(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
 
 
 def _location_tokens(text: str) -> list[str]:
@@ -818,16 +899,35 @@ def _append_unique(items: list[str], values: tuple[str, ...] | list[str]) -> Non
             items.append(value)
 
 
+def _scoped_anywhere_indices(entries: list[_Entry]) -> set[int]:
+    """Indices of 'anywhere' in the positive shape 'anywhere in [the] <country or region>'."""
+    scoped: set[int] = set()
+    for idx, entry in enumerate(entries):
+        if entry.kind != "global" or entry.name != "anywhere":
+            continue
+        next_idx = idx + 1
+        if next_idx < len(entries) and entries[next_idx].kind == "filler" and entries[next_idx].name == "in":
+            target_idx = next_idx + 1
+            if target_idx < len(entries) and entries[target_idx].kind == "filler" and entries[target_idx].name == "the":
+                target_idx += 1
+            if target_idx < len(entries) and entries[target_idx].kind in {"country", "region"}:
+                scoped.add(idx)
+    return scoped
+
+
 def _parse_segment(text: str) -> _Segment | None:
     """Read one location; None when any word is unknown or a city disagrees with the state or country after it."""
+    if _IANA_TZ_RE.search(text):
+        return None
     entries = _match_entries(text)
     if entries is None:
         return None
+    scoped_anywhere = _scoped_anywhere_indices(entries)
     segment = _Segment()
-    meaningful = [entry for entry in entries if entry.kind != "filler"]
+    meaningful = [(idx, entry) for idx, entry in enumerate(entries) if entry.kind != "filler"]
     city_countries: list[str | None] = []
     previous: _Entry | None = None
-    for entry in meaningful:
+    for idx, entry in meaningful:
         if entry.kind == "code":
             if previous is None or previous.kind != "city":
                 return None
@@ -851,7 +951,8 @@ def _parse_segment(text: str) -> _Segment | None:
         if entry.kind == "flag":
             segment.flags.add(entry.name)
         elif entry.kind == "global":
-            segment.has_global = True
+            if idx not in scoped_anywhere:
+                segment.has_global = True
         elif entry.kind == "city":
             _append_unique(segment.cities, [entry.name])
             city_countries.append(entry.countries[0] if entry.countries else None)
@@ -884,18 +985,18 @@ def _segment_eligible(segment: _Segment) -> list[str] | None:
 
     Country and region words give the list, and every city or state named must lie inside it ("Remote - London,
     UK"). A city or state outside the list, or with no country, makes it unknown ("Remote - India or California").
-    Worldwide words give '*' only when no place at all is named.
+    Worldwide words give '*' only when no country, region or place is named (except scoped 'anywhere in [the] ...').
     """
     if segment.unresolved_place:
         return None
+    if segment.has_global:
+        if segment.eligible or segment.has_place:
+            return None
+        return ["*"]
     if segment.eligible:
         if any(code not in segment.eligible for code in segment.place_countries):
             return None
         return list(segment.eligible)
-    if segment.has_place:
-        return None
-    if segment.has_global:
-        return ["*"]
     return None
 
 
@@ -965,13 +1066,16 @@ def _readable(text: str) -> _Segment | None:
 def _title_segments(title: str) -> list[_Segment] | None:
     """Parts of the title that read entirely as a location, such as "(Remote, US)" or "- Bengaluru".
 
-    None means the title says something about location that cannot be read, and then nothing is taken from it: a part
-    that mentions a place or workplace word without reading as a location ("Remote Sensing Scientist"), or a bracket
-    attached to a location part that does not read ("Remote - Europe (excluding UK)"). A bracket that mentions no
-    place, inside a part that is not a location ("Backend Engineer (Python)"), is ignored.
+    None means the title says something about location that cannot be read, and then nothing is taken from it: an
+    IANA time zone, a part that mentions a place or workplace word without reading as a location ("Remote Sensing
+    Scientist"), or any unreadable part or bracket once a location part has been read (except a single trailing
+    role-title part after a leading location such as "Remote, EMEA - Backend Engineer"). A bracket that mentions no
+    place inside a leading non-location part ("Backend Engineer (Python) - Bengaluru") is ignored.
     """
     if len(title) > _MAX_TITLE_LOCATION_CHARS:
         return []
+    if _IANA_TZ_RE.search(title):
+        return None
     brackets: list[str] = []
 
     def _mark(match: re.Match[str]) -> str:
@@ -979,21 +1083,46 @@ def _title_segments(title: str) -> list[_Segment] | None:
         return f" \x00{len(brackets) - 1}\x00 "
 
     masked = _TITLE_BRACKET_RE.sub(_mark, title)
+    pieces = _TITLE_SPLIT_RE.split(masked)
     segments: list[_Segment] = []
-    for piece in _TITLE_SPLIT_RE.split(masked):
+    seen_location = False
+    seen_title_head = False
+    for idx, piece in enumerate(pieces):
         remainder = _TITLE_MARK_RE.sub(" ", piece)
         piece_segment = _readable(remainder)
+        bracket_indices = _TITLE_MARK_RE.findall(piece)
         if piece_segment is not None:
+            seen_location = True
             segments.append(piece_segment)
-        elif _mentions_location(remainder):
-            return None
-        for index in _TITLE_MARK_RE.findall(piece):
-            bracket = brackets[int(index)]
-            bracket_segment = _readable(bracket)
-            if bracket_segment is not None:
+            for index in bracket_indices:
+                bracket = brackets[int(index)]
+                bracket_segment = _readable(bracket)
+                if bracket_segment is None:
+                    return None
                 segments.append(bracket_segment)
-            elif piece_segment is not None or _mentions_location(bracket):
+            continue
+
+        if _mentions_location(remainder):
+            return None
+        if seen_location:
+            is_trailing_title = (
+                not seen_title_head
+                and idx == len(pieces) - 1
+                and not bracket_indices
+                and _role_family_from_head(_normalize_title_clause(remainder)) is not None
+            )
+            if not is_trailing_title:
                 return None
+        else:
+            seen_title_head = True
+            for index in bracket_indices:
+                bracket = brackets[int(index)]
+                bracket_segment = _readable(bracket)
+                if bracket_segment is not None:
+                    seen_location = True
+                    segments.append(bracket_segment)
+                elif seen_location or _mentions_location(bracket):
+                    return None
     return segments
 
 

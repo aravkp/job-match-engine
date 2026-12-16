@@ -692,3 +692,87 @@ def test_cautious_rules_do_not_invent_columns_end_to_end_postgres(
         ).fetchone()
         # A city with a state gives a country but not eligibility; salary in the description is never read.
         assert row4 == (["US"], ["Cambridge"], None, None, None)
+
+
+def test_review_regressions_stored_as_unknown_or_exact_values_postgres(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+) -> None:
+    """End-to-end Postgres checks for time zones, mixed global, title exclusions, title head, and prose skills."""
+    cases = [
+        (
+            RawPosting(
+                external_id="syn-rev-1",
+                url="https://example.invalid/jobs/rev-1",
+                title="SYNTHETIC Associate Product Manager",
+                company="Acme Labs",
+                location="Remote (Europe/Berlin)",
+                description="Swift and accurate reporting. Design power transformers for substations.",
+                source_kind="greenhouse",
+            ),
+            ("product", "entry", None, None, None, None, []),
+        ),
+        (
+            RawPosting(
+                external_id="syn-rev-2",
+                url="https://example.invalid/jobs/rev-2",
+                title="SYNTHETIC Technical Recruiter - Machine Learning",
+                company="Acme Labs",
+                location="Remote - US or Worldwide",
+                description="Go above and beyond. You react quickly. Build guard rails. TS/SCI clearance.",
+                source_kind="greenhouse",
+            ),
+            (None, None, "remote", ["US"], None, None, []),
+        ),
+        (
+            RawPosting(
+                external_id="syn-rev-3",
+                url="https://example.invalid/jobs/rev-3",
+                title="SYNTHETIC Executive Assistant, Office of the CTO",
+                company="Acme Labs",
+                location="Remote - India or anywhere",
+                description="Python, Go, Rust.",
+                source_kind="greenhouse",
+            ),
+            (None, None, "remote", ["IN"], None, None, ["go", "python", "rust"]),
+        ),
+        (
+            RawPosting(
+                external_id="syn-rev-4",
+                url="https://example.invalid/jobs/rev-4",
+                title="SYNTHETIC Backend Engineer - Remote - India - not eligible",
+                company="Acme Labs",
+                location=None,
+                description="Account Executive, DevOps.",
+                source_kind="greenhouse",
+            ),
+            ("backend", None, None, None, None, None, []),
+        ),
+        (
+            RawPosting(
+                external_id="syn-rev-5",
+                url="https://example.invalid/jobs/rev-5",
+                title="SYNTHETIC Postdoctoral Research Fellow",
+                company="Acme Labs",
+                location="Remote - America/New_York",
+                description="Teaching Fellow and Senior Care Assistant.",
+                source_kind="greenhouse",
+            ),
+            (None, None, None, None, None, None, []),
+        ),
+    ]
+    board = BoardConfig(kind="greenhouse", slug="acmelabs", name="Acme Labs")
+    with db_pool.connection() as conn, conn.transaction():
+        source_id = ensure_source(conn, board)
+        for raw, expected in cases:
+            norm = normalize_posting(raw)
+            upsert_res = upsert_posting(conn, source_id, norm)
+            extract_and_persist_posting(conn, posting_id=upsert_res.posting_id, posting=norm, fx=_test_fx())
+            row = conn.execute(
+                """
+                SELECT role_family, seniority, remote_type, countries, cities, eligible_countries, skills
+                FROM postings
+                WHERE id = %s
+                """,
+                (upsert_res.posting_id,),
+            ).fetchone()
+            assert row == expected, f"Mismatch for {raw.external_id}: got {row}, expected {expected}"
