@@ -1,6 +1,6 @@
 # Autopilot status
 
-Updated 16/12/2026, 11:11:38 am. 9 of 31 done, 0 blocked.
+Updated 16/12/2026, 11:38:35 am. 10 of 31 done, 0 blocked.
 
 | Task | Phase | What | Status | Notes |
 |---|---|---|---|---|
@@ -12,7 +12,7 @@ Updated 16/12/2026, 11:11:38 am. 9 of 31 done, 0 blocked.
 | T06 | 1 Ingestion | Idempotent upsert, source runs and safe expiry | done | Final check on 61483e6. verify.sh passes: ruff, format, mypy strict on 43 files, migrations up/down/up, 178 tests. I read the whole diff since 12fd030 (ingest.sql, upsert.py, expire.py, runs.py, pool.py, the tests, DECISIONS #18-20, WHAT_BROKE). Acceptance tests 1-7 run run_board_ingest against real |
 | T07 | 1 Ingestion | Job queue, worker and daily schedule | done | Final check on 1e8e01a. verify.sh green (215 tests, ruff, mypy, migrations). Checked on a throwaway Postgres beyond the suite: (1) 4 real worker processes drained 1200 jobs, each run exactly once; on the DB-clock path a 16-min lock was reclaimed (attempt 2) and a 14-min one was not. (2) Handler erro |
 | T08 | 1 Ingestion | Rules extractor and field precedence | done | Passed by the author (DECISIONS #30). verify.sh passes on ae7a07c (579 tests). Attempt 7 fixed all six findings of the last Sonnet check, only added test rows, and was spot-checked on about 140 attack inputs and 50 ordinary titles and skill sentences. Known limitations are in autopilot/evidence/T08. |
-| T09 | 1 Ingestion | ONNX embedder with pinned model files | todo |  |
+| T09 | 1 Ingestion | ONNX embedder with pinned model files | done | Final check at 363fbce. verify.sh green (601 passed); pinned file SHA-256s on disk match config; all real-model tests ran here, and in a git-archive copy without models/ all 6 skip with a reason. Own end-to-end run on throwaway Postgres: 37 postings (script tag, injection text, C++/C#/.NET, Hindi/Ja |
 | T10 | 1 Ingestion | Deduplication with MinHash and embedding check | todo |  |
 | T11 | 1 Ingestion | Ingest command, boards check, dev seed, and Phase 1 report | todo |  |
 | T12 | 2 Search | Search core: full-text and vector retrieval, filters, RRF fusion, the search service and reasons | todo |  |
