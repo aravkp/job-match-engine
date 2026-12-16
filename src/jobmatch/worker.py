@@ -19,6 +19,7 @@ from psycopg_pool import ConnectionPool
 from jobmatch.config import QueueConfig, load_config, load_limits
 from jobmatch.db.pool import create_pool
 from jobmatch.embed.handler import make_embed_handler
+from jobmatch.extraction.merge import make_extract_handler
 from jobmatch.ingest.dedup import make_dedup_handler
 from jobmatch.logging import configure_logging, log_event, request_id_context
 from jobmatch.queue.jobs import (
@@ -51,14 +52,6 @@ class _JobLockLostError(RuntimeError):
         super().__init__(f"Lock lost for job {job_id} ({phase})")
         self.job_id = job_id
         self.phase = phase
-
-
-def _unimplemented_handler(kind: str) -> JobHandler:
-    def _handle(conn: Connection[TupleRow], job: ClaimedJob) -> None:
-        del conn, job
-        raise NotImplementedError(f"Job handler for '{kind}' is not implemented yet")
-
-    return _handle
 
 
 class HandlerRegistry:
@@ -99,9 +92,9 @@ class HandlerRegistry:
 
 
 def create_default_handler_registry() -> HandlerRegistry:
-    """Create a HandlerRegistry with embed/dedup handlers and placeholders for remaining kinds."""
+    """Create a HandlerRegistry with extract, embed, and dedup handlers."""
     registry = HandlerRegistry()
-    registry.register("extract", _unimplemented_handler("extract"))
+    registry.register("extract", make_extract_handler())
     registry.register("embed", make_embed_handler())
     registry.register("dedup", make_dedup_handler())
     return registry

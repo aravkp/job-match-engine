@@ -258,6 +258,7 @@ class IngestConfig(BaseModel):
     seconds_between_requests: float = Field(ge=0.0)
     expire_after_missing_runs: int = Field(gt=0)
     min_fetch_ratio_for_expiry: float = Field(gt=0.0, le=1.0)
+    expired_embedding_retention_days: int = Field(default=14, gt=0)
     user_agent_contact: str = Field(min_length=1)
 
 

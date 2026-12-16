@@ -16,11 +16,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from jobmatch.config import IngestConfig, load_boards, load_limits
 from jobmatch.db.sql import get_query
 from jobmatch.ingest.adapters.base import BoardConfig
+from jobmatch.ingest.dedup import DedupRunSummary, dedup_all
 from jobmatch.ingest.http import PoliteHttpClient
+from jobmatch.ingest.maintenance import delete_expired_posting_embeddings, refresh_lexeme_df
 from jobmatch.ingest.registry import AdapterRegistry
 from jobmatch.ingest.runs import BoardRunReport, run_boards_ingest
 from jobmatch.logging import log_event
-from jobmatch.queue.jobs import Clock, ensure_utc, utc_now
+from jobmatch.queue.jobs import Clock, enqueue_job, ensure_utc, utc_now
 
 INGEST_ADVISORY_LOCK_KEY = 74691001
 _MAX_CRON_SEARCH_DAYS = 1461  # Covers leap-year schedules such as Feb 29.
@@ -161,6 +163,10 @@ class IngestTriggerResult(BaseModel):
     inserted_total: int = Field(ge=0)
     changed_total: int = Field(ge=0)
     expired_total: int = Field(ge=0)
+    jobs_enqueued_total: int = Field(default=0, ge=0)
+    dedup_summary: DedupRunSummary | None = None
+    lexeme_df_count: int = Field(default=0, ge=0)
+    expired_embeddings_deleted: int = Field(default=0, ge=0)
     reports: list[BoardRunReport] = Field(default_factory=list)
 
 
@@ -278,6 +284,30 @@ def trigger_ingest(
     succeeded = sum(1 for report in reports if report.run.status == "success")
     partial = sum(1 for report in reports if report.run.status == "partial")
     failed = sum(1 for report in reports if report.run.status == "failed")
+    inserted_total = sum(report.run.inserted for report in reports)
+    changed_total = sum(report.run.changed for report in reports)
+    expired_total = sum(report.run.expired for report in reports)
+    jobs_enqueued_total = sum(report.jobs_enqueued for report in reports)
+
+    with pool.connection() as conn, conn.transaction():
+        dedup_summary = dedup_all(conn)
+        if inserted_total > 0 or changed_total > 0 or expired_total > 0:
+            dedup_job_id = enqueue_job(
+                conn,
+                kind="dedup",
+                dedupe_key="dedup:ingest:all",
+                payload={},
+                run_after=clock() if clock is not None else None,
+            )
+            if dedup_job_id is not None:
+                jobs_enqueued_total += 1
+        lexeme_df_count = refresh_lexeme_df(conn)
+        expired_embeddings_deleted = delete_expired_posting_embeddings(
+            conn,
+            older_than_days=active_ingest_config.expired_embedding_retention_days,
+            now=clock() if clock is not None else None,
+        )
+
     status: Literal["completed", "failed"] = (
         "failed" if attempted > 0 and succeeded == 0 and partial == 0 else "completed"
     )
@@ -289,9 +319,13 @@ def trigger_ingest(
         boards_succeeded=succeeded,
         boards_partial=partial,
         boards_failed=failed,
-        inserted_total=sum(report.run.inserted for report in reports),
-        changed_total=sum(report.run.changed for report in reports),
-        expired_total=sum(report.run.expired for report in reports),
+        inserted_total=inserted_total,
+        changed_total=changed_total,
+        expired_total=expired_total,
+        jobs_enqueued_total=jobs_enqueued_total,
+        dedup_summary=dedup_summary,
+        lexeme_df_count=lexeme_df_count,
+        expired_embeddings_deleted=expired_embeddings_deleted,
         reports=reports,
     )
 

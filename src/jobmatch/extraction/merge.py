@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
+from datetime import UTC, datetime
 
 from psycopg import Connection
 from psycopg.rows import TupleRow
 
-from jobmatch.config import FxConfig, LlmFieldsEnabled
+from jobmatch.config import FxConfig, LlmFieldsEnabled, load_fx, load_limits
 from jobmatch.db.sql import get_query
 from jobmatch.extraction.rules import extract_rules_from_posting, extract_salary
 from jobmatch.models.extraction import ExtractedFields, ExtractionOrigin, MergeResult
-from jobmatch.models.posting import NormalizedPosting, RawPosting
+from jobmatch.models.posting import NormalizedPosting, RawPosting, RemoteType, SourceKind
+from jobmatch.queue.jobs import ClaimedJob
 
 RULES_EXTRACTOR_NAME = "rules-v1"
+ExtractHandler = Callable[[Connection[TupleRow], ClaimedJob], None]
 
 _SCALAR_OR_LIST_FIELDS: tuple[str, ...] = (
     "title_norm",
@@ -235,3 +239,99 @@ def extract_and_persist_posting(
     )
     apply_merged_fields(conn, posting_id=posting_id, fields=merged.fields)
     return merged
+
+
+def _extract_posting_id(payload: dict[str, object]) -> int:
+    raw = payload.get("posting_id")
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
+        raise ValueError(f"Extract job payload requires positive integer 'posting_id', got {raw!r}")
+    return raw
+
+
+def _as_source_kind(value: object) -> SourceKind | None:
+    if value == "greenhouse":
+        return "greenhouse"
+    if value == "ashby":
+        return "ashby"
+    if value == "lever":
+        return "lever"
+    if value == "hn":
+        return "hn"
+    return None
+
+
+def _as_remote_type(value: object) -> RemoteType | None:
+    if value == "remote":
+        return "remote"
+    if value == "hybrid":
+        return "hybrid"
+    if value == "onsite":
+        return "onsite"
+    return None
+
+
+def make_extract_handler(
+    *,
+    fx: FxConfig | None = None,
+    llm_fields_enabled: LlmFieldsEnabled | None = None,
+) -> ExtractHandler:
+    """Create a queue worker handler for `extract` jobs using the rules baseline."""
+
+    def _handle(conn: Connection[TupleRow], job: ClaimedJob) -> None:
+        posting_id = _extract_posting_id(job.payload)
+        row = conn.execute(
+            get_query("get_posting_for_extraction", "maintenance.sql"),
+            {"posting_id": posting_id},
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"Posting {posting_id} not found")
+
+        (
+            _pid,
+            external_id,
+            url,
+            apply_url,
+            title,
+            company,
+            company_norm,
+            location_raw,
+            description,
+            posted_at,
+            content_hash,
+            _remote_type,
+            raw_source_kind,
+        ) = row
+
+        effective_posted_at: datetime | None = None
+        if isinstance(posted_at, datetime):
+            effective_posted_at = (
+                posted_at.replace(tzinfo=UTC) if posted_at.tzinfo is None else posted_at.astimezone(UTC)
+            )
+
+        posting = NormalizedPosting(
+            external_id=str(external_id),
+            url=str(url),
+            apply_url=str(apply_url) if apply_url is not None else None,
+            title=str(title),
+            company=str(company),
+            company_norm=str(company_norm),
+            location_raw=str(location_raw) if location_raw is not None else None,
+            description=str(description),
+            pay=None,
+            posted_at=effective_posted_at,
+            source_kind=_as_source_kind(raw_source_kind),
+            remote_type=_as_remote_type(None),
+            content_hash=bytes(content_hash),
+        )
+        active_fx = load_fx() if fx is None else fx
+        active_flags = load_limits().extraction.llm_fields_enabled if llm_fields_enabled is None else llm_fields_enabled
+        extract_and_persist_posting(
+            conn,
+            posting_id=posting_id,
+            posting=posting,
+            source=ExtractedFields(),
+            fx=active_fx,
+            llm_fields_enabled=active_flags,
+        )
+
+    return _handle
