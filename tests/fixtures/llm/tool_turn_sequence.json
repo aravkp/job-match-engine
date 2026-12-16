@@ -1,0 +1,60 @@
+[
+  {
+    "candidates": [
+      {
+        "content": {
+          "role": "model",
+          "parts": [
+            {
+              "thought_signature": "c3ludGhldGljLXRob3VnaHQtc2lnbmF0dXJlLTE=",
+              "function_call": {
+                "id": "call_search_1",
+                "name": "search_jobs",
+                "args": {
+                  "query": "SYNTHETIC backend engineer Examplecorp",
+                  "k": 5
+                }
+              }
+            }
+          ]
+        },
+        "finish_reason": "STOP"
+      }
+    ],
+    "usage_metadata": {
+      "prompt_token_count": 310,
+      "candidates_token_count": 28,
+      "thoughts_token_count": 22,
+      "total_token_count": 360
+    }
+  },
+  {
+    "candidates": [
+      {
+        "content": {
+          "role": "model",
+          "parts": [
+            {
+              "function_call": {
+                "id": "call_final_1",
+                "name": "final_answer",
+                "args": {
+                  "text": "SYNTHETIC match at Examplecorp (job 101).",
+                  "cited_job_ids": [101],
+                  "follow_up": "Filter by remote only?"
+                }
+              }
+            }
+          ]
+        },
+        "finish_reason": "STOP"
+      }
+    ],
+    "usage_metadata": {
+      "prompt_token_count": 420,
+      "candidates_token_count": 36,
+      "thoughts_token_count": 14,
+      "total_token_count": 470
+    }
+  }
+]

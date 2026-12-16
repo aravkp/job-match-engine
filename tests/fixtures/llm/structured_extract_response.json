@@ -1,0 +1,21 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "text": "{\"note\": \"SYNTHETIC\", \"company\": \"Examplecorp\", \"role_family\": \"backend\", \"seniority\": \"entry\", \"remote_type\": \"hybrid\"}"
+          }
+        ]
+      },
+      "finish_reason": "STOP"
+    }
+  ],
+  "usage_metadata": {
+    "prompt_token_count": 240,
+    "candidates_token_count": 48,
+    "thoughts_token_count": 12,
+    "total_token_count": 300
+  }
+}
