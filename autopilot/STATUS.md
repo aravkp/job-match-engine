@@ -1,6 +1,6 @@
 # Autopilot status
 
-Updated 16/12/2026, 6:09:23 am. 7 of 31 done, 1 blocked.
+Updated 16/12/2026, 6:33:29 am. 8 of 31 done, 1 blocked.
 
 | Task | Phase | What | Status | Notes |
 |---|---|---|---|---|
@@ -24,7 +24,7 @@ Updated 16/12/2026, 6:09:23 am. 7 of 31 done, 1 blocked.
 | T18 | 3 Eval v0 | Metrics, statistics, systems, make eval, and Phase 3 report | todo |  |
 | T19 | 4 Rerank and gate | Cross-encoder reranking with a time budget, and the HNSW recall sweep | todo |  |
 | T20 | 4 Rerank and gate | CI eval gate, and Phase 4 report | todo |  |
-| T21 | 5 LLM extraction | LLM client, shared quota, cache and call log | todo |  |
+| T21 | 5 LLM extraction | LLM client, shared quota, cache and call log | done | Read the diff 181285f..HEAD (llm/base, gemini, fake, quota, cache, call_log, llm.sql, config, tests). verify.sh: 410 passed, ruff/mypy/migrations clean. Checked the google-genai 3.9.0 citations in .venv: response_json_schema and thinking_config are fields on GenerateContentConfig, AFC defaults on un |
 | T22 | 5 LLM extraction | LLM extractor in batches of 8, and the Hacker News adapter | todo |  |
 | T23 | 5 LLM extraction | Extraction eval and filter eval, and Phase 5 report | todo |  |
 | T24 | 6 Profiles | Profiles, local resume parsing that stores nothing, erasure, export and the privacy page | todo |  |
