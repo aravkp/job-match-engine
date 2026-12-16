@@ -18,6 +18,7 @@ from psycopg_pool import ConnectionPool
 
 from jobmatch.config import QueueConfig, load_config, load_limits
 from jobmatch.db.pool import create_pool
+from jobmatch.embed.handler import make_embed_handler
 from jobmatch.logging import configure_logging, log_event, request_id_context
 from jobmatch.queue.jobs import (
     ClaimedJob,
@@ -33,7 +34,7 @@ from jobmatch.queue.jobs import (
 )
 from jobmatch.queue.schedule import DailyScheduler, trigger_ingest
 
-DEFAULT_JOB_KINDS: tuple[str, ...] = ("embed", "extract", "dedup")
+DEFAULT_JOB_KINDS: tuple[str, ...] = ("extract", "embed", "dedup")
 JobHandler = Callable[[Connection[TupleRow], ClaimedJob], None]
 _SignalHandler = Callable[[int, FrameType | None], object] | int | None
 
@@ -97,10 +98,11 @@ class HandlerRegistry:
 
 
 def create_default_handler_registry() -> HandlerRegistry:
-    """Create a HandlerRegistry populated with placeholders for embed, extract, and dedup."""
+    """Create a HandlerRegistry with the embed handler and placeholders for remaining kinds."""
     registry = HandlerRegistry()
-    for kind in DEFAULT_JOB_KINDS:
-        registry.register(kind, _unimplemented_handler(kind))
+    registry.register("extract", _unimplemented_handler("extract"))
+    registry.register("embed", make_embed_handler())
+    registry.register("dedup", _unimplemented_handler("dedup"))
     return registry
 
 
