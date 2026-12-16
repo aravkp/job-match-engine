@@ -123,7 +123,7 @@ _SKILL_PATTERNS = _compile_alias_patterns()
 # Contextual matchers for bare "Go" to avoid matching English prose like "go-to-market",
 # "go to market", "go beyond", "ready to go", or "go live".
 _TECH_NEIGHBOR_ALT = (
-    r"(?:python|rust|java|javascript|typescript|c\+\+|c#|ruby|scala|kotlin|sql|"
+    r"(?:python|rust|java|javascript|typescript|c\+\+|c#|\.net|ruby|scala|kotlin|sql|"
     r"kubernetes|k8s|docker|terraform|grpc|graphql|aws|gcp|postgresql|redis|kafka)"
 )
 _GO_REJECT_PHRASES_RE = re.compile(
@@ -134,9 +134,9 @@ _GO_TECH_PHRASE_RE = re.compile(
     rf"(?:"
     rf"(?<![A-Za-z0-9_+#.-])go\s+(?:programming|language|engineer|developer|programmer|backend|"
     rf"microservices|services|codebase|runtime|sdk)\b"
-    rf"|\b{_TECH_NEIGHBOR_ALT}\s*(?:,|/|&|\band\b|\bor\b)\s*go(?![A-Za-z0-9_+#-])"
-    rf"|(?<![A-Za-z0-9_+#.-])go\s*(?:,|/|&|\band\b|\bor\b)\s*{_TECH_NEIGHBOR_ALT}\b"
-    rf"|\b(?:skills?|languages?|stack)\s*[:\-]\s*(?:[^\n.;]*?,\s*)?go(?![A-Za-z0-9_+#-])"
+    rf"|(?<![A-Za-z0-9_+#.-]){_TECH_NEIGHBOR_ALT}\s*(?:,|/|&|\band\b|\bor\b)\s*go(?![A-Za-z0-9_+#-])"
+    rf"|(?<![A-Za-z0-9_+#.-])go\s*(?:,|/|&|\band\b|\bor\b)\s*{_TECH_NEIGHBOR_ALT}(?![A-Za-z0-9_+#-])"
+    rf"|\b(?:skills?|languages?|stack)\s*[:\-]\s*(?:[^\n.;]*?[,/&]\s*)?go(?![A-Za-z0-9_+#-])"
     rf")",
     re.IGNORECASE,
 )
@@ -155,16 +155,18 @@ _GO_PROSE_PREFIX_RE = re.compile(
 # Contextual matchers for bare uppercase "C" so "C++", "C#", "Series C", "C-level",
 # and "(a) ... (b) ... (c)" do not match the C programming language.
 _C_NEIGHBOR_ALT = (
-    r"(?:c\+\+|python|rust|go|golang|java|assembly|linux|embedded|rtos|firmware|verilog|vhdl|cuda|bash|shell|perl)"
+    r"(?:c\+\+|c#|\.net|python|rust|go|golang|java|assembly|linux|embedded|rtos|firmware|"
+    r"verilog|vhdl|cuda|bash|shell|perl)"
 )
+_C_SUFFIX = r"(?![A-Za-z0-9_+#-])(?!(?:\.[A-Za-z0-9_]))"
 _C_TECH_PHRASE_RE = re.compile(
     rf"(?:"
-    rf"(?<![A-Za-z0-9_+#.-])C\s*/\s*C\+\+(?![A-Za-z0-9_+#-])"
-    rf"|(?<![A-Za-z0-9_+#.-])C\s+(?:programming|language|code|compiler|developer|engineer|runtime|library|libraries)\b"
-    rf"|\b{_C_NEIGHBOR_ALT}\s*(?:,|/|&|\band\b|\bor\b)\s*C(?![A-Za-z0-9_+#.-])"
-    rf"|(?<![A-Za-z0-9_+#.-])C\s*(?:,|/|&|\band\b|\bor\b)\s*{_C_NEIGHBOR_ALT}\b"
-    rf"|\b(?:in|using|with|written\s+in)\s+C(?=(?:\s*[.,;/)]|\s+(?:and|or)\b|$))"
-    rf"|\b(?:skills?|languages?|stack)\s*[:\-]\s*C(?![A-Za-z0-9_+#.-])"
+    rf"(?<![A-Za-z0-9_+#.-])(C)\s*/\s*C\+\+(?![A-Za-z0-9_+#-])"
+    rf"|(?<![A-Za-z0-9_+#.-])(C)\s+(?i:programming|language|code|compiler|developer|engineer|runtime|library|libraries)\b"
+    rf"|(?<![A-Za-z0-9_+#.-])(?i:{_C_NEIGHBOR_ALT})\s*(?:,|/|&|\b(?i:and|or)\b)\s*(C){_C_SUFFIX}"
+    rf"|(?<![A-Za-z0-9_+#.-])(C)\s*(?:,|/|&|\b(?i:and|or)\b)\s*(?i:{_C_NEIGHBOR_ALT})(?![A-Za-z0-9_+#-])"
+    rf"|\b(?i:in|using|with|written\s+in)\s+(C)(?=(?:\s*[.,;/)]|\s+(?i:and|or)\b|$))"
+    rf"|\b(?i:skills?|languages?|stack)\s*[:\-]\s*(?:[^\n.;]*?[,/&]\s*)?(C){_C_SUFFIX}"
     rf")"
 )
 _C_BAD_PREFIX_RE = re.compile(
@@ -195,7 +197,8 @@ def _has_go_language(text: str) -> bool:
 
 def _has_c_language(text: str) -> bool:
     for match in _C_TECH_PHRASE_RE.finditer(text):
-        prefix = text[max(0, match.start() - 24) : match.start()]
+        c_pos = next((match.start(i) for i in range(1, 7) if match.start(i) != -1), match.start())
+        prefix = text[max(0, c_pos - 24) : c_pos]
         if _C_BAD_PREFIX_RE.search(prefix):
             continue
         return True
