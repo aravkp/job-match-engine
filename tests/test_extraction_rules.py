@@ -174,9 +174,13 @@ def test_extract_remote_type(title: str, location_raw: str | None, description: 
         ("SWE", "Remote", "You may travel anywhere in India occasionally.", None, None, None),
         # Dots inside "U.S." do not end the eligibility clause.
         ("SWE", "Remote", "Must be located in the U.S. or Canada.", None, None, ["US", "CA"]),
-        # The remote segment of a title is read together with the segments after it.
+        # The remote segment of a title is read together with the segments after it (including segment 0).
         ("Backend Engineer - Remote - India", None, "", ["IN"], None, ["IN"]),
         ("Senior Engineer - Platform - Remote - EMEA", None, "", None, None, list(EMEA_COUNTRIES)),
+        ("Remote, EMEA - Backend Engineer", None, "", None, None, list(EMEA_COUNTRIES)),
+        ("Remote (US only) - Backend Engineer", None, "", ["US"], None, ["US"]),
+        ("Remote Backend Engineer - India", None, "", ["IN"], None, ["IN"]),
+        ("Remote, EMEA", None, "", None, None, list(EMEA_COUNTRIES)),
     ],
 )
 def test_extract_locations_and_eligibility(
@@ -266,6 +270,36 @@ def test_extract_locations_and_eligibility(
         (None, "CTC ₹12-18 l.p.a.", 1_200_000, 1_800_000, "INR", "year", "₹12-18 l.p.a."),
         (None, "CTC ₹15,00,000 p.a. fixed", 1_500_000, 1_500_000, "INR", "year", "₹15,00,000 p.a."),
         (None, "Pay: £500 p.w.", 2_808_000, 2_808_000, "GBP", "week", "£500 p.w."),
+        # Bounded ranges starting with "from"/"starting at" keep max_inr; open-ended forms keep max_inr=None.
+        (
+            None,
+            "Salary ranges from $120k to $150k/yr.",
+            10_200_000,
+            12_750_000,
+            "USD",
+            "year",
+            "from $120k to $150k/yr",
+        ),
+        (
+            None,
+            "Compensation from ₹12 to ₹18 LPA.",
+            1_200_000,
+            1_800_000,
+            "INR",
+            "year",
+            "from ₹12 to ₹18 LPA",
+        ),
+        (
+            None,
+            "Pay starting at €45 to €60/hour.",
+            8_611_200,
+            11_481_600,
+            "EUR",
+            "hour",
+            "starting at €45 to €60/hour",
+        ),
+        (None, "Salary starting at $120k/yr.", 10_200_000, None, "USD", "year", "starting at $120k/yr"),
+        (None, "Compensation from ₹12 LPA.", 1_200_000, None, "INR", "year", "from ₹12 LPA"),
         # Non-salary amounts and missing numbers stay unknown.
         (None, "We raised $100M Series C funding and serve 50k users.", None, None, None, None, None),
         (None, "Stipend: $500/month stipend plus $1,000 home office allowance.", None, None, None, None, None),

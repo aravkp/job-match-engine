@@ -874,7 +874,7 @@ def extract_locations(
     if trailing_title_loc:
         header_parts.append(trailing_title_loc.group(1))
     title_segments = [seg for seg in _TITLE_SEGMENT_SPLIT_RE.split(title) if seg.strip()]
-    for index, segment in enumerate(title_segments[1:], start=1):
+    for index, segment in enumerate(title_segments):
         if _REMOTE_LOCATION_RE.search(segment):
             header_parts.append(" - ".join(title_segments[index:]))
             break
@@ -1111,7 +1111,7 @@ def _parse_salary_from_text(text: str, fx: FxConfig) -> SalaryExtraction | None:
         if prefix_bound == "up to" and raw_v2 is None:
             raw_min: float | None = None
             raw_max: float | None = raw_v1
-        elif prefix_bound in {"from", "starting at"} or has_plus:
+        elif (prefix_bound in {"from", "starting at"} and raw_v2 is None) or has_plus:
             raw_min = raw_v1
             raw_max = None
         elif raw_v2 is not None:
