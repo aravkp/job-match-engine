@@ -1,0 +1,53 @@
+{
+  "_synthetic": "SYNTHETIC made-up fixture data for Acme Labs. No real company text.",
+  "apiVersion": "1",
+  "jobs": [
+    {
+      "id": "ashby-smoke-201",
+      "title": "Staff Retrieval Engineer",
+      "department": "Engineering",
+      "location": "Bengaluru",
+      "publishedAt": "2026-12-05T11:30:00.000+05:30",
+      "isListed": true,
+      "isRemote": true,
+      "workplaceType": "Hybrid",
+      "address": {
+        "postalAddress": {
+          "addressLocality": "Bengaluru",
+          "addressRegion": "KA",
+          "addressCountry": "India"
+        }
+      },
+      "jobUrl": "https://jobs.ashbyhq.com/acmelabs/ashby-smoke-201",
+      "applyUrl": "https://jobs.ashbyhq.com/acmelabs/ashby-smoke-201/application",
+      "descriptionHtml": "<p>SYNTHETIC: Design ranking pipelines at Acme Labs with ONNX Runtime and pgvector.</p>",
+      "compensation": {
+        "compensationTiers": [
+          {
+            "id": "tier-base",
+            "components": [
+              {
+                "id": "comp-salary",
+                "summary": "INR 35,00,000 - 50,00,000",
+                "compensationType": "Salary",
+                "interval": "1 YEAR",
+                "currencyCode": "INR",
+                "minValue": 3500000,
+                "maxValue": 5000000
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "ashby-smoke-202",
+      "title": "Hidden Direct Role",
+      "location": "Remote - India",
+      "isListed": false,
+      "workplaceType": "Remote",
+      "jobUrl": "https://jobs.ashbyhq.com/acmelabs/ashby-smoke-202",
+      "descriptionPlain": "SYNTHETIC: Unlisted role that must be skipped."
+    }
+  ]
+}

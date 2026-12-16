@@ -1,0 +1,23 @@
+[
+  {
+    "id": "lever-smoke-301",
+    "text": "Senior Search Engineer",
+    "createdAt": 1764585600000,
+    "hostedUrl": "https://jobs.lever.co/synthco/lever-smoke-301",
+    "applyUrl": "https://jobs.lever.co/synthco/lever-smoke-301/apply",
+    "workplaceType": "hybrid",
+    "country": "IN",
+    "categories": {
+      "location": "Hyderabad",
+      "allLocations": ["Hyderabad"]
+    },
+    "description": "<p>SYNTHETIC: Build retrieval services at Synthco with Python and PostgreSQL.</p>",
+    "lists": [
+      {
+        "text": "Requirements",
+        "content": "<li>Experience with SQL and .NET integrations</li>"
+      }
+    ],
+    "additional": "<p>SYNTHETIC: Competitive learning budget.</p>"
+  }
+]

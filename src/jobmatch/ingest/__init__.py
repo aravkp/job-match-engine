@@ -9,6 +9,12 @@ from jobmatch.ingest.adapters import (
     LeverAdapter,
     SourceAdapter,
 )
+from jobmatch.ingest.boards import (
+    BoardCheckResult,
+    BoardCheckStatus,
+    BoardsCheckReport,
+    check_boards,
+)
 from jobmatch.ingest.dedup import (
     CANDIDATE_PAIR_CSV_FIELDS,
     CandidatePair,
@@ -39,11 +45,20 @@ from jobmatch.ingest.expire import (
     evaluate_expiry_gate,
     expire_missing_postings,
 )
+from jobmatch.ingest.fixtures import (
+    open_fixture_http_client,
+    resolve_boards_for_ingest,
+)
 from jobmatch.ingest.http import (
     DuplicateBoardFetchError,
     HttpFetchError,
     HttpStatusError,
     PoliteHttpClient,
+)
+from jobmatch.ingest.maintenance import (
+    database_has_synthetic_data,
+    delete_expired_posting_embeddings,
+    refresh_lexeme_df,
 )
 from jobmatch.ingest.normalize import (
     compute_content_hash,
@@ -71,6 +86,13 @@ from jobmatch.ingest.runs import (
     run_board_ingest,
     run_boards_ingest,
 )
+from jobmatch.ingest.seed import (
+    DeterministicFakeEncoder,
+    DevSeedResult,
+    generate_synthetic_postings,
+    seed_dev_database,
+    select_seed_encoder,
+)
 from jobmatch.ingest.upsert import (
     ENQUEUE_JOB_KINDS,
     BatchUpsertSummary,
@@ -84,10 +106,13 @@ __all__ = [
     "AdapterRegistry",
     "AshbyAdapter",
     "BatchUpsertSummary",
+    "BoardCheckResult",
+    "BoardCheckStatus",
     "BoardConfig",
     "BoardFetchResult",
     "BoardRegion",
     "BoardRunReport",
+    "BoardsCheckReport",
     "CANDIDATE_PAIR_CSV_FIELDS",
     "CandidatePair",
     "DEFAULT_REGISTRY",
@@ -95,6 +120,8 @@ __all__ = [
     "DedupPosting",
     "DedupPrecisionReport",
     "DedupRunSummary",
+    "DeterministicFakeEncoder",
+    "DevSeedResult",
     "DuplicateBoardFetchError",
     "ENQUEUE_JOB_KINDS",
     "ExpiryResult",
@@ -108,14 +135,17 @@ __all__ = [
     "SourceRunStatus",
     "UnknownSourceError",
     "UpsertResult",
+    "check_boards",
     "compute_content_hash",
     "compute_dedup_precision",
     "compute_minhash",
     "cosine_similarity",
     "count_active_postings",
     "create_default_registry",
+    "database_has_synthetic_data",
     "dedup_all",
     "dedup_company",
+    "delete_expired_posting_embeddings",
     "ensure_source",
     "evaluate_expiry_gate",
     "expire_missing_postings",
@@ -127,16 +157,22 @@ __all__ = [
     "filter_pairs_by_title",
     "find_minhash_candidates",
     "finish_source_run",
+    "generate_synthetic_postings",
     "html_to_text",
     "make_dedup_handler",
     "merge_city_lists",
     "normalize_company",
     "normalize_posting",
     "normalize_whitespace",
+    "open_fixture_http_client",
     "open_source_run",
     "plan_company_dedup",
+    "refresh_lexeme_df",
+    "resolve_boards_for_ingest",
     "run_board_ingest",
     "run_boards_ingest",
+    "seed_dev_database",
+    "select_seed_encoder",
     "shingle_description",
     "upsert_posting",
     "upsert_postings",

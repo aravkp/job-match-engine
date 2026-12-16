@@ -10,14 +10,19 @@ import httpx
 import psycopg
 import typer
 
-from jobmatch.config import PROJECT_ROOT, load_config, load_limits
+from jobmatch.config import PROJECT_ROOT, load_boards, load_config, load_limits
+from jobmatch.db.pool import create_pool
 from jobmatch.embed.fetch import ModelIntegrityError, fetch_embedding_models
+from jobmatch.ingest.boards import check_boards
 from jobmatch.ingest.dedup import (
     compute_dedup_precision,
     find_all_duplicate_pairs,
     write_candidate_pairs_csv,
 )
+from jobmatch.ingest.fixtures import open_fixture_http_client, resolve_boards_for_ingest
+from jobmatch.ingest.seed import seed_dev_database
 from jobmatch.logging import configure_logging, log_event
+from jobmatch.queue.schedule import trigger_ingest
 
 DEFAULT_DEDUP_LABELS_PATH = PROJECT_ROOT / "eval" / "labels" / "dedup_pairs.csv"
 EVAL_LABELS_DIR = PROJECT_ROOT / "eval" / "labels"
@@ -37,8 +42,20 @@ dedup_app = typer.Typer(
     help="Sample candidate duplicate pairs and measure deduplication precision.",
     no_args_is_help=True,
 )
+boards_app = typer.Typer(
+    name="boards",
+    help="Inspect and validate configured job boards.",
+    no_args_is_help=True,
+)
+dev_app = typer.Typer(
+    name="dev",
+    help="Developer helpers for local testing and UI previews.",
+    no_args_is_help=True,
+)
 app.add_typer(models_app, name="models")
 app.add_typer(dedup_app, name="dedup")
+app.add_typer(boards_app, name="boards")
+app.add_typer(dev_app, name="dev")
 
 
 @app.callback()
@@ -183,4 +200,168 @@ def dedup_precision(
         f"precision={report.precision:.4f} "
         f"({report.true_positives}/{report.total_pairs} true duplicates, "
         f"{report.false_positives} false positives)"
+    )
+
+
+@app.command("ingest")
+def ingest_command(
+    fixtures: Annotated[
+        Path | None,
+        typer.Option(
+            "--fixtures",
+            help="Replay saved HTTP fixture responses from DIR instead of making live HTTP calls.",
+        ),
+    ] = None,
+    boards: Annotated[
+        Path | None,
+        typer.Option(
+            "--boards",
+            help="Override path to boards.yaml (defaults to <fixtures>/boards.yaml or config/boards.yaml).",
+        ),
+    ] = None,
+) -> None:
+    """Run one end-to-end ingestion pass: fetch, normalise, upsert, expire, dedup, lexeme_df, and cleanup."""
+    cfg = load_config()
+    configure_logging(cfg.settings.log_level)
+    if not cfg.settings.database_url:
+        typer.echo("Error: DATABASE_URL is required for `jobmatch ingest`.", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        resolved_boards = resolve_boards_for_ingest(boards_path=boards, fixtures_dir=fixtures)
+    except (FileNotFoundError, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    pool = create_pool(cfg.settings.database_url, min_size=1, max_size=4)
+    try:
+        if fixtures is not None:
+            try:
+                with open_fixture_http_client(fixtures, ingest_config=cfg.limits.ingest) as client:
+                    result = trigger_ingest(
+                        pool,
+                        boards=resolved_boards,
+                        client=client,
+                        ingest_config=cfg.limits.ingest,
+                    )
+            except FileNotFoundError as exc:
+                typer.echo(f"Error: {exc}", err=True)
+                raise typer.Exit(code=1) from exc
+        else:
+            result = trigger_ingest(
+                pool,
+                boards=resolved_boards,
+                ingest_config=cfg.limits.ingest,
+            )
+    except psycopg.Error as exc:
+        typer.echo(f"Error: Database ingest failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    finally:
+        pool.close(timeout=2.0)
+
+    for report in result.reports:
+        line = (
+            f"board={report.board.board_key} status={report.run.status} "
+            f"fetched={report.run.fetched} inserted={report.run.inserted} "
+            f"changed={report.run.changed} expired={report.run.expired} "
+            f"expiry_skipped={report.run.expiry_skipped} queued={report.jobs_enqueued}"
+        )
+        if report.run.error:
+            line += f" error={report.run.error}"
+        typer.echo(line)
+
+    dedup_merged = result.dedup_summary.canonical_rows_updated if result.dedup_summary is not None else 0
+    typer.echo(
+        f"summary: status={result.status} boards={result.boards_attempted} "
+        f"ok={result.boards_succeeded} partial={result.boards_partial} failed={result.boards_failed} "
+        f"inserted={result.inserted_total} changed={result.changed_total} expired={result.expired_total} "
+        f"queued={result.jobs_enqueued_total} dedup_merged={dedup_merged} "
+        f"lexeme_df={result.lexeme_df_count} expired_embeddings_deleted={result.expired_embeddings_deleted}"
+    )
+
+    if result.status == "failed":
+        raise typer.Exit(code=1)
+
+
+@boards_app.command("check")
+def boards_check(
+    boards: Annotated[
+        Path | None,
+        typer.Option(
+            "--boards",
+            help="Override path to boards.yaml (defaults to config/boards.yaml).",
+        ),
+    ] = None,
+) -> None:
+    """Call each configured board once and report dead tokens and posting counts."""
+    cfg = load_config()
+    configure_logging(cfg.settings.log_level)
+    try:
+        loaded_boards = load_boards(boards)
+    except (FileNotFoundError, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    report = check_boards(loaded_boards, ingest_config=cfg.limits.ingest)
+    for item in report.results:
+        if item.status == "live":
+            typer.echo(f"OK {item.board_key} ({item.name}): {item.posting_count} postings")
+        elif item.status == "dead":
+            typer.echo(f"DEAD {item.board_key} ({item.name}): status={item.status_code} ({item.error})")
+        elif item.status == "disabled":
+            typer.echo(f"DISABLED {item.board_key} ({item.name})")
+        else:
+            typer.echo(f"ERROR {item.board_key} ({item.name}): {item.error}")
+
+    typer.echo(
+        f"summary: live={report.live_count} dead={report.dead_count} "
+        f"error={report.error_count} disabled={report.disabled_count} "
+        f"total_postings={report.total_postings}"
+    )
+    if not report.ok:
+        raise typer.Exit(code=1)
+
+
+@dev_app.command("seed")
+def dev_seed(
+    n: Annotated[
+        int,
+        typer.Option(
+            "--n",
+            min=1,
+            help="Number of made-up postings to insert.",
+        ),
+    ] = 500,
+    if_empty: Annotated[
+        bool,
+        typer.Option(
+            "--if-empty",
+            help="Skip seeding when the postings table already contains rows.",
+        ),
+    ] = False,
+) -> None:
+    """Insert made-up postings, mark the database as synthetic, and run extraction + embedding."""
+    cfg = load_config()
+    configure_logging(cfg.settings.log_level)
+    if not cfg.settings.database_url:
+        typer.echo("Error: DATABASE_URL is required for `jobmatch dev seed`.", err=True)
+        raise typer.Exit(code=1)
+
+    pool = create_pool(cfg.settings.database_url, min_size=1, max_size=4)
+    try:
+        res = seed_dev_database(pool, n=n, if_empty=if_empty)
+    except (psycopg.Error, ValueError, RuntimeError) as exc:
+        typer.echo(f"Error: Dev seed failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    finally:
+        pool.close(timeout=2.0)
+
+    if res.skipped:
+        typer.echo(f"Skipped dev seed: database already holds {res.existing_postings} postings.")
+        return
+
+    typer.echo(
+        f"Seeded made-up data: inserted={res.inserted} changed={res.changed} "
+        f"extracted={res.extracted} embedded={res.embedded} "
+        f"encoder={res.encoder_mode} lexeme_df={res.lexeme_df_count}"
     )

@@ -1,0 +1,7 @@
+# SYNTHETIC made-up board list for offline `jobmatch ingest --fixtures tests/fixtures/ingest_smoke`.
+greenhouse:
+  - {token: examplecorp, name: Examplecorp, hires_in_india: true}
+ashby:
+  - {token: acmelabs, name: Acme Labs, hires_in_india: true}
+lever:
+  - {token: synthco, name: Synthco, hires_in_india: true, region: global}

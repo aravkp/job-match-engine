@@ -1,0 +1,41 @@
+{
+  "_synthetic": "SYNTHETIC made-up fixture data for Examplecorp. No real company text.",
+  "jobs": [
+    {
+      "id": 920101,
+      "title": "Backend Engineer (Search)",
+      "updated_at": "2026-12-10T14:30:00Z",
+      "first_published": "2026-12-01T09:00:00Z",
+      "location": {
+        "name": "Bengaluru, India"
+      },
+      "absolute_url": "https://job-boards.greenhouse.io/examplecorp/jobs/920101",
+      "content": "<p>SYNTHETIC: Build hybrid search APIs at Examplecorp using Python 3.12, FastAPI, and PostgreSQL.</p>",
+      "departments": [
+        {"id": 11, "name": "Engineering"}
+      ],
+      "offices": [
+        {"id": 21, "name": "Bengaluru", "location": "Bengaluru, India"}
+      ],
+      "metadata": null
+    },
+    {
+      "id": 920102,
+      "title": "Senior Systems Engineer",
+      "updated_at": "2026-12-11T10:00:00Z",
+      "location": {
+        "name": "Remote - India"
+      },
+      "absolute_url": "https://job-boards.greenhouse.io/examplecorp/jobs/920102",
+      "content": "<p>SYNTHETIC: Maintain C++17 distributed ingestion pipelines and Kubernetes services at Examplecorp.</p>",
+      "departments": [
+        {"id": 12, "name": "Infrastructure"}
+      ],
+      "offices": [],
+      "metadata": []
+    }
+  ],
+  "meta": {
+    "total": 2
+  }
+}

@@ -12,6 +12,9 @@ migrate:
 models:
 	uv run jobmatch models fetch
 
+ingest:
+	uv run jobmatch ingest
+
 test:
 	uv run pytest
 
@@ -21,6 +24,6 @@ check:
 	uv run mypy src tests
 	uv run pytest
 
-eval eval-test eval-llm bench ingest:
+eval eval-test eval-llm bench:
 	@echo "not built yet (see autopilot/tasks.json)"
 	@exit 2
