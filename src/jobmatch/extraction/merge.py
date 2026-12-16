@@ -17,6 +17,7 @@ from jobmatch.models.posting import NormalizedPosting, RawPosting, RemoteType, S
 from jobmatch.queue.jobs import ClaimedJob
 
 RULES_EXTRACTOR_NAME = "rules-v1"
+SOURCE_EXTRACTOR_NAME = "source"
 ExtractHandler = Callable[[Connection[TupleRow], ClaimedJob], None]
 
 _SCALAR_OR_LIST_FIELDS: tuple[str, ...] = (
@@ -260,14 +261,27 @@ def _as_source_kind(value: object) -> SourceKind | None:
     return None
 
 
-def _as_remote_type(value: object) -> RemoteType | None:
-    if value == "remote":
-        return "remote"
-    if value == "hybrid":
-        return "hybrid"
-    if value == "onsite":
-        return "onsite"
-    return None
+def _load_source_posting_hints(
+    conn: Connection[TupleRow],
+    *,
+    posting_id: int,
+    content_hash: bytes,
+) -> tuple[RemoteType | None, str | None]:
+    row = conn.execute(
+        get_query("get_posting_extraction", "extraction.sql"),
+        {
+            "posting_id": posting_id,
+            "extractor": SOURCE_EXTRACTOR_NAME,
+            "content_hash": content_hash,
+        },
+    ).fetchone()
+    if row is None:
+        return None, None
+    raw_fields = row[3]
+    if isinstance(raw_fields, str):
+        raw_fields = json.loads(raw_fields)
+    saved = ExtractedFields.model_validate(raw_fields)
+    return saved.remote_type, saved.salary_text
 
 
 def make_extract_handler(
@@ -298,7 +312,7 @@ def make_extract_handler(
             description,
             posted_at,
             content_hash,
-            _remote_type,
+            _merged_remote_type,
             raw_source_kind,
         ) = row
 
@@ -307,6 +321,13 @@ def make_extract_handler(
             effective_posted_at = (
                 posted_at.replace(tzinfo=UTC) if posted_at.tzinfo is None else posted_at.astimezone(UTC)
             )
+
+        content_hash_bytes = bytes(content_hash)
+        source_remote_type, source_pay = _load_source_posting_hints(
+            conn,
+            posting_id=posting_id,
+            content_hash=content_hash_bytes,
+        )
 
         posting = NormalizedPosting(
             external_id=str(external_id),
@@ -317,11 +338,11 @@ def make_extract_handler(
             company_norm=str(company_norm),
             location_raw=str(location_raw) if location_raw is not None else None,
             description=str(description),
-            pay=None,
+            pay=source_pay,
             posted_at=effective_posted_at,
             source_kind=_as_source_kind(raw_source_kind),
-            remote_type=_as_remote_type(None),
-            content_hash=bytes(content_hash),
+            remote_type=source_remote_type,
+            content_hash=content_hash_bytes,
         )
         active_fx = load_fx() if fx is None else fx
         active_flags = load_limits().extraction.llm_fields_enabled if llm_fields_enabled is None else llm_fields_enabled
@@ -329,7 +350,7 @@ def make_extract_handler(
             conn,
             posting_id=posting_id,
             posting=posting,
-            source=ExtractedFields(),
+            source=None,
             fx=active_fx,
             llm_fields_enabled=active_flags,
         )

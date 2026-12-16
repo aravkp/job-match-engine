@@ -18,7 +18,7 @@ from typer.testing import CliRunner
 
 from jobmatch.cli import app
 from jobmatch.config import load_limits
-from jobmatch.embed.handler import embed_posting
+from jobmatch.embed.handler import embed_posting, make_embed_handler
 from jobmatch.ingest.adapters.ashby import ASHBY_TIMEOUT_SECONDS
 from jobmatch.ingest.adapters.base import BoardConfig
 from jobmatch.ingest.maintenance import (
@@ -466,3 +466,133 @@ def test_dev_seed_default_n_is_500_and_worker_runs_default_extract_handler(
             (upsert_res.posting_id,),
         ).fetchone()
         assert row == ("backend", "senior", ["IN"], ["Bengaluru"], ["postgresql", "python"])
+
+
+def test_cli_ingest_followed_by_worker_preserves_source_remote_type_and_pay(
+    migrated_db_url: str,
+    db_pool: ConnectionPool[Connection[TupleRow]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", migrated_db_url)
+
+    ingest_res = runner.invoke(app, ["ingest", "--fixtures", str(SMOKE_FIXTURES_DIR)])
+    assert ingest_res.exit_code == 0, ingest_res.output
+
+    registry = create_default_handler_registry()
+    registry.register("embed", make_embed_handler(encoder=DeterministicFakeEncoder()), replace=True)
+    worker = Worker(db_pool, registry=registry, worker_id="t11-e2e-pipeline")
+    assert worker.run_once() == 9  # 4 extract + 4 embed + 1 dedup
+
+    with db_pool.connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT s.kind, s.board_token, p.external_id, p.remote_type,
+                   p.salary_min_inr, p.salary_max_inr, p.countries, p.cities,
+                   p.eligible_countries, p.skills
+            FROM postings p
+            JOIN sources s ON s.id = p.source_id
+            ORDER BY s.kind, p.external_id
+            """
+        ).fetchall()
+        assert rows == [
+            (
+                "ashby",
+                "acmelabs",
+                "ashby-smoke-201",
+                "hybrid",
+                3500000,
+                5000000,
+                None,
+                None,
+                None,
+                ["onnx", "pgvector"],
+            ),
+            (
+                "greenhouse",
+                "examplecorp",
+                "920101",
+                None,
+                None,
+                None,
+                ["IN"],
+                ["Bengaluru"],
+                None,
+                ["fastapi", "postgresql", "python"],
+            ),
+            (
+                "greenhouse",
+                "examplecorp",
+                "920102",
+                "remote",
+                None,
+                None,
+                ["IN"],
+                None,
+                ["IN"],
+                ["c++", "kubernetes"],
+            ),
+            (
+                "lever",
+                "synthco",
+                "lever-smoke-301",
+                "hybrid",
+                None,
+                None,
+                ["IN"],
+                ["Hyderabad"],
+                None,
+                [".net", "postgresql", "python", "sql"],
+            ),
+        ]
+
+        # Verify source provenance is stored alongside rules-v1 and embeddings are persisted.
+        ext_kinds = conn.execute(
+            """
+            SELECT s.kind, pe.extractor
+            FROM posting_extractions pe
+            JOIN postings p ON p.id = pe.posting_id
+            JOIN sources s ON s.id = p.source_id
+            ORDER BY s.kind, p.external_id, pe.extractor
+            """
+        ).fetchall()
+        assert ext_kinds == [
+            ("ashby", "rules-v1"),
+            ("ashby", "source"),
+            ("greenhouse", "rules-v1"),
+            ("greenhouse", "rules-v1"),
+            ("lever", "rules-v1"),
+            ("lever", "source"),
+        ]
+        emb_count = conn.execute("SELECT count(*) FROM posting_embeddings").fetchone()
+        assert emb_count == (4,)
+
+    # Updating Ashby workplaceType and salary in a later ingest propagates through Worker extract.
+    updated_dir = tmp_path / "updated_smoke"
+    shutil.copytree(SMOKE_FIXTURES_DIR, updated_dir)
+    ashby_path = updated_dir / "ashby" / "acmelabs.json"
+    ashby_data = json.loads(ashby_path.read_text(encoding="utf-8"))
+    ashby_job = ashby_data["jobs"][0]
+    ashby_job["workplaceType"] = "Remote"
+    comp_component = ashby_job["compensation"]["compensationTiers"][0]["components"][0]
+    comp_component["minValue"] = 4000000
+    comp_component["maxValue"] = 6000000
+    comp_component["summary"] = "INR 40,00,000 - 60,00,000"
+    ashby_path.write_text(json.dumps(ashby_data), encoding="utf-8")
+
+    update_res = runner.invoke(app, ["ingest", "--fixtures", str(updated_dir)])
+    assert update_res.exit_code == 0, update_res.output
+    assert "board=ashby:acmelabs status=success fetched=1 inserted=0 changed=1" in update_res.output
+
+    assert worker.run_once() == 3  # 1 extract + 1 embed + 1 dedup
+
+    with db_pool.connection() as conn:
+        ashby_updated = conn.execute(
+            """
+            SELECT p.remote_type, p.salary_min_inr, p.salary_max_inr
+            FROM postings p
+            JOIN sources s ON s.id = p.source_id
+            WHERE s.kind = 'ashby' AND p.external_id = 'ashby-smoke-201'
+            """
+        ).fetchone()
+        assert ashby_updated == ("remote", 4000000, 6000000)

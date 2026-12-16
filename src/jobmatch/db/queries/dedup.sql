@@ -32,7 +32,7 @@ SELECT
                 FROM posting_extractions pe
                 WHERE pe.posting_id = p.id
                   AND pe.content_hash = p.content_hash
-                  AND pe.extractor <> 'rules-v1'
+                  AND pe.extractor NOT IN ('rules-v1', 'source')
                   AND CASE
                         WHEN jsonb_typeof(pe.fields->'cities') = 'array'
                         THEN jsonb_array_length(pe.fields->'cities')

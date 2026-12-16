@@ -10,6 +10,8 @@ from psycopg.rows import TupleRow
 from pydantic import BaseModel, ConfigDict, Field
 
 from jobmatch.db.sql import get_query
+from jobmatch.extraction.merge import SOURCE_EXTRACTOR_NAME, save_posting_extraction
+from jobmatch.models.extraction import ExtractedFields
 from jobmatch.models.posting import NormalizedPosting
 
 ENQUEUE_JOB_KINDS: tuple[str, ...] = ("extract", "embed")
@@ -97,6 +99,17 @@ def upsert_posting(
 
     jobs_enqueued = 0
     if is_new or is_changed:
+        if posting.remote_type is not None or posting.pay is not None:
+            save_posting_extraction(
+                conn,
+                posting_id=posting_id,
+                content_hash=posting.content_hash,
+                extractor=SOURCE_EXTRACTOR_NAME,
+                fields=ExtractedFields(
+                    remote_type=posting.remote_type,
+                    salary_text=posting.pay,
+                ),
+            )
         jobs_enqueued = _enqueue_follow_up_jobs(
             conn,
             posting_id=posting_id,
