@@ -264,7 +264,8 @@ def ingest_command(
             f"board={report.board.board_key} status={report.run.status} "
             f"fetched={report.run.fetched} inserted={report.run.inserted} "
             f"changed={report.run.changed} expired={report.run.expired} "
-            f"expiry_skipped={report.run.expiry_skipped} queued={report.jobs_enqueued}"
+            f"expiry_skipped={report.run.expiry_skipped} reactivated={report.reactivated} "
+            f"queued={report.jobs_enqueued}"
         )
         if report.run.error:
             line += f" error={report.run.error}"

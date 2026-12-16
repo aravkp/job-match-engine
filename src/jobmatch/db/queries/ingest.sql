@@ -60,3 +60,13 @@ RETURNING id;
 SELECT count(*)
 FROM postings
 WHERE source_id = %(source_id)s AND status = 'active';
+
+-- Read before the upsert: the upsert itself flips status back to 'active' and cannot say what was there before.
+-- name: get_posting_ingest_state
+SELECT p.id, p.status, pe.fields AS source_fields
+FROM postings p
+LEFT JOIN posting_extractions pe
+    ON pe.posting_id = p.id
+   AND pe.extractor = %(extractor)s
+   AND pe.content_hash = p.content_hash
+WHERE p.source_id = %(source_id)s AND p.external_id = %(external_id)s;

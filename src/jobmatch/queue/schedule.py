@@ -288,10 +288,12 @@ def trigger_ingest(
     changed_total = sum(report.run.changed for report in reports)
     expired_total = sum(report.run.expired for report in reports)
     jobs_enqueued_total = sum(report.jobs_enqueued for report in reports)
+    reactivated_total = sum(report.reactivated for report in reports)
 
     with pool.connection() as conn, conn.transaction():
         dedup_summary = dedup_all(conn)
-        if inserted_total > 0 or changed_total > 0 or expired_total > 0:
+        # Reactivated postings may come back without an embedding; dedup must see them once re-embedded.
+        if inserted_total > 0 or changed_total > 0 or expired_total > 0 or reactivated_total > 0:
             dedup_job_id = enqueue_job(
                 conn,
                 kind="dedup",

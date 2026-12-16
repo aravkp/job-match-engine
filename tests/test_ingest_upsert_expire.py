@@ -111,6 +111,7 @@ def test_ingest_sql_queries_loadable() -> None:
         "mark_missing_with_threshold",
         "enqueue_posting_job",
         "count_active_postings",
+        "get_posting_ingest_state",
     }
     assert set(queries.keys()) == expected
     for name in expected:

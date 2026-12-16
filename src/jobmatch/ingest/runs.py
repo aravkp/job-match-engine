@@ -57,6 +57,8 @@ class BoardRunReport(BaseModel):
     source_id: int = Field(gt=0)
     run: SourceRunRecord
     jobs_enqueued: int = Field(ge=0)
+    # Expired postings seen again; source_runs has no column for this, so it lives only in the report.
+    reactivated: int = Field(default=0, ge=0)
     expiry: ExpiryResult | None = None
 
 
@@ -353,12 +355,14 @@ def run_board_ingest(
         expired=finished_run.expired,
         expiry_skipped=finished_run.expiry_skipped,
         jobs_enqueued=upsert_summary.jobs_enqueued,
+        reactivated=upsert_summary.reactivated,
     )
     return BoardRunReport(
         board=board,
         source_id=source_id,
         run=finished_run,
         jobs_enqueued=upsert_summary.jobs_enqueued,
+        reactivated=upsert_summary.reactivated,
         expiry=expiry,
     )
 
