@@ -77,3 +77,70 @@ Order: complete steps 1-4 locally with your own `GEMINI_API_KEY` and one public 
 - **Exact location:** [docs/DECISIONS.md](file:///Users/aravkapoor/job-match-engine-autopilot/docs/DECISIONS.md) under `## Phase 0 probe results`.
 - **Risk:** Low (documentation-only update).
 - **Rollback:** `git checkout -- docs/DECISIONS.md`.
+
+---
+
+## Phase 1 (T11): Real board list, `boards check`, first ingest, eyeball check, and 50-pair dedup check
+
+Order: complete steps 1–6 locally against your Postgres database after Phase 0 is complete and before freezing any eval corpus. Note: `config/boards.yaml` and `eval/labels/dedup_pairs.csv` contain your curated board list / hand labels (keep `config/boards.yaml` untracked or verify `.gitignore`; never commit posting text).
+
+### 1. Fill `config/boards.yaml` (150–300 boards, India hirers marked)
+- **What:** Copy [config/boards.example.yaml](file:///Users/aravkapoor/job-match-engine-autopilot/config/boards.example.yaml) to `config/boards.yaml` and populate it by hand from career pages you would actually apply to (targeting at least 100–300 boards and ~15k–30k active postings across `greenhouse`, `ashby`, and `lever`, marking `hires_in_india: true` where applicable). Remove or comment out the `hn:` section until Phase 5 (T22 adds the Hacker News adapter; until then `boards check` reports `hn` as `ERROR` with `No adapter registered for source 'hn'`). Also fill `config/fx.yaml` if you want non-INR salaries converted during extraction.
+- **Exact commands / file:**
+  ```sh
+  cp config/boards.example.yaml config/boards.yaml
+  # Edit config/boards.yaml with hand-picked tokens from Greenhouse / Ashby / Lever career URLs
+  ```
+- **Risk:** Low. `config/boards.yaml` stays local (never enumerate tokens automatically per `docs/SOURCES.md`).
+- **Rollback:** `rm -f config/boards.yaml` (or edit out offending board entries).
+
+### 2. Run `jobmatch boards check` to validate every token
+- **What:** Probe every enabled board in `config/boards.yaml` once (respecting the 1 s per-host delay and 120 s Ashby timeout) and verify there are no dead tokens (`404`/`410`) or unexpected payload errors before ingesting.
+- **Exact command:**
+  ```sh
+  uv run jobmatch boards check
+  ```
+- **Risk:** Sends 1 polite `GET` request per board (plus pagination for Lever) with `User-Agent` pointing to the repo URL. Exits non-zero if any board is `dead` or `error`; remove or fix dead tokens in `config/boards.yaml` and re-run until `dead=0 error=0`.
+- **Rollback:** Edit or remove failing tokens in `config/boards.yaml`.
+
+### 3. Download ONNX embedding model files (if not already present) and run the first real ingest
+- **What:** Ensure `models/bge-small-en-v1.5/` has the SHA-verified ONNX model, ensure `DATABASE_URL` points to your running local Postgres (`make up && make migrate`), run the first real ingest (`make ingest`), and run the worker to drain the queued `extract`, `embed`, and `dedup` jobs.
+- **Exact commands:**
+  ```sh
+  make models
+  make ingest
+  # Drain extract -> embed -> dedup jobs in a worker process (stop with Ctrl-C / SIGTERM once idle)
+  uv run python -m jobmatch.worker
+  ```
+- **Risk:** Fetches every board once (~150–300 polite HTTP requests spaced by 1 s per host) and inserts postings into your local database. Verify counts reach at least 15k active postings from 100+ boards, and run `make ingest` a second time to confirm `inserted=0 changed=0 expired=0 queued=0`.
+- **Rollback:** Truncate/reset local dev tables (`TRUNCATE sources, source_runs, postings, posting_extractions, posting_embeddings, lexeme_df, jobs RESTART IDENTITY CASCADE;`) or `docker compose down -v`.
+
+### 4. Eyeball check 10 random postings per source against their live web pages
+- **What:** Sample 10 random active postings from each ingested source (`greenhouse`, `ashby`, `lever`) in Postgres, open each posting's `url` in a browser, and verify by eye that `title`, `company`, `location_raw`, `posted_at`, redacted `description`, `apply_url`, and extracted filter columns (`remote_type`, `countries`, `cities`, `eligible_countries`, `salary_min_inr`/`salary_max_inr`, `skills`) match the live web page without garbled HTML, leaked emails/phones, or systematic extraction errors.
+- **Exact SQL query to sample 10 IDs and URLs per source:**
+  ```sh
+  psql "$DATABASE_URL" -c "
+    SELECT kind, id, title, company, location_raw, remote_type, countries, cities, salary_min_inr, url
+    FROM (
+      SELECT s.kind, p.*, row_number() OVER (PARTITION BY s.kind ORDER BY random()) AS rn
+      FROM postings p
+      JOIN sources s ON s.id = p.source_id
+      WHERE p.status = 'active' AND s.kind IN ('greenhouse', 'ashby', 'lever')
+    ) t
+    WHERE rn <= 10
+    ORDER BY kind, id;
+  "
+  ```
+- **Risk:** Read-only inspection; catches adapter mapping or rules-extraction bugs before search and eval freeze.
+- **Rollback:** N/A (read-only). If an adapter bug is found, fix the adapter, update affected postings, and re-run.
+
+### 5. Hand-check 50 candidate duplicate pairs and measure dedup precision
+- **What:** Export a deterministic sample of 50 candidate duplicate pairs outside `eval/labels/`, inspect the two URLs/titles/locations by hand, record `posting_id_a,posting_id_b,is_duplicate` (IDs and labels only — never posting text) into [eval/labels/dedup_pairs.csv](file:///Users/aravkapoor/job-match-engine-autopilot/eval/labels/dedup_pairs.csv), and measure precision.
+- **Exact commands:**
+  ```sh
+  uv run jobmatch dedup pairs --sample 50 --out /tmp/dedup_pairs_to_check.csv
+  # Inspect /tmp/dedup_pairs_to_check.csv and copy only (posting_id_a, posting_id_b, is_duplicate) to eval/labels/dedup_pairs.csv
+  uv run jobmatch dedup precision
+  ```
+- **Risk:** Low. If precision is too low, raise `dedup.embedding_threshold` (`0.9`) or `dedup.minhash_threshold` (`0.8`) in [config/limits.yaml](file:///Users/aravkapoor/job-match-engine-autopilot/config/limits.yaml) and record the change in [docs/DECISIONS.md](file:///Users/aravkapoor/job-match-engine-autopilot/docs/DECISIONS.md).
+- **Rollback:** `rm -f eval/labels/dedup_pairs.csv` or revert threshold changes in `config/limits.yaml`.
