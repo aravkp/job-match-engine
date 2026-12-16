@@ -146,3 +146,22 @@ def test_load_fx_reads_author_config_with_null_rates(tmp_path: Path) -> None:
     assert isinstance(custom_fx, FxConfig)
     assert custom_fx.rate_for("USD") == 85.5
     assert custom_fx.rate_for("EUR") is None
+
+
+def test_load_limits_validates_llm_policy_and_timezone(tmp_path: Path) -> None:
+    limits = load_limits()
+    assert limits.llm.thinking_level == "LOW"
+    assert limits.llm.over_budget.for_purpose("extract") == "delay"
+    assert limits.llm.over_budget.for_purpose("agent") == "refuse"
+    assert limits.llm.max_delay_seconds == 65.0
+
+    raw = yaml.safe_load(DEFAULT_LIMITS_PATH.read_text(encoding="utf-8"))
+    assert isinstance(raw, dict)
+    llm_section = raw["llm"]
+    assert isinstance(llm_section, dict)
+    llm_section["rpd_reset_timezone"] = "Mars/Olympus_Mons"
+
+    broken_path = tmp_path / "limits_bad_tz.yaml"
+    broken_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(ValidationError, match="rpd_reset_timezone"):
+        load_limits(broken_path)

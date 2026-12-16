@@ -6,6 +6,7 @@ import math
 from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
@@ -22,6 +23,8 @@ DEFAULT_FX_PATH = PROJECT_ROOT / "config" / "fx.yaml"
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 GeminiTier = Literal["free", "paid"]
 BudgetMode = Literal["backfill", "steady"]
+OverBudgetAction = Literal["delay", "refuse"]
+ThinkingLevelName = Literal["MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH"]
 
 
 class ModelLimits(BaseModel):
@@ -56,6 +59,25 @@ class BudgetsConfig(BaseModel):
     steady: PurposeBudgets
 
 
+class OverBudgetPolicy(BaseModel):
+    """Configured action when a purpose hits rate or daily budget limits."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    extract: OverBudgetAction = "delay"
+    agent: OverBudgetAction = "refuse"
+    judge: OverBudgetAction = "delay"
+    rerank_eval: OverBudgetAction = "delay"
+    probe: OverBudgetAction = "refuse"
+
+    def for_purpose(self, purpose: str) -> OverBudgetAction:
+        """Return the configured over-budget action for the given purpose."""
+        value = getattr(self, purpose, None)
+        if value not in {"delay", "refuse"}:
+            raise KeyError(f"Unknown LLM purpose: {purpose!r}")
+        return "delay" if value == "delay" else "refuse"
+
+
 class LLMConfig(BaseModel):
     """LLM model selection, limits, and daily budgets."""
 
@@ -68,6 +90,18 @@ class LLMConfig(BaseModel):
     safety_margin: float = Field(gt=0.0, le=1.0)
     budget_mode: BudgetMode
     budgets: BudgetsConfig
+    thinking_level: ThinkingLevelName = "LOW"
+    over_budget: OverBudgetPolicy = Field(default_factory=OverBudgetPolicy)
+    max_delay_seconds: float = Field(default=65.0, ge=0.0)
+
+    @field_validator("rpd_reset_timezone")
+    @classmethod
+    def _validate_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError(f"Unknown IANA timezone for llm.rpd_reset_timezone: {value!r}") from exc
+        return value
 
     @model_validator(mode="after")
     def _validate_configured_models(self) -> LLMConfig:
@@ -93,6 +127,13 @@ class LLMConfig(BaseModel):
     def active_budgets(self) -> PurposeBudgets:
         """Return the purpose budgets for the configured budget_mode."""
         return self.budgets.backfill if self.budget_mode == "backfill" else self.budgets.steady
+
+    def purpose_budget(self, purpose: str) -> int | None:
+        """Return the daily budget for a purpose in the active mode, or None if unallocated."""
+        value = getattr(self.active_budgets, purpose, None)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+        return None
 
 
 class LlmFieldsEnabled(BaseModel):

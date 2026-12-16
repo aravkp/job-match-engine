@@ -22,6 +22,14 @@ llm:
   budgets:
     backfill: {extract: 350, agent: 60, judge: 40}
     steady:   {extract: 100, agent: 300, judge: 50}
+  thinking_level: LOW
+  over_budget:
+    extract: delay
+    agent: refuse
+    judge: delay
+    rerank_eval: delay
+    probe: refuse
+  max_delay_seconds: 65.0
 
 extraction:
   batch_size: 8                # compare 1 with 8 in the extraction eval before trusting 8
