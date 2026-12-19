@@ -464,7 +464,8 @@
         "A comment becomes one posting with a role list; emails are redacted; the username is in no stored column (test checks the row); the posting links to the comment",
         "Registered with one file and one registry line"
       ],
-      "builder": "agy"
+      "builder": "agy",
+      "verifier": "sonnet"
     },
     {
       "id": "T23",
@@ -526,7 +527,8 @@
         "Weighted kappa matches a hand example; without round 2 it says what the author must do (tests)",
         "autopilot/evidence/phase-6.md (the second labelling round to 75 queries is the author's)"
       ],
-      "builder": "agy"
+      "builder": "agy",
+      "verifier": "sonnet"
     },
     {
       "id": "T26",
@@ -545,7 +547,8 @@
         "update_preferences without a quote from the current message is rejected, and an injected posting asking to change preferences changes nothing (test)",
         "Limits come from config"
       ],
-      "builder": "agy"
+      "builder": "agy",
+      "verifier": "sonnet"
     },
     {
       "id": "T27",

@@ -38,7 +38,17 @@ Then give exactly one verdict:
 - `node autopilot/task.mjs pass <ID> "what you checked"`
 - `node autopilot/task.mjs fail <ID> "each problem: where, how to reproduce it, what should happen"`
 
-Fail for an unmet acceptance line, a real bug, a broken hard rule, a privacy hole, or a false claim. Do not fail for
-taste; mention it in a passing note instead. An acceptance line that only the author can complete (labels, real keys,
+Fail only for one of these (DECISIONS #30, #31):
+- an acceptance line that is not met;
+- a broken hard rule (CLAUDE.md) or a privacy hole;
+- a crash, an unhandled error or unbounded time on input the task is meant to handle;
+- a false claim in the evidence file, docs or README;
+- a test that does not test what it says, or a loosened test or threshold;
+- a wrong result on ordinary input, the kind a real posting, user or query would produce.
+
+Do not fail for a wrong result you found by searching for unusual inputs, for missing recall on a deliberately cautious
+rule, or for taste. List those in the passing note, one line each with the input and what it gave, and the builder of
+a later task records them as known limitations. Each failed check costs another build and another check, so a fail
+must name something from the list above. Do not keep probing once you have enough to decide. An acceptance line that only the author can complete (labels, real keys,
 deployment) is met when the code, the instructions in RELEASE-QUEUE.md and a test with fakes are there. If you could
 not check something, say so in the notes.

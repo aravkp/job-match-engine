@@ -34,21 +34,30 @@ none of the Claude allowance and sends the code it reads to Google. The same lim
 
 | Step | Who | Claude usage |
 |---|---|---|
-| Build, attempts 1 and 2 | agy (every task is marked `"builder": "agy"`) | none |
+| Build, all three attempts | agy (every task is marked `"builder": "agy"`) | none |
 | Gate before any check | the runner reruns `verify.sh` itself; a failing tree goes back to the builder | none |
 | Pre-check | agy, with the verifier's instructions; a fail goes back to the builder with notes | none |
-| Final check | Claude, only for work agy passed; decides every pass. Sonnet for routine tasks (`"verifier": "sonnet"`), Opus for the rest | one session |
-| Build, attempt 3 | Claude Opus, only after agy failed twice | one session |
+| Final check | Claude, only for work agy passed; decides every pass. Sonnet for routine tasks (`"verifier": "sonnet"`), Opus for the rest, at medium effort | one session |
 
-So a task agy gets right costs one Claude session (the final check). When agy is out of quota or fails to start, it
-rests for 30 minutes and the runner waits instead of building on Claude (`AGY_FALLBACK=claude` changes that); checks
-during that time go straight to the Claude verifier. If agy says a task is blocked, Claude gets the next attempt,
-because agy's permissions are tighter. Routine tasks (setup, adapters, queue, rules extractor, embedder, ingest command, pages, Docker files, labeller,
-rerank and recall sweep, benchmark, metrics and MCP) are checked by Sonnet. Everything touching ranking honesty, the eval,
-expiry, dedup, LLM, agent and privacy is checked by Opus, and so are redaction (T04) and the API with auth (T13).
-`"model": "sonnet"` in a task only applies when Claude builds a first attempt,
-which happens only with `NO_AGY=1` or `AGY_FALLBACK=claude`. Other settings: `AGY_BUILD_ATTEMPTS` (default 2),
-`NO_AGY_PRECHECK=1`, `MAX_AGY_WAITS` (default 24).
+So a task agy gets right costs one Claude session (the final check), and Claude never builds (DECISIONS #31). A task agy
+cannot finish in three attempts is parked as blocked for you. If agy says a task is blocked, that costs an attempt and
+the task goes back to agy with its own reason. When agy is out of quota or fails to start, it rests for 30 minutes and
+the runner waits, for builds and pre-checks alike, with no limit on waits; if agy's safety guard stops answering, the run
+stops and tells you. agy may run `autopilot/verify.sh` outside its terminal sandbox (an allow rule in the settings
+`run.mjs` passes it), since the throwaway Postgres cannot run inside it.
+
+The verifier fails a task only for an unmet acceptance line, a broken hard rule or privacy hole, a crash or unbounded
+time, a false claim, a test that does not test what it says, or a wrong result on ordinary input. Wrong results found by
+hunting for unusual inputs go in the passing note as known limitations (DECISIONS #30, #31).
+
+Routine tasks (setup, adapters, queue, rules extractor, embedder, ingest command, pages, Docker files, labeller, rerank
+and recall sweep, LLM extractor, feedback and recommendations, agent tools, benchmark, metrics and MCP) are checked by
+Sonnet. Ranking honesty, the eval, the CI gate, expiry, dedup, privacy, answer validation, the agent eval, the final
+README pass, redaction (T04) and the API with auth (T13) are checked by Opus.
+
+Settings: `CLAUDE_REBUILD=1` gives Claude Opus the last build attempt again; `AGY_FALLBACK=claude` uses Claude while agy
+is out of quota; `MAX_AGY_WAITS` caps the waits; `AGY_BUILD_ATTEMPTS` (default 3); `VERIFIER_EFFORT` (default medium);
+`NO_AGY_PRECHECK=1`; `NO_AGY=1` (Claude does everything; `"model"` in a task then picks the first build's model).
 
 **Where the work goes.** Work happens in `~/job-match-engine-autopilot` on branch `autopilot/build`. That clone's only
 remote is your local repo, `~/Downloads/job-match-engine`. After the verifier passes a task, the runner (never a session)

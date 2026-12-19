@@ -33,8 +33,9 @@ for approval. Put your short plan at the top of your evidence file instead.
 10. Commit, run `autopilot/verify.sh`, then `node autopilot/task.mjs submit <ID>`.
 
 ## If you are agy (Gemini) rather than Claude
-- agy builds every task first (two attempts) and pre-checks every submitted task; Claude rebuilds only after that and
-  gives the final verdict. A careful agy session saves the most Claude usage.
+- agy builds every task (all three attempts) and pre-checks every submitted task; Claude only gives the final verdict.
+  A task agy cannot finish is parked for a person, not rebuilt on Claude. A careful agy session saves the most Claude
+  usage. If you block, say exactly what a person must do; a block that was only a refused tool call comes back to you.
 - Everything here applies to you. Your shell tool is `run_command`; Context7 and Playwright are MCP servers.
 - Skip `.claude` features that are not yours (agents, slash commands). `.claude/skills/run-jobmatch/SKILL.md` is plain
   instructions: read it when you need to look at pages.

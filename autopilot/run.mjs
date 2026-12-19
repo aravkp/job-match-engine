@@ -4,12 +4,15 @@
 //   autopilot/start.sh --once     one task, then stop
 // Each task gets a fresh builder session, then a separate verifier session.
 // To stop after the current session: touch .autopilot/STOP
-// To save Claude usage, agy (Gemini) does as much as it can:
-//   - builds: tasks marked "builder": "agy" get AGY_BUILD_ATTEMPTS (default 2) agy attempts before Claude Opus rebuilds;
-//   - pre-check: a submitted task is first checked by agy; only work it passes reaches the Claude Opus verifier, which
-//     still decides every pass (NO_AGY_PRECHECK=1 skips this step);
+// To save Claude usage, agy (Gemini) does as much as it can (DECISIONS #31):
+//   - builds: tasks marked "builder": "agy" are built by agy on every attempt, and a task agy cannot finish is parked
+//     for a person instead of rebuilt on Claude (CLAUDE_REBUILD=1 gives Claude Opus the last attempt, as before);
+//   - pre-check: a submitted task is first checked by agy; only work it passes reaches the Claude verifier, which still
+//     decides every pass (NO_AGY_PRECHECK=1 skips this step);
 //   - the runner itself reruns verify.sh before any check, so a broken tree never costs a session;
-//   - when agy is out of quota, the runner waits for it (AGY_FALLBACK=claude switches to Claude instead).
+//   - when agy is out of quota, builds and pre-checks wait for it, with no limit on waits (AGY_FALLBACK=claude switches
+//     to Claude instead; MAX_AGY_WAITS caps the waits);
+//   - Claude checks run at medium effort (VERIFIER_EFFORT changes it).
 // NO_AGY=1 turns agy off entirely.
 // Publishing: this clone's only remote is the local repo (~/Downloads/job-match-engine). After a task is verified the
 // runner (never a session) copies autopilot/build there, and from there to GitHub.
@@ -74,7 +77,10 @@ function checkpoint(msg, toGithub) {
 const AGY = process.env.AGY_BIN ?? join(homedir(), '.local/bin/agy');
 const AGY_MODEL = process.env.AGY_MODEL ?? 'gemini-4-hydrogen-high';
 // allow: nobody is there to approve the two MCP servers or opening the local preview. deny: a second layer under the hook, refused in every mode.
-const AGY_SETTINGS = JSON.stringify({ permissions: { allow: ['mcp(playwright/*)', 'mcp(context7/*)', `execute_url(localhost:${PORT})`],
+// verify.sh starts a throwaway Postgres, which cannot run inside agy's terminal sandbox; auto mode then refused to run it
+// outside (T10). A command allow rule lets it run outside the sandbox without that check.
+const AGY_SETTINGS = JSON.stringify({ permissions: { allow: ['mcp(playwright/*)', 'mcp(context7/*)', `execute_url(localhost:${PORT})`,
+  'command(autopilot/verify.sh)', 'command(./autopilot/verify.sh)'],
   deny: ['git push', 'gh', 'docker', 'ssh', 'scp', 'rsync', 'sudo', 'security', 'osascript', 'launchctl', 'brew', 'flyctl', 'render', 'neonctl', 'oci'].map((c) => `command(${c})`) } });
 let agyOffUntil = 0;
 
@@ -87,9 +93,11 @@ function agyGuardWorks(env) {
     return ask('git push origin x').decision === 'deny' && ask('make eval-test').decision === 'deny' && ask('git status').decision === undefined;
   } catch { return false; }
 }
-const AGY_BUILD_ATTEMPTS = Math.min(Number(process.env.AGY_BUILD_ATTEMPTS ?? 2), MAX_ATTEMPTS - 1);
+const CLAUDE_REBUILD = process.env.CLAUDE_REBUILD === '1';
+const AGY_BUILD_ATTEMPTS = Math.min(Number(process.env.AGY_BUILD_ATTEMPTS ?? MAX_ATTEMPTS), CLAUDE_REBUILD ? MAX_ATTEMPTS - 1 : MAX_ATTEMPTS);
 const AGY_FALLBACK = process.env.AGY_FALLBACK ?? 'wait';
-const MAX_AGY_WAITS = Number(process.env.MAX_AGY_WAITS ?? 24);
+const MAX_AGY_WAITS = Number(process.env.MAX_AGY_WAITS ?? Infinity);
+const VERIFIER_EFFORT = process.env.VERIFIER_EFFORT ?? 'medium';
 const agyInstalled = () => !process.env.NO_AGY && existsSync(AGY);
 const agyBuilds = (task) => agyInstalled() && task.builder === 'agy' && get(task.id).attempts < AGY_BUILD_ATTEMPTS;
 const agyUp = () => Date.now() > agyOffUntil;
@@ -108,11 +116,11 @@ function session(task, role, engine, resume) {
   for (const k of Object.keys(env)) if (k === 'CLAUDECODE' || (k.startsWith('CLAUDE_CODE_') && k !== 'CLAUDE_CODE_OAUTH_TOKEN') || k.startsWith('CMUX_')) delete env[k];
   // No real keys, tokens or database in a session: hard rule 1 and 5 hold because the means are absent.
   for (const k of ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'EVAL_DATA_TOKEN', 'EVAL_DATA_REPO', 'DATABASE_URL', 'GITHUB_TOKEN', 'GH_TOKEN', 'POSTGRES_PASSWORD', 'ADMIN_API_KEY']) delete env[k];
-  // A Claude build is a rebuild after agy failed, so it runs on Opus (task.model applies only to a Claude first attempt,
-  // with NO_AGY or AGY_FALLBACK=claude). The final check runs on task.verifier: Sonnet for routine tasks, else Opus.
+  // A Claude build only happens with NO_AGY, AGY_FALLBACK=claude or CLAUDE_REBUILD=1: a first attempt runs on task.model,
+  // a rebuild on Opus. The final check runs on task.verifier (Sonnet for routine tasks, else Opus) at VERIFIER_EFFORT.
   const model = role === 'builder' ? (get(task.id).attempts === 0 ? task.model ?? 'opus' : 'opus') : task.verifier ?? 'opus';
   if (agy && !agyGuardWorks(env)) return Promise.resolve({ failed: true, text: 'the agy guard did not answer correctly, so agy was not started' });
-  const args = agy ? ['-p', prompt, ...(resume ? ['--conversation', resume] : []), '--model', AGY_MODEL, '--mode', 'auto', '--settings', AGY_SETTINGS, '--disable-slash-commands', '--output-format', 'json'] : ['-p', prompt, '--agent', agent, '--model', model, '--effort', 'high', '--permission-mode', 'auto', '--strict-mcp-config', '--mcp-config', 'autopilot/mcp.json',
+  const args = agy ? ['-p', prompt, ...(resume ? ['--conversation', resume] : []), '--model', AGY_MODEL, '--mode', 'auto', '--settings', AGY_SETTINGS, '--disable-slash-commands', '--output-format', 'json'] : ['-p', prompt, '--agent', agent, '--model', model, '--effort', role === 'builder' ? 'high' : VERIFIER_EFFORT, '--permission-mode', 'auto', '--strict-mcp-config', '--mcp-config', 'autopilot/mcp.json',
     // Token savers: no skill listings (resent every turn), compact at 200k, no nested agents.
     '--disable-slash-commands', '--autocompact', '200k', '--disallowedTools', 'Agent',
     '--output-format', 'json', '--name', `autopilot ${task.id} ${role}`];
@@ -172,7 +180,13 @@ async function main() {
         const g = gate();
         if (!g.ok) { const b = bounce(task.id, `autopilot/verify.sh fails on the submitted tree:\n${g.tail ?? 'the tree changed after verify.sh passed'}`); log(`${task.id} gate failed before checking -> ${b.status}`); n--; continue; }
       }
-      if (agyInstalled() && agyUp() && !process.env.NO_AGY_PRECHECK && st.prechecked !== headTree() && st.precheckTried !== headTree()) role = 'precheck';
+      const wantsPrecheck = agyInstalled() && !process.env.NO_AGY_PRECHECK && st.prechecked !== headTree() && st.precheckTried !== headTree();
+      if (wantsPrecheck && !agyUp() && AGY_FALLBACK === 'wait' && agyWaits < MAX_AGY_WAITS) {
+        agyWaits++;
+        log(`agy is resting until ${new Date(agyOffUntil).toLocaleTimeString('en-IN')}; waiting for its pre-check of ${task.id} instead of checking on Claude`);
+        n--; await sleep(agyOffUntil - Date.now() + 5_000); continue;
+      }
+      if (wantsPrecheck && agyUp()) role = 'precheck';
     }
     if (role === 'builder' && agyBuilds(task) && !agyUp() && AGY_FALLBACK === 'wait' && agyWaits < MAX_AGY_WAITS) {
       agyWaits++;
@@ -192,9 +206,15 @@ async function main() {
     }
     if (harness() !== seal) { log('stopped: harness or author-owned files changed during a session. Check git diff.'); notify('Stopped: protected files changed'); process.exitCode = 1; return; }
     tidy(task.id);
+    if (engine === 'agy' && r.failed && r.text.startsWith('the agy guard did not answer')) {
+      // With no Claude fallback, a broken guard would mean waiting forever: stop and say so.
+      log('stopped: the agy guard did not answer correctly, so agy cannot run. Check .agents/hooks.json and .claude/hooks/agy-guard.mjs.');
+      notify('Stopped: the agy guard is not working'); process.exitCode = 1; return;
+    }
     if (engine === 'agy' && r.failed && unfinished()) {
-      // Not the task's fault, so it costs no attempt. The next turn waits for agy or, for a check, goes to Claude.
+      // Not the task's fault, so it costs no attempt. The next turn waits for agy, for a build or a pre-check alike.
       agyOffUntil = Date.now() + 30 * 60_000;
+      if (role === 'precheck') set(task.id, { precheckTried: null });
       log(`agy could not finish (${role}); agy rests for 30 minutes: ${r.text.slice(0, 200).replace(/\n/g, ' ')}`); n--; continue;
     }
     if (role === 'precheck') {
@@ -210,8 +230,13 @@ async function main() {
     }
     waits = 0;
     let { status } = get(task.id);
-    // agy has tighter permissions than Claude, so let Claude try before a task is parked for a person.
-    if (engine === 'agy' && status === 'blocked') status = set(task.id, { status: 'todo', attempts: AGY_BUILD_ATTEMPTS, notes: `agy (Gemini) said it was blocked; check whether you are too: ${get(task.id).notes}` }).status;
+    // agy saying "blocked" costs an attempt and goes back to agy with its own reason, so a block that was only a refused
+    // tool call gets another try. With CLAUDE_REBUILD=1, Claude gets the next attempt instead, as before.
+    if (engine === 'agy' && status === 'blocked') {
+      status = CLAUDE_REBUILD
+        ? set(task.id, { status: 'todo', attempts: AGY_BUILD_ATTEMPTS, notes: `agy (Gemini) said it was blocked; check whether you are too: ${get(task.id).notes}` }).status
+        : bounce(task.id, `You said this task was blocked: ${get(task.id).notes}\nIf a tool was refused, find another way within autopilot/PROTOCOL.md. Block again only if a person really is needed.`).status;
+    }
     if ((role === 'builder' && status === 'doing') || (role === 'verifier' && status === 'review')) {
       status = bounce(task.id, `${get(task.id).notes}\n${role} session ended ${r.timedOut ? 'at the time limit' : 'without finishing'}: ${r.text.slice(-400)}`.trim()).status;
       // A verifier that died says nothing about the work, so check it again instead of rebuilding.
