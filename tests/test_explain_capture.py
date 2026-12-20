@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import uuid
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from bench.explain.capture import main as capture_main
 from jobmatch.config import load_fx, load_limits
 from jobmatch.embed.handler import format_halfvec_literal
 from jobmatch.ingest.seed import DeterministicFakeEncoder, seed_dev_database
+from tests.conftest import _create_database, _drop_database
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 EXPLAIN_DIR = PROJECT_ROOT / "bench" / "explain"
@@ -80,6 +82,26 @@ def test_capture_key_query_plans_empty_database_fails_without_writing_files(
     captured = capsys.readouterr()
     assert rc == 1
     assert "empty database" in captured.err
+    assert "Traceback" not in captured.err
+    assert not out_dir.exists()
+
+
+def test_capture_main_unmigrated_database_fails_cleanly_without_writing_files(
+    db_base_url: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    db_name = f"jm_unmigrated_{uuid.uuid4().hex[:8]}"
+    unmigrated_url = _create_database(db_base_url, db_name)
+    out_dir = tmp_path / "unmigrated_out"
+    try:
+        rc = capture_main(["--database-url", unmigrated_url, "--out-dir", str(out_dir)])
+    finally:
+        _drop_database(db_base_url, db_name)
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "not migrated" in captured.err
+    assert "alembic upgrade head" in captured.err
     assert "Traceback" not in captured.err
     assert not out_dir.exists()
 

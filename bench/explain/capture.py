@@ -432,6 +432,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     except EmptyDatabaseError as exc:
         print(str(exc), file=sys.stderr)
         return 1
+    except psycopg.errors.UndefinedTable as exc:
+        print(
+            "Cannot capture query plans: the database is not migrated "
+            f"({exc.diag.message_primary}). Run 'alembic upgrade head' first.",
+            file=sys.stderr,
+        )
+        return 1
     for plan in plans:
         print(f"Captured {plan.name} -> {plan.path} ({plan.lines} plan lines)")
     return 0
