@@ -1,6 +1,6 @@
 # Autopilot status
 
-Updated 21/12/2026, 1:08:49 am. 17 of 31 done, 2 blocked.
+Updated 21/12/2026, 2:20:55 am. 20 of 31 done, 2 blocked.
 
 | Task | Phase | What | Status | Notes |
 |---|---|---|---|---|
@@ -18,18 +18,18 @@ Updated 21/12/2026, 1:08:49 am. 17 of 31 done, 2 blocked.
 | T12 | 2 Search | Search core: full-text and vector retrieval, filters, RRF fusion, the search service and reasons | done | Ran verify.sh myself: ruff, mypy (103 files), migrations up/down/up, 654 passed. Ran each tests/test_search_*.py file against a throwaway Postgres. Read the diff. fulltext: OR-joined norm_tech lexemes through quote_literal::tsquery, lexeme_df pruning that falls back to the rarest term. vector: SET L |
 | T13 | 2 Search | API service: keys, auth, errors, health, search and admin | done | Final check. verify.sh passed on 6844670 (ruff, mypy, migrations up/down/up, 665 tests). I read the diff: the api/ modules, api.sql, the new api: keys in limits.yaml (existing values unchanged), DECISIONS #37 and tests/test_api_service.py. Each acceptance line has a real test on the throwaway DB. (1 |
 | T14 | 2 Search | Web pages: sign-up, search, job card and job page | done | All 6 acceptance lines met. verify.sh: 676 tests. Live check at 360/1280, JS off and on: sign-up, key once (gone on reload), HttpOnly+Lax cookie, plain POST / with JS off, HTMX with JS on, min_salary 1220001 submits, hostile title/company/location/skill/description ran no script, javascript: URLs dr |
-| T15 | 2 Search | Dockerfile, Caddy, backup and restore, query plans, and Phase 2 report | blocked | Only two text fixes are needed; the code and all five acceptance lines checked out.  1. autopilot/evidence/phase-2.md, interview question 3, last sentence: it says recovery is proven by 'automating round-trip restore tests between two independent Postgres clusters (plus a scheduled restore drill in  |
+| T15 | 2 Search | Dockerfile, Caddy, backup and restore, query plans, and Phase 2 report | done | Passed by the author (asked in a Claude Code session). Claude fixed every point from the last Sonnet check at 6e98a0b: recovery claims in phase-2.md now match the tests (two DBs on one server automated, two clusters recorded by hand, first restore drill by hand); restore drill compares postings, emb |
 | T16 | 3 Eval v0 | Corpus snapshot, synthetic smoke corpus, and pooling for blind labelling | done | Final check (Claude). verify.sh run myself on c791bc1: ALL CHECKS PASSED, 694 tests. Read the diff from 12887c9: eval/snapshot.py, eval/pool.py, eval.sql, cli.py, the service.py mode param, the generator and the tests. Acceptance: (1) snapshot test exports to eval/private by default with the manifes |
-| T17 | 3 Eval v0 | Streamlit labelling app | blocked | You said this task was blocked: Blocked on acceptance line 4 (rendered screenshot of Streamlit app on smoke data on localhost:8501). All code, tests, and checks are complete and verified on autopilot/build (acc9267; autopilot/verify.sh passed: ruff, mypy 129 files + eval/label_app.py, migrations, 70 |
+| T17 | 3 Eval v0 | Streamlit labelling app | done | Passed by the author (asked in a Claude Code session) at c83bd3a. agy blocked only on acceptance line 4, because Playwright was refused localhost:8501. Claude ran the app on smoke data at 1400x950, looked at the screenshot and described it in the evidence: posting text above the fold, no extracted f |
 | T18 | 3 Eval v0 | Metrics, statistics, systems, make eval, and Phase 3 report | done | Final check at 8c315c3. verify.sh passed (ruff, mypy, alembic up/down/up, 716 tests, eval smoke). (1) test_hand_computed_metrics_match_ranx_for_one_query computes nDCG@10 by hand with 2^g-1 gains (0/1/3/7), and MRR@10, P@10 and Recall@100 at grade>=2, over grades 0-3 plus unjudged and unretrieved do |
-| T19 | 4 Rerank and gate | Cross-encoder reranking with a time budget, and the HNSW recall sweep | todo |  |
+| T19 | 4 Rerank and gate | Cross-encoder reranking with a time budget, and the HNSW recall sweep | done | verify.sh passes (733 tests, smoke eval has SYNTHETIC 'Hybrid + cross-encoder' row with latency and a fake-reranker note). Checked: rerank.py (timeout returns fused order + rerank_timeout; exception -> rerank_unavailable, logs only error type), model files pinned by SHA-256 in config/limits.yaml wit |
 | T20 | 4 Rerank and gate | CI eval gate, and Phase 4 report | todo |  |
 | T21 | 5 LLM extraction | LLM client, shared quota, cache and call log | done | Read the diff 181285f..HEAD (llm/base, gemini, fake, quota, cache, call_log, llm.sql, config, tests). verify.sh: 410 passed, ruff/mypy/migrations clean. Checked the google-genai 3.9.0 citations in .venv: response_json_schema and thinking_config are fields on GenerateContentConfig, AFC defaults on un |
 | T22 | 5 LLM extraction | LLM extractor in batches of 8, and the Hacker News adapter | todo |  |
 | T23 | 5 LLM extraction | Extraction eval and filter eval, and Phase 5 report | todo |  |
-| T24 | 6 Profiles | Profiles, local resume parsing that stores nothing, erasure, export and the privacy page | todo |  |
+| T24 | 6 Profiles | Profiles, local resume parsing that stores nothing, erasure, export and the privacy page | blocked | Taken by the author's own Claude Code session (21 Dec 2026); the runner skips it until it is submitted. Do not build it. |
 | T25 | 6 Profiles | Feedback, feedback shift, recommendations and cold start | todo |  |
-| T26 | 7 Agent | Agent tools and the tool loop | todo |  |
+| T26 | 7 Agent | Agent tools and the tool loop | blocked | Taken by the author's own Claude Code session (21 Dec 2026); the runner skips it until it is submitted. Do not build it. |
 | T27 | 7 Agent | Answer validation, memory, chat endpoints and chat page | todo |  |
 | T28 | 7 Agent | Agent eval and judge harness, and Phase 7 report | todo |  |
 | T29 | 8 Scale and launch | 100k benchmark | todo |  |
