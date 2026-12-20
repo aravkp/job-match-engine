@@ -218,9 +218,9 @@ Order: complete steps 1–7 in order once Phase 1 ingestion is verified locally.
   docker compose run --rm api alembic upgrade head
   docker compose --profile prod up -d --build
 
-  # Verify HTTPS, health, and readiness:
-  curl -fsS "https://${JOBMATCH_HOSTNAME}/healthz"
-  curl -fsS "https://${JOBMATCH_HOSTNAME}/readyz"
+  # Verify HTTPS, health, and readiness (or source .env first with: set -a && . ./.env && set +a):
+  curl -fsS "https://<your-domain>/healthz"
+  curl -fsS "https://<your-domain>/readyz"
 
   # After initial real ingest + worker drain, capture real-data EXPLAIN plans on the server:
   # docker compose exec -T api python bench/explain/capture.py --out-dir /tmp/explain
@@ -237,11 +237,11 @@ Order: complete steps 1–7 in order once Phase 1 ingestion is verified locally.
   docker compose --profile prod ps worker
   docker compose --profile prod logs --tail=100 worker
 
-  # From anywhere (operator key): inspect source_runs status over 3 days
-  curl -fsS -H "X-Admin-Key: ${ADMIN_API_KEY}" "https://${JOBMATCH_HOSTNAME}/admin/runs?limit=50"
+  # From anywhere (replace <admin-key> and <your-domain> with your values): inspect source_runs status over 3 days
+  curl -fsS -H "X-Admin-Key: <admin-key>" "https://<your-domain>/admin/runs?limit=50"
   ```
 - **Risk:** Low. If `worker` crashes or `boards.yaml` has a broken token, `/readyz` flips to `503` once the latest successful ingest exceeds `readyz_max_ingest_age_hours` (`48.0` h).
-- **Rollback:** Fix `config/boards.yaml` and run `curl -X POST -H "X-Admin-Key: ${ADMIN_API_KEY}" "https://${JOBMATCH_HOSTNAME}/admin/ingest"` (or `docker compose --profile prod restart worker`).
+- **Rollback:** Fix `config/boards.yaml` and run `curl -X POST -H "X-Admin-Key: <admin-key>" "https://<your-domain>/admin/ingest"` (or `docker compose --profile prod restart worker`).
 
 ### 5. External uptime check on `/readyz`
 - **What:** Configure an external uptime monitor (e.g., UptimeRobot / Better Stack / Healthchecks.io free tier) to probe `GET https://<your-domain>/readyz` every 5 minutes and alert when status != `200` (which checks DB reachability, ONNX embedder integrity, and ingest freshness `<= 48h`).
@@ -253,7 +253,8 @@ Order: complete steps 1–7 in order once Phase 1 ingestion is verified locally.
 - **What:** Provision S3-compatible off-machine object storage (e.g., Cloudflare R2 free tier, Backblaze B2, or OCI Object Storage S3-compatible bucket — never GitHub, since backups can contain user keys/profiles), set `BACKUP_STORAGE_URI`, `BACKUP_ENCRYPTION_KEY`, and S3 credentials on the VM, schedule nightly `scripts/backup.sh`, and run a **first restore drill** with `scripts/restore.sh` into a throwaway Postgres database/container.
 - **Exact commands (on the VM):**
   ```sh
-  # 1. Install awscli + postgresql-client-17 on the VM (matching pgvector/pgvector:1.0.0-pg17)
+  # 1. Install awscli + postgresql-client-17 on the VM (matching pgvector/pgvector:1.0.0-pg17;
+  #    add the PostgreSQL PGDG apt repo on Ubuntu/Debian if postgresql-client-17 is not in the default repo)
   # 2. Add backup environment variables to /root/.jobmatch-backup.env (chmod 600):
   #    DATABASE_URL=postgresql://jobmatch:<POSTGRES_PASSWORD>@127.0.0.1:5432/jobmatch
   #    BACKUP_STORAGE_URI=s3://<bucket-name>/jobmatch-backups
@@ -274,7 +275,9 @@ Order: complete steps 1–7 in order once Phase 1 ingestion is verified locally.
   psql "postgresql://postgres:drill@127.0.0.1:55432/jobmatch" -c "SELECT count(*) FROM postings; SELECT count(*) FROM posting_embeddings;"
   docker rm -f jm-restore-drill
 
-  # 5. Add nightly cron (e.g., 02:30 UTC, after the 01:17 UTC ingest):
+  # 5. Add nightly cron (e.g., 02:30 UTC, after the 01:17 UTC ingest) in /etc/cron.d/jobmatch-backup:
+  #    Include /usr/local/bin and /snap/bin in PATH so aws CLI is found under cron:
+  # PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin
   # 30 2 * * * root set -a && . /root/.jobmatch-backup.env && set +a && /path/to/job-match-engine/scripts/backup.sh >> /var/log/jobmatch-backup.log 2>&1
   ```
 - **Risk:** High if the encryption key is lost or `pg_dump` major version does not match Postgres 17: an untested backup is not a backup, and losing `BACKUP_ENCRYPTION_KEY` makes every archive unrecoverable. Store `BACKUP_ENCRYPTION_KEY` in a password manager off the VM.
