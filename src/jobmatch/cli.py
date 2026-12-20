@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import sys
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import httpx
 import psycopg
@@ -52,10 +53,16 @@ dev_app = typer.Typer(
     help="Developer helpers for local testing and UI previews.",
     no_args_is_help=True,
 )
+eval_app = typer.Typer(
+    name="eval",
+    help="Offline corpus snapshot, blind pooling, and judged@10 coverage commands.",
+    no_args_is_help=True,
+)
 app.add_typer(models_app, name="models")
 app.add_typer(dedup_app, name="dedup")
 app.add_typer(boards_app, name="boards")
 app.add_typer(dev_app, name="dev")
+app.add_typer(eval_app, name="eval")
 
 
 @app.callback()
@@ -366,3 +373,277 @@ def dev_seed(
         f"extracted={res.extracted} embedded={res.embedded} "
         f"encoder={res.encoder_mode} lexeme_df={res.lexeme_df_count}"
     )
+
+
+def _ensure_project_root_on_path() -> None:
+    root_str = str(PROJECT_ROOT)
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
+
+
+@eval_app.command("snapshot")
+def eval_snapshot(
+    out: Annotated[
+        Path | None,
+        typer.Option("--out", help="Output Parquet path (defaults to eval/private/corpus.parquet)."),
+    ] = None,
+    manifest: Annotated[
+        Path | None,
+        typer.Option("--manifest", help="Output manifest JSON path (defaults to eval/snapshot_manifest.json)."),
+    ] = None,
+    model_id: Annotated[
+        int | None,
+        typer.Option("--model-id", min=1, help="Embedding model_id to export (defaults to config/limits.yaml)."),
+    ] = None,
+    database_url: Annotated[
+        str | None,
+        typer.Option("--database-url", help="Override DATABASE_URL to export from."),
+    ] = None,
+) -> None:
+    """Export all active canonical postings to a private Parquet snapshot and public SHA-256 manifest."""
+    _ensure_project_root_on_path()
+    from eval.snapshot import (
+        DEFAULT_SNAPSHOT_MANIFEST_PATH,
+        DEFAULT_SNAPSHOT_PARQUET_PATH,
+        export_snapshot,
+    )
+
+    cfg = load_config()
+    configure_logging(cfg.settings.log_level)
+    resolved_db_url = database_url if database_url is not None else cfg.settings.database_url
+    if not resolved_db_url:
+        typer.echo("Error: DATABASE_URL is required for `jobmatch eval snapshot`.", err=True)
+        raise typer.Exit(code=1)
+
+    parquet_path = DEFAULT_SNAPSHOT_PARQUET_PATH if out is None else out
+    manifest_path = DEFAULT_SNAPSHOT_MANIFEST_PATH if manifest is None else manifest
+
+    try:
+        with psycopg.connect(resolved_db_url) as conn:
+            exported = export_snapshot(
+                conn,
+                parquet_path=parquet_path,
+                manifest_path=manifest_path,
+                model_id=model_id,
+            )
+    except (psycopg.Error, ValueError) as exc:
+        typer.echo(f"Error: Snapshot export failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    typer.echo(
+        f"Snapshot exported: postings={exported.posting_count} embedded={exported.embedded_count} "
+        f"models={exported.model_ids} sha256={exported.parquet_sha256[:12]}... "
+        f"parquet={parquet_path} manifest={manifest_path}"
+    )
+
+
+@eval_app.command("pool")
+def eval_pool(
+    queries: Annotated[
+        Path | None,
+        typer.Option("--queries", help="Path to eval queries YAML (defaults to eval/queries.yaml)."),
+    ] = None,
+    snapshot: Annotated[
+        Path | None,
+        typer.Option("--snapshot", help="Path to snapshot Parquet (defaults to eval/private/corpus.parquet)."),
+    ] = None,
+    manifest: Annotated[
+        Path | None,
+        typer.Option("--manifest", help="Path to snapshot manifest (defaults to eval/snapshot_manifest.json)."),
+    ] = None,
+    out: Annotated[
+        Path | None,
+        typer.Option("--out", help="Output blind pool JSONL path (defaults to eval/private/pool.jsonl)."),
+    ] = None,
+    seed: Annotated[
+        int,
+        typer.Option("--seed", help="Random seed for hybrid 11-50 sampling and blind pool shuffling."),
+    ] = 42,
+    split: Annotated[
+        Literal["dev", "test", "all"],
+        typer.Option("--split", help="Query split to pool (dev, test, or all)."),
+    ] = "all",
+    database_url: Annotated[
+        str | None,
+        typer.Option("--database-url", help="Postgres server URL used only to create an isolated temporary eval DB."),
+    ] = None,
+) -> None:
+    """Build blind deduplicated, shuffled labelling pools from a verified corpus snapshot."""
+    _ensure_project_root_on_path()
+    from eval.pool import (
+        DEFAULT_POOL_PATH,
+        DEFAULT_QUERIES_PATH,
+        MissingQueriesError,
+        build_pools,
+        load_queries,
+    )
+    from eval.snapshot import (
+        DEFAULT_SNAPSHOT_MANIFEST_PATH,
+        DEFAULT_SNAPSHOT_PARQUET_PATH,
+        SnapshotIntegrityError,
+    )
+
+    queries_path = DEFAULT_QUERIES_PATH if queries is None else queries
+    try:
+        load_queries(queries_path, split=split)
+    except (MissingQueriesError, ValueError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+
+    cfg = load_config()
+    configure_logging(cfg.settings.log_level)
+    resolved_db_url = database_url if database_url is not None else cfg.settings.database_url
+    if not resolved_db_url:
+        typer.echo(
+            "Error: DATABASE_URL (or --database-url) is required to host the temporary eval database.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+
+    try:
+        summary = build_pools(
+            server_database_url=resolved_db_url,
+            queries_path=queries_path,
+            parquet_path=DEFAULT_SNAPSHOT_PARQUET_PATH if snapshot is None else snapshot,
+            manifest_path=DEFAULT_SNAPSHOT_MANIFEST_PATH if manifest is None else manifest,
+            out_path=DEFAULT_POOL_PATH if out is None else out,
+            seed=seed,
+            split=split,
+        )
+    except (MissingQueriesError, FileNotFoundError, SnapshotIntegrityError, psycopg.Error, ValueError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+
+    typer.echo(
+        f"Built blind pool: queries={summary.query_count} pairs={summary.total_pairs} "
+        f"seed={summary.seed} out={summary.out_path}"
+    )
+
+
+@eval_app.command("unjudged")
+def eval_unjudged(
+    system: Annotated[
+        str | None,
+        typer.Option("--system", help="System name (e.g. postgres_fulltext, bm25, vector, hybrid). Omit for all."),
+    ] = None,
+    queries: Annotated[
+        Path | None,
+        typer.Option("--queries", help="Path to eval queries YAML (defaults to eval/queries.yaml)."),
+    ] = None,
+    qrels: Annotated[
+        Path | None,
+        typer.Option("--qrels", help="Path to qrels CSV (defaults to eval/qrels.csv)."),
+    ] = None,
+    snapshot: Annotated[
+        Path | None,
+        typer.Option("--snapshot", help="Path to snapshot Parquet (defaults to eval/private/corpus.parquet)."),
+    ] = None,
+    manifest: Annotated[
+        Path | None,
+        typer.Option("--manifest", help="Path to snapshot manifest (defaults to eval/snapshot_manifest.json)."),
+    ] = None,
+    split: Annotated[
+        Literal["dev", "test", "all"],
+        typer.Option("--split", help="Query split to evaluate coverage on (defaults to dev)."),
+    ] = "dev",
+    out: Annotated[
+        Path | None,
+        typer.Option("--out", help="Optional JSONL path to write unjudged (query_id, posting_id) pairs."),
+    ] = None,
+    min_judged: Annotated[
+        float | None,
+        typer.Option("--min-judged", min=0.0, max=1.0, help="Fail if any system judged@10 is below this threshold."),
+    ] = None,
+    database_url: Annotated[
+        str | None,
+        typer.Option("--database-url", help="Postgres server URL used only to create an isolated temporary eval DB."),
+    ] = None,
+) -> None:
+    """List unjudged top-10 postings for `--system` and report judged@10 coverage per system."""
+    _ensure_project_root_on_path()
+    from eval.pool import (
+        DEFAULT_QRELS_PATH,
+        DEFAULT_QUERIES_PATH,
+        V0_SYSTEMS,
+        MissingQrelsError,
+        MissingQueriesError,
+        PoolEntry,
+        compute_judged_at_10,
+        load_qrels,
+        load_queries,
+        write_pool_file,
+    )
+    from eval.snapshot import (
+        DEFAULT_SNAPSHOT_MANIFEST_PATH,
+        DEFAULT_SNAPSHOT_PARQUET_PATH,
+        SnapshotIntegrityError,
+    )
+
+    queries_path = DEFAULT_QUERIES_PATH if queries is None else queries
+    qrels_path = DEFAULT_QRELS_PATH if qrels is None else qrels
+    try:
+        load_queries(queries_path, split=split)
+        load_qrels(qrels_path)
+    except (MissingQueriesError, MissingQrelsError, ValueError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+
+    cfg = load_config()
+    configure_logging(cfg.settings.log_level)
+    resolved_db_url = database_url if database_url is not None else cfg.settings.database_url
+    if not resolved_db_url:
+        typer.echo(
+            "Error: DATABASE_URL (or --database-url) is required to host the temporary eval database.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+
+    target_systems = (system,) if system is not None else V0_SYSTEMS
+    try:
+        reports = compute_judged_at_10(
+            server_database_url=resolved_db_url,
+            queries_path=queries_path,
+            qrels_path=qrels_path,
+            parquet_path=DEFAULT_SNAPSHOT_PARQUET_PATH if snapshot is None else snapshot,
+            manifest_path=DEFAULT_SNAPSHOT_MANIFEST_PATH if manifest is None else manifest,
+            systems=target_systems,
+            split=split,
+        )
+    except (
+        MissingQueriesError,
+        MissingQrelsError,
+        FileNotFoundError,
+        SnapshotIntegrityError,
+        psycopg.Error,
+        ValueError,
+    ) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+
+    all_unjudged: list[PoolEntry] = []
+    seen_pairs: set[tuple[str, int]] = set()
+    below_threshold: list[str] = []
+
+    for sys_name, report in reports.items():
+        typer.echo(
+            f"system={sys_name} split={report.split} judged@10={report.judged_at_10:.4f} "
+            f"({report.total_judged}/{report.total_top10}) unjudged={len(report.unjudged)}"
+        )
+        if system is not None:
+            for entry in report.unjudged:
+                typer.echo(f"{entry.query_id}\t{entry.posting_id}")
+        for entry in report.unjudged:
+            key = (entry.query_id, entry.posting_id)
+            if key not in seen_pairs:
+                seen_pairs.add(key)
+                all_unjudged.append(entry)
+        if min_judged is not None and report.judged_at_10 < min_judged:
+            below_threshold.append(f"{sys_name} ({report.judged_at_10:.4f} < {min_judged:.2f})")
+
+    if out is not None:
+        write_pool_file(all_unjudged, out)
+        typer.echo(f"Wrote {len(all_unjudged)} unjudged pairs to {out}")
+
+    if below_threshold:
+        typer.echo(f"label these postings: judged@10 below threshold for {', '.join(below_threshold)}", err=True)
+        raise typer.Exit(code=1)
