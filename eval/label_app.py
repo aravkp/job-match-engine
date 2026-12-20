@@ -21,6 +21,11 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from eval.extraction import (  # noqa: E402
+    DEFAULT_EXTRACTION_LABELS_PATH,
+    ExtractionLabel,
+    load_extraction_labels,
+)
 from eval.pool import (  # noqa: E402
     DEFAULT_POOL_PATH,
     DEFAULT_QRELS_PATH,
@@ -55,7 +60,7 @@ GRADE_DEFINITIONS: tuple[tuple[int, str, str], ...] = (
     (3, "Ideal", "Right role, level, location, and skills match"),
 )
 
-LabelMode = Literal["label", "regrade"]
+LabelMode = Literal["label", "regrade", "extraction"]
 _CONFIG_OVERRIDE_KEY = "label_config_overrides"
 
 
@@ -70,6 +75,7 @@ class AppConfig(BaseModel):
     manifest_path: Path = DEFAULT_SNAPSHOT_MANIFEST_PATH
     postings_path: Path | None = None
     qrels_path: Path = DEFAULT_QRELS_PATH
+    extraction_labels_path: Path = DEFAULT_EXTRACTION_LABELS_PATH
     session_log_path: Path | None = None
     regrade_sample_path: Path | None = None
     grader: str = DEFAULT_GRADER
@@ -134,8 +140,17 @@ def generate_session_seed() -> int:
     return secrets.randbelow(2**31 - 1) + 1
 
 
-def default_session_log_path(qrels_path: Path) -> Path:
+def default_session_log_path(
+    qrels_path: Path,
+    *,
+    mode: LabelMode = "label",
+    extraction_labels_path: Path | None = None,
+) -> Path:
     """Choose a session-seed log path that keeps eval/ clean in git."""
+    if mode == "extraction" and extraction_labels_path is not None:
+        if extraction_labels_path.resolve() == DEFAULT_EXTRACTION_LABELS_PATH.resolve():
+            return PROJECT_ROOT / "eval" / "private" / "extraction_sessions.jsonl"
+        return extraction_labels_path.parent / f"{extraction_labels_path.stem}_sessions.jsonl"
     if qrels_path.resolve() == DEFAULT_QRELS_PATH.resolve():
         return PROJECT_ROOT / "eval" / "private" / "label_sessions.jsonl"
     return qrels_path.parent / f"{qrels_path.stem}_sessions.jsonl"
@@ -185,11 +200,12 @@ def resolve_app_config(
     parser.add_argument("--manifest", type=Path, default=None)
     parser.add_argument("--postings", type=Path, default=None)
     parser.add_argument("--qrels", type=Path, default=None)
+    parser.add_argument("--extraction-labels", type=Path, default=None)
     parser.add_argument("--session-log", type=Path, default=None)
     parser.add_argument("--regrade-sample", type=Path, default=None)
     parser.add_argument("--grader", type=str, default=None)
     parser.add_argument("--seed", type=int, default=None)
-    parser.add_argument("--mode", choices=["label", "regrade"], default=None)
+    parser.add_argument("--mode", choices=["label", "regrade", "extraction"], default=None)
     parser.add_argument("--regrade-fraction", type=float, default=None)
 
     raw_argv = list(sys.argv[1:]) if argv is None else list(argv)
@@ -211,6 +227,8 @@ def resolve_app_config(
         data["postings_path"] = known.postings
     if known.qrels is not None:
         data["qrels_path"] = known.qrels
+    if known.extraction_labels is not None:
+        data["extraction_labels_path"] = known.extraction_labels
     if known.session_log is not None:
         data["session_log_path"] = known.session_log
     if known.regrade_sample is not None:
@@ -638,6 +656,215 @@ def _render_query_and_posting(query: EvalQuery, posting: PostingView, *, progres
         st.text(posting.description, width="stretch")
 
 
+def read_extraction_labels_if_exists(labels_path: Path) -> list[ExtractionLabel]:
+    """Load existing extraction labels if `labels_path` exists and is non-empty; return [] otherwise."""
+    if not labels_path.is_file():
+        return []
+    if labels_path.stat().st_size == 0 or not labels_path.read_text(encoding="utf-8").strip():
+        return []
+    return load_extraction_labels(labels_path)
+
+
+def order_extraction_postings(
+    *,
+    posting_ids: Sequence[int],
+    existing_labels: Sequence[ExtractionLabel],
+    seed: int,
+) -> tuple[list[int], int, int]:
+    """Return `(remaining_posting_ids, total_postings, labelled_count)` in deterministic session order."""
+    unique_ids = sorted(set(posting_ids))
+    if not unique_ids:
+        return [], 0, 0
+    rng = _deterministic_rng("extraction", seed)
+    perm = rng.permutation(len(unique_ids))
+    shuffled_ids = [unique_ids[int(idx)] for idx in perm]
+    done_ids = {entry.posting_id for entry in existing_labels}
+    remaining = [pid for pid in shuffled_ids if pid not in done_ids]
+    done_count = len(unique_ids) - len(remaining)
+    return remaining, len(unique_ids), done_count
+
+
+def _split_csv_text(raw: str) -> list[str] | None:
+    parts = [part.strip() for part in raw.split(",") if part.strip()]
+    return parts or None
+
+
+def _parse_optional_int(raw: str, *, field_name: str) -> int | None:
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    try:
+        return int(cleaned)
+    except ValueError as exc:
+        raise ValueError(f"{field_name} must be a whole number (got {raw!r})") from exc
+
+
+def append_extraction_label_row(
+    labels_path: Path,
+    *,
+    posting_id: int,
+    title_norm: str | None = None,
+    role_family: str | None = None,
+    seniority: str | None = None,
+    min_years: int | None = None,
+    remote_type: str | None = None,
+    countries: list[str] | None = None,
+    cities: list[str] | None = None,
+    eligible_countries: list[str] | None = None,
+    salary_min_inr: int | None = None,
+    salary_max_inr: int | None = None,
+    visa_sponsorship: str | None = None,
+    skills: list[str] | None = None,
+    grader: str = DEFAULT_GRADER,
+    labelled_at: datetime | None = None,
+) -> ExtractionLabel:
+    """Validate and append one hand-labelled extraction JSONL row to `labels_path`."""
+    cleaned_grader = grader.strip()
+    if not cleaned_grader:
+        raise ValueError("grader must be non-empty")
+
+    ts = (labelled_at or datetime.now(UTC)).astimezone(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    entry = ExtractionLabel.model_validate(
+        {
+            "posting_id": posting_id,
+            "title_norm": title_norm,
+            "role_family": role_family,
+            "seniority": None if seniority in (None, "", "unknown") else seniority,
+            "min_years": min_years,
+            "remote_type": None if remote_type in (None, "", "unknown") else remote_type,
+            "countries": countries,
+            "cities": cities,
+            "eligible_countries": eligible_countries,
+            "salary_min_inr": salary_min_inr,
+            "salary_max_inr": salary_max_inr,
+            "visa_sponsorship": None if visa_sponsorship in (None, "", "unknown") else visa_sponsorship,
+            "skills": list(skills or ()),
+            "labelled_at": ts,
+            "grader": cleaned_grader,
+        }
+    )
+
+    labels_path.parent.mkdir(parents=True, exist_ok=True)
+    with labels_path.open("a", encoding="utf-8") as handle:
+        handle.write(entry.model_dump_json() + "\n")
+        handle.flush()
+    return entry
+
+
+def _render_extraction_mode(
+    *,
+    config: AppConfig,
+    postings_by_id: dict[int, PostingView],
+    seed: int,
+    grader: str,
+) -> None:
+    """Render extraction-labelling mode showing original posting text only."""
+    try:
+        existing_labels = read_extraction_labels_if_exists(config.extraction_labels_path)
+    except (ValueError, json.JSONDecodeError) as exc:
+        st.error(f"Could not read extraction labels file {config.extraction_labels_path}: {exc}")
+        st.stop()
+        return
+
+    remaining_ids, total_postings, done_count = order_extraction_postings(
+        posting_ids=list(postings_by_id.keys()),
+        existing_labels=existing_labels,
+        seed=seed,
+    )
+
+    with st.sidebar:
+        st.divider()
+        st.metric("Extraction progress", f"{done_count} / {total_postings}")
+        if total_postings > 0:
+            st.progress(done_count / total_postings)
+
+    if total_postings == 0:
+        st.info("No postings loaded to label.")
+        return
+    if not remaining_ids:
+        st.success(f"Extraction labelling complete ({done_count} / {total_postings} postings labelled).")
+        return
+
+    current_posting_id = remaining_ids[0]
+    posting = postings_by_id[current_posting_id]
+
+    posting_col, form_col = st.columns([3, 2], gap="medium")
+    with posting_col, st.container(border=True):
+        st.caption(
+            f"Extraction item {done_count + 1} of {total_postings} | Posting #{posting.posting_id} | Seed {seed}"
+        )
+        st.markdown("**Original posting (text only)**")
+        st.text(f"Title: {posting.title}", width="stretch")
+        st.text(f"Company: {posting.company}", width="stretch")
+        st.text(f"Location: {posting.location_raw if posting.location_raw else 'not stated'}", width="stretch")
+        st.markdown("**Original posting text**")
+        st.text(posting.description, width="stretch")
+
+    with form_col, st.container(border=True):
+        st.subheader("Hand extraction labels")
+        st.caption("Leave any unstated field blank / unknown.")
+        with st.form("extraction_label_form", clear_on_submit=True):
+            title_norm_raw = st.text_input("Normalised title (optional)", key="ext_title_norm")
+            role_family_raw = st.text_input("Role family (optional)", key="ext_role_family")
+            seniority_choice = st.selectbox(
+                "Seniority",
+                options=["unknown", "intern", "entry", "mid", "senior", "staff_plus", "manager"],
+                key="ext_seniority",
+            )
+            min_years_raw = st.text_input("Minimum years (optional integer)", key="ext_min_years")
+            remote_choice = st.selectbox(
+                "Remote type",
+                options=["unknown", "remote", "hybrid", "onsite"],
+                key="ext_remote_type",
+            )
+            countries_raw = st.text_input("Countries (comma-separated ISO-2, e.g. IN, US)", key="ext_countries")
+            cities_raw = st.text_input("Cities (comma-separated)", key="ext_cities")
+            eligible_raw = st.text_input(
+                "Eligible countries (comma-separated ISO-2 or *)",
+                key="ext_eligible_countries",
+            )
+            salary_min_raw = st.text_input("Annual salary min (INR, optional)", key="ext_salary_min_inr")
+            salary_max_raw = st.text_input("Annual salary max (INR, optional)", key="ext_salary_max_inr")
+            visa_choice = st.selectbox(
+                "Visa sponsorship",
+                options=["unknown", "yes", "no"],
+                key="ext_visa",
+            )
+            skills_raw = st.text_input("Skills (comma-separated)", key="ext_skills")
+
+            submitted = st.form_submit_button(
+                "Save extraction label",
+                disabled=not bool(grader.strip()),
+                width="stretch",
+            )
+
+        if submitted:
+            try:
+                append_extraction_label_row(
+                    config.extraction_labels_path,
+                    posting_id=posting.posting_id,
+                    title_norm=title_norm_raw.strip() or None,
+                    role_family=role_family_raw.strip() or None,
+                    seniority=seniority_choice,
+                    min_years=_parse_optional_int(min_years_raw, field_name="Minimum years"),
+                    remote_type=remote_choice,
+                    countries=_split_csv_text(countries_raw),
+                    cities=_split_csv_text(cities_raw),
+                    eligible_countries=_split_csv_text(eligible_raw),
+                    salary_min_inr=_parse_optional_int(salary_min_raw, field_name="Salary min INR"),
+                    salary_max_inr=_parse_optional_int(salary_max_raw, field_name="Salary max INR"),
+                    visa_sponsorship=visa_choice,
+                    skills=_split_csv_text(skills_raw) or [],
+                    grader=grader,
+                )
+            except (ValidationError, ValueError) as exc:
+                st.error(f"Could not save extraction label: {exc}")
+            else:
+                st.session_state["last_saved_notice"] = f"Saved extraction label for posting #{posting.posting_id}."
+                st.session_state["last_save_error"] = None
+                st.rerun()
+
+
 def _ensure_session_seed(config: AppConfig, *, grader: str, mode: LabelMode) -> int:
     if config.seed is not None and st.session_state.get("session_seed_override") != config.seed:
         st.session_state["session_seed"] = config.seed
@@ -646,15 +873,20 @@ def _ensure_session_seed(config: AppConfig, *, grader: str, mode: LabelMode) -> 
         st.session_state["session_seed"] = generate_session_seed()
 
     seed = int(st.session_state["session_seed"])
-    log_path = config.session_log_path or default_session_log_path(config.qrels_path)
-    logged_marker = (seed, mode, str(config.qrels_path), str(log_path))
+    log_path = config.session_log_path or default_session_log_path(
+        config.qrels_path,
+        mode=mode,
+        extraction_labels_path=config.extraction_labels_path,
+    )
+    target_path = config.extraction_labels_path if mode == "extraction" else config.qrels_path
+    logged_marker = (seed, mode, str(target_path), str(log_path))
     if st.session_state.get("logged_session_marker") != logged_marker:
         record_session_seed(
             log_path,
             seed=seed,
             mode=mode,
             grader=grader,
-            qrels_path=config.qrels_path,
+            qrels_path=target_path,
         )
         st.session_state["logged_session_marker"] = logged_marker
     return seed
@@ -675,15 +907,6 @@ def main() -> None:
         return
 
     try:
-        queries = load_queries(config.queries_path, split="all")
-    except (MissingQueriesError, ValueError) as exc:
-        st.error(str(exc))
-        st.stop()
-        return
-
-    queries_by_id = {q.id: q for q in queries}
-
-    try:
         postings_by_id, is_synthetic = load_posting_views(
             snapshot_path=config.snapshot_path,
             manifest_path=config.manifest_path,
@@ -697,25 +920,24 @@ def main() -> None:
     if is_synthetic:
         st.warning("SYNTHETIC smoke data — made-up postings for harness testing only.")
 
-    try:
-        qrels = read_qrels_if_exists(config.qrels_path)
-    except (MissingQrelsError, ValueError) as exc:
-        st.error(f"Could not read qrels file {config.qrels_path}: {exc}")
-        st.stop()
-        return
+    mode_labels: dict[LabelMode, str] = {
+        "label": "Label (Round 1)",
+        "regrade": "Regrade (Round 2, 10% blind)",
+        "extraction": "Extraction (posting text only)",
+    }
 
     with st.sidebar:
         st.header("Session")
-        mode_options: tuple[LabelMode, ...] = ("label", "regrade")
+        mode_options: tuple[LabelMode, ...] = ("label", "regrade", "extraction")
         default_mode_index = mode_options.index(config.mode)
         selected_mode = st.radio(
             "Mode",
             options=list(mode_options),
             index=default_mode_index,
-            format_func=lambda m: "Label (Round 1)" if m == "label" else "Regrade (Round 2, 10% blind)",
+            format_func=lambda m: mode_labels[m],
             key="label_mode_radio",
         )
-        mode: LabelMode = "regrade" if selected_mode == "regrade" else "label"
+        mode: LabelMode = selected_mode
 
         grader = st.text_input(
             "Grader",
@@ -724,7 +946,7 @@ def main() -> None:
         )
         st.session_state["grader_name"] = grader
         if not grader.strip():
-            st.error("Enter a grader name before recording grades.")
+            st.error("Enter a grader name before recording labels.")
 
         seed = _ensure_session_seed(config, grader=grader, mode=mode)
         st.text(f"Recorded seed: {seed}")
@@ -732,17 +954,47 @@ def main() -> None:
             st.session_state["session_seed"] = generate_session_seed()
             st.rerun()
 
-        st.text(f"Qrels file: {config.qrels_path.name}")
-        st.divider()
-        st.markdown("**Grade guide (docs/LABELLING.md)**")
-        for grade_num, grade_name, grade_desc in GRADE_DEFINITIONS:
-            st.caption(f"{grade_num} — {grade_name}: {grade_desc}")
-        st.caption("Hard blocker = 0. Missing info is not a mismatch.")
+        if mode == "extraction":
+            st.text(f"Labels file: {config.extraction_labels_path.name}")
+            st.divider()
+            st.caption("Extraction mode shows original posting text only. Leave unstated fields blank or unknown.")
+        else:
+            st.text(f"Qrels file: {config.qrels_path.name}")
+            st.divider()
+            st.markdown("**Grade guide (docs/LABELLING.md)**")
+            for grade_num, grade_name, grade_desc in GRADE_DEFINITIONS:
+                st.caption(f"{grade_num} — {grade_name}: {grade_desc}")
+            st.caption("Hard blocker = 0. Missing info is not a mismatch.")
 
     if st.session_state.get("last_save_error"):
         st.error(str(st.session_state["last_save_error"]))
     elif st.session_state.get("last_saved_notice"):
         st.toast(str(st.session_state["last_saved_notice"]))
+
+    if mode == "extraction":
+        _render_extraction_mode(
+            config=config,
+            postings_by_id=postings_by_id,
+            seed=seed,
+            grader=grader,
+        )
+        return
+
+    try:
+        queries = load_queries(config.queries_path, split="all")
+    except (MissingQueriesError, ValueError) as exc:
+        st.error(str(exc))
+        st.stop()
+        return
+
+    queries_by_id = {q.id: q for q in queries}
+
+    try:
+        qrels = read_qrels_if_exists(config.qrels_path)
+    except (MissingQrelsError, ValueError) as exc:
+        st.error(f"Could not read qrels file {config.qrels_path}: {exc}")
+        st.stop()
+        return
 
     if mode == "regrade":
         regrade_sample_path = config.regrade_sample_path or default_regrade_sample_path(config.qrels_path)

@@ -13,6 +13,7 @@ import pytest
 import yaml
 from streamlit.testing.v1 import AppTest
 
+from eval.extraction import DEFAULT_EXTRACTION_LABELS_PATH
 from eval.label_app import (
     QRELS_FIELDNAMES,
     PostingView,
@@ -38,12 +39,14 @@ def _file_fingerprint(path: Path) -> tuple[bool, bytes | None, int | None]:
 
 @pytest.fixture(autouse=True)
 def _ensure_default_qrels_unchanged() -> Iterator[None]:
-    """Ensure no test creates, modifies, or deletes eval/qrels.csv or private eval logs."""
+    """Ensure no test creates, modifies, or deletes eval/qrels.csv, extraction.jsonl, or private eval logs."""
     qrels_before = _file_fingerprint(DEFAULT_QRELS_PATH)
+    ext_before = _file_fingerprint(DEFAULT_EXTRACTION_LABELS_PATH)
     sessions_before = _file_fingerprint(default_session_log_path(DEFAULT_QRELS_PATH))
     regrade_before = _file_fingerprint(default_regrade_sample_path(DEFAULT_QRELS_PATH))
     yield
     assert _file_fingerprint(DEFAULT_QRELS_PATH) == qrels_before
+    assert _file_fingerprint(DEFAULT_EXTRACTION_LABELS_PATH) == ext_before
     assert _file_fingerprint(default_session_log_path(DEFAULT_QRELS_PATH)) == sessions_before
     assert _file_fingerprint(default_regrade_sample_path(DEFAULT_QRELS_PATH)) == regrade_before
 
@@ -617,3 +620,109 @@ def test_fingerprint_guard_handles_existing_default_qrels_path(
     at.button(key="grade_btn_2").click().run()
     assert not at.exception
     assert _file_fingerprint(existing_default) == before
+
+
+def test_apptest_extraction_mode_shows_posting_text_only_and_writes_to_temp_path(tmp_path: Path) -> None:
+    postings_path = tmp_path / "postings.jsonl"
+    postings_rows = [
+        {
+            "posting_id": 101,
+            "source_kind": "hn",
+            "title": "Backend Python Engineer",
+            "company": "Examplecorp",
+            "location_raw": "Remote - India",
+            "description": "SYNTHETIC posting 101 asking for Python, FastAPI, and PostgreSQL.",
+            # Extra extracted/system fields in raw JSONL must never leak into the UI.
+            "role_family": "secret_role_family",
+            "seniority": "staff_plus",
+            "salary_min_inr": 2500000,
+        },
+        {
+            "posting_id": 102,
+            "source_kind": "greenhouse",
+            "title": "Systems C++ Engineer",
+            "company": "Acme Labs",
+            "location_raw": "Bengaluru, India",
+            "description": "SYNTHETIC posting 102 asking for C++ and Linux.",
+        },
+    ]
+    postings_path.write_text("\n".join(json.dumps(r) for r in postings_rows) + "\n", encoding="utf-8")
+
+    out_labels = tmp_path / "custom" / "extraction_labels.jsonl"
+    missing_queries = tmp_path / "nonexistent_queries.yaml"
+
+    at = _run_app_with_overrides(
+        {
+            "mode": "extraction",
+            "queries_path": missing_queries,  # extraction mode must work without queries/qrels/pool
+            "postings_path": postings_path,
+            "extraction_labels_path": out_labels,
+            "seed": 17,
+            "grader": "ext-tester",
+        }
+    )
+    assert not at.exception
+    assert not at.error
+
+    rendered = _collect_rendered_text(at)
+    assert "Original posting (text only)" in rendered
+    assert "Title:" in rendered
+    assert "Company:" in rendered
+    assert "Location:" in rendered
+    assert "Extraction progress: 0 / 2" in rendered
+
+    # Must NEVER leak pre-extracted values, system, rank, or score into the posting display.
+    for forbidden in ("secret_role_family", "staff_plus", "2500000", "postgres_fulltext", "bm25", "hybrid"):
+        assert forbidden not in rendered.lower(), f"Leaked {forbidden!r} into extraction UI"
+
+    captions = [c.value for c in at.caption]
+    posting_caption = next(c for c in captions if "Posting #" in c)
+    shown_pid = int(posting_caption.split("Posting #")[1].split("|")[0].strip())
+    assert shown_pid in {101, 102}
+
+    # Form widgets start blank / unknown (not pre-filled from posting's extracted fields).
+    assert at.selectbox(key="ext_seniority").value == "unknown"
+    assert at.selectbox(key="ext_remote_type").value == "unknown"
+    assert at.selectbox(key="ext_visa").value == "unknown"
+
+    # Fill fields and submit the form.
+    at.text_input(key="ext_title_norm").set_value("backend python engineer")
+    at.text_input(key="ext_role_family").set_value("backend")
+    at.selectbox(key="ext_seniority").set_value("mid")
+    at.text_input(key="ext_min_years").set_value("2")
+    at.selectbox(key="ext_remote_type").set_value("remote")
+    at.text_input(key="ext_countries").set_value("IN")
+    at.text_input(key="ext_cities").set_value("Bengaluru")
+    at.text_input(key="ext_eligible_countries").set_value("IN, *")
+    at.text_input(key="ext_salary_min_inr").set_value("1200000")
+    at.text_input(key="ext_salary_max_inr").set_value("1800000")
+    at.selectbox(key="ext_visa").set_value("no")
+    at.text_input(key="ext_skills").set_value("Python3, Postgres")
+
+    submit_btn = next(b for b in at.button if b.label == "Save extraction label")
+    submit_btn.click().run()
+    assert not at.exception
+    assert out_labels.is_file()
+
+    lines = [json.loads(line) for line in out_labels.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(lines) == 1
+    saved = lines[0]
+    assert saved["posting_id"] == shown_pid
+    assert saved["seniority"] == "mid"
+    assert saved["min_years"] == 2
+    assert saved["remote_type"] == "remote"
+    assert saved["countries"] == ["IN"]
+    assert saved["cities"] == ["Bengaluru"]
+    assert saved["eligible_countries"] == ["*"]
+    assert saved["salary_min_inr"] == 1200000
+    assert saved["salary_max_inr"] == 1800000
+    assert saved["visa_sponsorship"] == "no"
+    assert saved["skills"] == ["postgresql", "python"]
+    assert saved["grader"] == "ext-tester"
+
+    # Next item is automatically queued without repeating `shown_pid`.
+    rendered_after = _collect_rendered_text(at)
+    assert "Extraction progress: 1 / 2" in rendered_after
+    next_caption = next(c.value for c in at.caption if "Posting #" in c.value)
+    next_pid = int(next_caption.split("Posting #")[1].split("|")[0].strip())
+    assert next_pid != shown_pid
