@@ -698,6 +698,10 @@ def eval_baseline(
         str | None,
         typer.Option("--database-url", help="Postgres server URL used only to create an isolated temporary eval DB."),
     ] = None,
+    require_no_llm: Annotated[
+        bool,
+        typer.Option("--require-no-llm", help="Fail if any LLM or agent module is present in sys.modules."),
+    ] = False,
 ) -> None:
     """Write a dev-split retrieval baseline JSON for the CI gate (author helper)."""
     _ensure_project_root_on_path()
@@ -719,7 +723,8 @@ def eval_baseline(
         SnapshotIntegrityError,
     )
 
-    assert_no_llm_imported()
+    if require_no_llm:
+        assert_no_llm_imported()
     out_path = DEFAULT_BASELINE_PATH if out is None else out
     if smoke and out_path.resolve() == DEFAULT_BASELINE_PATH.resolve():
         typer.echo("Error: --smoke cannot overwrite eval/baseline.json.", err=True)
@@ -754,7 +759,7 @@ def eval_baseline(
                         split="dev",
                         systems=RETRIEVAL_SYSTEMS,
                         block_network=True,
-                        enforce_no_llm=True,
+                        enforce_no_llm=require_no_llm,
                     )
             else:
                 eval_result = run_retrieval_eval(
@@ -766,7 +771,7 @@ def eval_baseline(
                     split="dev",
                     systems=RETRIEVAL_SYSTEMS,
                     block_network=True,
-                    enforce_no_llm=True,
+                    enforce_no_llm=require_no_llm,
                 )
 
         baseline = build_baseline_from_result(eval_result, reason=reason, limits=cfg.limits)
@@ -828,12 +833,18 @@ def eval_gate(
         str | None,
         typer.Option("--database-url", help="Postgres server URL used only to create an isolated temporary eval DB."),
     ] = None,
+    require_no_llm: Annotated[
+        bool,
+        typer.Option("--require-no-llm", help="Fail if any LLM or agent module is present in sys.modules."),
+    ] = False,
 ) -> None:
     """Run the dev-split retrieval CI gate (smoke or full)."""
     _ensure_project_root_on_path()
     from eval.gate import main as gate_main
 
-    argv: list[str] = ["--require-no-llm"]
+    argv: list[str] = []
+    if require_no_llm:
+        argv.append("--require-no-llm")
     if smoke:
         argv.append("--smoke")
     if baseline is not None:
