@@ -31,7 +31,7 @@ with warnings.catch_warnings():
 from eval.pool import (  # noqa: E402
     DEFAULT_QRELS_PATH,
     DEFAULT_QUERIES_PATH,
-    V0_SYSTEMS,
+    RETRIEVAL_SYSTEMS,
     Bm25Corpus,
     EvalQuery,
     EvalSplit,
@@ -41,6 +41,7 @@ from eval.pool import (  # noqa: E402
     load_qrels,
     load_queries,
     resolve_eval_encoder,
+    resolve_eval_reranker,
 )
 from eval.snapshot import (  # noqa: E402
     DEFAULT_SNAPSHOT_MANIFEST_PATH,
@@ -53,12 +54,13 @@ from eval.snapshot import (  # noqa: E402
 from eval.stats import (  # noqa: E402
     DEFAULT_ALPHA,
     DEFAULT_N_RESAMPLES,
+    DEFAULT_PLANNED_COMPARISONS,
     DEFAULT_STATS_SEED,
-    V0_PLANNED_COMPARISONS,
     ComparisonStats,
     compare_systems,
 )
 from jobmatch.embed.onnx_encoder import TextEncoder  # noqa: E402
+from jobmatch.search.rerank import NoopReranker, Reranker  # noqa: E402
 from jobmatch.search.service import SearchMode, SearchService  # noqa: E402
 
 RANX_METRICS: tuple[str, ...] = (
@@ -75,6 +77,7 @@ SYSTEM_DISPLAY_NAMES: dict[str, str] = {
     "bm25": "BM25",
     "vector": "Vector",
     "hybrid": "Hybrid",
+    "hybrid_cross_encoder": "Hybrid + cross-encoder",
 }
 
 _FORBIDDEN_LLM_PREFIXES: tuple[str, ...] = (
@@ -309,6 +312,7 @@ def _rank_system_timed(
     conn: Connection[TupleRow],
     *,
     service: SearchService,
+    rerank_service: SearchService | None = None,
     bm25_corpus: Bm25Corpus | None,
     query: EvalQuery,
     system: str,
@@ -330,6 +334,19 @@ def _rank_system_timed(
         ids = bm25_corpus.search(query.effective_query_text(), filters=query.filters, k=k)
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
         return ids, {"bm25": elapsed_ms, "total": elapsed_ms}
+
+    if canonical == "hybrid_cross_encoder":
+        active_rerank_service = service if rerank_service is None else rerank_service
+        resp = active_rerank_service.search(
+            conn,
+            query=query.query,
+            profile=query.profile,
+            filters=query.filters,
+            k=k,
+            exact_vector=True,
+            mode="hybrid",
+        )
+        return [r.posting_id for r in resp.results], dict(resp.stage_ms)
 
     mode_map: dict[str, SearchMode] = {
         "postgres_fulltext": "fulltext",
@@ -389,13 +406,14 @@ def evaluate_on_snapshot_db(
     queries: Sequence[EvalQuery],
     qrels: Sequence[QrelEntry],
     split: EvalSplit,
-    systems: Sequence[str] = V0_SYSTEMS,
+    systems: Sequence[str] = RETRIEVAL_SYSTEMS,
     extra_systems: Mapping[str, TimedSystemRanker] | None = None,
     encoder: TextEncoder | None = None,
+    reranker: Reranker | None = None,
     n_resamples: int = DEFAULT_N_RESAMPLES,
     alpha: float = DEFAULT_ALPHA,
     stats_seed: int = DEFAULT_STATS_SEED,
-    planned_comparisons: Sequence[tuple[str, str]] = V0_PLANNED_COMPARISONS,
+    planned_comparisons: Sequence[tuple[str, str]] = DEFAULT_PLANNED_COMPARISONS,
     enforce_no_llm: bool = False,
 ) -> RetrievalEvalResult:
     """Evaluate retrieval systems on an already-loaded snapshot database connection."""
@@ -415,7 +433,12 @@ def evaluate_on_snapshot_db(
     judged_pairs = judged_pairs_from_qrels(qrels)
 
     active_encoder = resolve_eval_encoder(snapshot, encoder=encoder)
-    service = SearchService(encoder=active_encoder)
+    service = SearchService(encoder=active_encoder, reranker=NoopReranker())
+    rerank_service = (
+        SearchService(encoder=active_encoder, reranker=resolve_eval_reranker(snapshot, reranker=reranker))
+        if "hybrid_cross_encoder" in canonical_systems
+        else None
+    )
     bm25_corpus = Bm25Corpus(snapshot.postings) if "bm25" in canonical_systems else None
 
     system_results: list[SystemEvalResult] = []
@@ -432,6 +455,7 @@ def evaluate_on_snapshot_db(
             ranked_ids, stage_ms = _rank_system_timed(
                 conn,
                 service=service,
+                rerank_service=rerank_service,
                 bm25_corpus=bm25_corpus,
                 query=query,
                 system=sys_name,
@@ -529,13 +553,14 @@ def run_retrieval_eval(
     parquet_path: Path = DEFAULT_SNAPSHOT_PARQUET_PATH,
     manifest_path: Path = DEFAULT_SNAPSHOT_MANIFEST_PATH,
     split: EvalSplit = "dev",
-    systems: Sequence[str] = V0_SYSTEMS,
+    systems: Sequence[str] = RETRIEVAL_SYSTEMS,
     extra_systems: Mapping[str, TimedSystemRanker] | None = None,
     encoder: TextEncoder | None = None,
+    reranker: Reranker | None = None,
     n_resamples: int = DEFAULT_N_RESAMPLES,
     alpha: float = DEFAULT_ALPHA,
     stats_seed: int = DEFAULT_STATS_SEED,
-    planned_comparisons: Sequence[tuple[str, str]] = V0_PLANNED_COMPARISONS,
+    planned_comparisons: Sequence[tuple[str, str]] = DEFAULT_PLANNED_COMPARISONS,
     block_network: bool = True,
     enforce_no_llm: bool = False,
 ) -> RetrievalEvalResult:
@@ -561,6 +586,7 @@ def run_retrieval_eval(
                 systems=systems,
                 extra_systems=extra_systems,
                 encoder=encoder,
+                reranker=reranker,
                 n_resamples=n_resamples,
                 alpha=alpha,
                 stats_seed=stats_seed,
@@ -578,6 +604,7 @@ def run_retrieval_eval(
             systems=systems,
             extra_systems=extra_systems,
             encoder=encoder,
+            reranker=reranker,
             n_resamples=n_resamples,
             alpha=alpha,
             stats_seed=stats_seed,

@@ -38,3 +38,16 @@ FROM postings p
 WHERE p.id = ANY(%(posting_ids)s::bigint[])
   AND p.status = 'active'
   AND p.canonical_id IS NULL;
+
+-- name: get_rerank_texts_by_ids
+SELECT
+    p.id,
+    p.title,
+    p.company,
+    p.location_raw,
+    p.skills,
+    p.description
+FROM postings p
+WHERE p.id = ANY(%(posting_ids)s::bigint[])
+  AND p.status = 'active'
+  AND p.canonical_id IS NULL;

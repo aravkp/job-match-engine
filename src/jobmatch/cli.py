@@ -13,7 +13,7 @@ import typer
 
 from jobmatch.config import PROJECT_ROOT, load_boards, load_config, load_limits
 from jobmatch.db.pool import create_pool
-from jobmatch.embed.fetch import ModelIntegrityError, fetch_embedding_models
+from jobmatch.embed.fetch import ModelIntegrityError, PinnedModelConfig, fetch_embedding_models
 from jobmatch.ingest.boards import check_boards
 from jobmatch.ingest.dedup import (
     compute_dedup_precision,
@@ -112,19 +112,27 @@ def fetch_models(
 ) -> None:
     """Download pinned ONNX model files from Hugging Face and verify SHA-256 checksums."""
     limits = load_limits()
+    configs: list[PinnedModelConfig] = [limits.embedding]
+    if dest is None and limits.rerank is not None:
+        configs.append(limits.rerank)
+    user_agent = f"jobmatch/0.1.0 ({limits.ingest.user_agent_contact})"
     try:
-        result = fetch_embedding_models(
-            limits.embedding,
-            model_dir=dest,
-            user_agent=f"jobmatch/0.1.0 ({limits.ingest.user_agent_contact})",
-            force=force,
-        )
+        results = [
+            fetch_embedding_models(
+                model_cfg,
+                model_dir=dest,
+                user_agent=user_agent,
+                force=force,
+            )
+            for model_cfg in configs
+        ]
     except (ModelIntegrityError, httpx.HTTPError, ValueError) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 
-    for item in result.files:
-        typer.echo(f"{item.status}: {item.local_path} ({item.size_bytes} bytes, sha256={item.sha256[:12]}...)")
+    for result in results:
+        for item in result.files:
+            typer.echo(f"{item.status}: {item.local_path} ({item.size_bytes} bytes, sha256={item.sha256[:12]}...)")
 
 
 @dedup_app.command("pairs")

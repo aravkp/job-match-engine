@@ -20,6 +20,7 @@ from jobmatch.api.runtime import (
     AppRuntime,
     IngestRunner,
     default_encoder_factory,
+    default_reranker_factory,
     utc_now,
 )
 from jobmatch.api.web.view import WEB_STATIC_DIR
@@ -45,6 +46,7 @@ def create_app(
     encoder: TextEncoder | None = None,
     encoder_factory: Callable[[], TextEncoder] | None = None,
     reranker: Reranker | None = None,
+    reranker_factory: Callable[[], Reranker] | None = None,
     rate_limiter: InProcessRateLimiter | None = None,
     ingest_runner: IngestRunner | None = None,
     clock: Callable[[], datetime] = utc_now,
@@ -65,6 +67,9 @@ def create_app(
     resolved_encoder_factory = (
         encoder_factory if encoder_factory is not None else default_encoder_factory(resolved_config)
     )
+    resolved_reranker_factory = (
+        reranker_factory if reranker_factory is not None else default_reranker_factory(resolved_config)
+    )
     resolved_ingest_runner = ingest_runner if ingest_runner is not None else _default_ingest_runner(resolved_config)
 
     runtime = AppRuntime(
@@ -76,6 +81,7 @@ def create_app(
         owns_pool=False,
         encoder=encoder,
         reranker=reranker,
+        reranker_factory=resolved_reranker_factory,
         clock=clock,
     )
 

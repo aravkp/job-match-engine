@@ -6,12 +6,12 @@ import hashlib
 import os
 import tempfile
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
-from jobmatch.config import PROJECT_ROOT, EmbeddingConfig, EmbeddingFileSpec, load_limits
+from jobmatch.config import PROJECT_ROOT, EmbeddingFilesConfig, EmbeddingFileSpec, load_limits
 
 HUGGINGFACE_BASE_URL = "https://huggingface.co"
 _DOWNLOAD_CHUNK_BYTES = 1024 * 1024
@@ -50,7 +50,23 @@ class FetchResult(BaseModel):
     files: list[FetchedFile]
 
 
-def resolve_model_dir(config: EmbeddingConfig, *, model_dir: Path | None = None) -> Path:
+class PinnedModelConfig(Protocol):
+    """Protocol shared by pinned ONNX embedding and reranker model configs."""
+
+    @property
+    def repository(self) -> str: ...
+
+    @property
+    def revision(self) -> str: ...
+
+    @property
+    def local_dir(self) -> str: ...
+
+    @property
+    def files(self) -> EmbeddingFilesConfig: ...
+
+
+def resolve_model_dir(config: PinnedModelConfig, *, model_dir: Path | None = None) -> Path:
     """Resolve the local directory where pinned files for `config` are stored."""
     if model_dir is not None:
         return model_dir.resolve()
@@ -75,7 +91,7 @@ def sha256_file(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest().lower()
 
 
-def _pinned_specs(config: EmbeddingConfig) -> tuple[tuple[str, EmbeddingFileSpec], ...]:
+def _pinned_specs(config: PinnedModelConfig) -> tuple[tuple[str, EmbeddingFileSpec], ...]:
     return (
         ("model", config.files.model),
         ("tokenizer", config.files.tokenizer),
@@ -83,7 +99,7 @@ def _pinned_specs(config: EmbeddingConfig) -> tuple[tuple[str, EmbeddingFileSpec
 
 
 def verify_model_files(
-    config: EmbeddingConfig,
+    config: PinnedModelConfig,
     *,
     model_dir: Path | None = None,
     verify_sha256: bool = True,
@@ -151,15 +167,16 @@ def _download_and_verify(
 
 
 def fetch_embedding_models(
-    config: EmbeddingConfig | None = None,
+    config: PinnedModelConfig | None = None,
     *,
     model_dir: Path | None = None,
     client: httpx.Client | None = None,
     user_agent: str | None = None,
     force: bool = False,
 ) -> FetchResult:
-    """Download pinned embedding model files from Hugging Face and verify SHA-256 digests."""
+    """Download pinned ONNX model files from Hugging Face and verify SHA-256 digests."""
     limits = load_limits() if config is None or user_agent is None else None
+    active_config: PinnedModelConfig
     if config is None:
         if limits is None:
             raise RuntimeError("Embedding config could not be loaded")

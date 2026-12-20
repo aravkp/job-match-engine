@@ -20,6 +20,12 @@ V0_PLANNED_COMPARISONS: tuple[tuple[str, str], ...] = (
     ("vector", "hybrid"),
 )
 
+DEFAULT_PLANNED_COMPARISONS: tuple[tuple[str, str], ...] = (
+    *V0_PLANNED_COMPARISONS,
+    ("postgres_fulltext", "hybrid_cross_encoder"),
+    ("hybrid", "hybrid_cross_encoder"),
+)
+
 
 class BootstrapCI(BaseModel):
     """Paired bootstrap confidence interval for `mean(system - baseline)` over queries."""

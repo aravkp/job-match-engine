@@ -19,7 +19,7 @@ from jobmatch.config import AppConfig
 from jobmatch.db.pool import DatabaseUnavailableError
 from jobmatch.embed.onnx_encoder import OnnxEncoder, TextEncoder
 from jobmatch.queue.schedule import IngestTriggerResult
-from jobmatch.search.rerank import Reranker
+from jobmatch.search.rerank import NoopReranker, OnnxReranker, Reranker
 
 IngestRunner = Callable[[ConnectionPool[Connection[TupleRow]]], IngestTriggerResult]
 
@@ -45,8 +45,10 @@ class AppRuntime:
     owns_pool: bool = False
     encoder: TextEncoder | None = None
     reranker: Reranker | None = None
+    reranker_factory: Callable[[], Reranker] | None = None
     clock: Callable[[], datetime] = utc_now
     _encoder_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+    _reranker_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
     _one_time_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
     _one_time_keys: dict[str, tuple[str, datetime]] = field(default_factory=dict, init=False, repr=False)
 
@@ -58,6 +60,17 @@ class AppRuntime:
             if self.encoder is None:
                 self.encoder = self.encoder_factory()
             return self.encoder
+
+    def resolve_reranker(self) -> Reranker:
+        """Return the cached Reranker or construct it via reranker_factory."""
+        if self.reranker is not None:
+            return self.reranker
+        with self._reranker_lock:
+            if self.reranker is None:
+                if self.reranker_factory is None:
+                    return NoopReranker()
+                self.reranker = self.reranker_factory()
+            return self.reranker
 
     def issue_one_time_key(self, api_key: str) -> str:
         """Store a newly created API key under a single-use token so it can be shown once."""
@@ -94,6 +107,17 @@ def default_encoder_factory(config: AppConfig) -> Callable[[], TextEncoder]:
 
     def _build() -> TextEncoder:
         return OnnxEncoder(config.limits.embedding)
+
+    return _build
+
+
+def default_reranker_factory(config: AppConfig) -> Callable[[], Reranker]:
+    """Create a lazy factory loading OnnxReranker from configured limits."""
+
+    def _build() -> Reranker:
+        if config.limits.rerank is None:
+            return NoopReranker()
+        return OnnxReranker(config.limits.rerank, retrieval_config=config.limits.retrieval)
 
     return _build
 

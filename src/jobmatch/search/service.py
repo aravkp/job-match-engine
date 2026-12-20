@@ -12,9 +12,9 @@ from numpy.typing import NDArray
 from psycopg import Connection
 from psycopg.rows import TupleRow
 
-from jobmatch.config import EmbeddingConfig, RetrievalConfig, load_limits
+from jobmatch.config import EmbeddingConfig, RerankModelConfig, RetrievalConfig, load_limits
 from jobmatch.db.sql import get_query
-from jobmatch.embed.fetch import ModelFilesMissingError, ModelIntegrityError
+from jobmatch.embed.fetch import ModelFilesMissingError, ModelIntegrityError, verify_model_files
 from jobmatch.embed.onnx_encoder import OnnxEncoder, TextEncoder
 from jobmatch.extraction.skills import extract_skills
 from jobmatch.logging import log_event
@@ -32,7 +32,14 @@ from jobmatch.profile.to_query import profile_to_query
 from jobmatch.search.features import PostingRecord, build_reasons, compute_match_features
 from jobmatch.search.fulltext import fulltext_search
 from jobmatch.search.fusion import FusedCandidate, rrf_fuse
-from jobmatch.search.rerank import NoopReranker, RerankCandidate, Reranker
+from jobmatch.search.rerank import (
+    RERANK_UNAVAILABLE_FLAG,
+    NoopReranker,
+    OnnxReranker,
+    RerankCandidate,
+    Reranker,
+    format_rerank_document_text,
+)
 from jobmatch.search.vector import vector_search
 
 _DEFAULT_K = 10
@@ -40,6 +47,8 @@ SearchMode = Literal["hybrid", "fulltext", "vector"]
 
 _ENCODER_CACHE_LOCK = threading.Lock()
 _ENCODER_CACHE: dict[tuple[int, str, str], OnnxEncoder] = {}
+_RERANKER_CACHE_LOCK = threading.Lock()
+_RERANKER_CACHE: dict[tuple[str, str, str, int, int], OnnxReranker] = {}
 
 
 def _get_default_encoder(embedding_config: EmbeddingConfig) -> OnnxEncoder:
@@ -55,6 +64,27 @@ def _get_default_encoder(embedding_config: EmbeddingConfig) -> OnnxEncoder:
         encoder = OnnxEncoder(embedding_config)
         _ENCODER_CACHE[cache_key] = encoder
         return encoder
+
+
+def _get_default_reranker(
+    rerank_config: RerankModelConfig,
+    retrieval_config: RetrievalConfig,
+) -> OnnxReranker:
+    # Verify file hashes on cache hit? No, verify_model_files runs on first construction; cache key includes sha256 + dir.
+    cache_key = (
+        rerank_config.local_dir,
+        rerank_config.files.model.sha256,
+        rerank_config.files.tokenizer.sha256,
+        retrieval_config.rerank_doc_tokens,
+        rerank_config.batch_size,
+    )
+    with _RERANKER_CACHE_LOCK:
+        cached = _RERANKER_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+        reranker = OnnxReranker(rerank_config, retrieval_config=retrieval_config)
+        _RERANKER_CACHE[cache_key] = reranker
+        return reranker
 
 
 def _resolve_effective_query(
@@ -112,12 +142,41 @@ def _load_postings_map(conn: Connection[TupleRow], posting_ids: Sequence[int]) -
     return records
 
 
+def _load_rerank_doc_map(
+    conn: Connection[TupleRow],
+    posting_ids: Sequence[int],
+    *,
+    max_tokens: int,
+) -> dict[int, str]:
+    if not posting_ids:
+        return {}
+    rows = conn.execute(
+        get_query("get_rerank_texts_by_ids", "search.sql"),
+        {"posting_ids": list(posting_ids)},
+    ).fetchall()
+    docs: dict[int, str] = {}
+    for row in rows:
+        posting_id = int(row[0])
+        skills = [str(x) for x in row[4]] if row[4] is not None else []
+        docs[posting_id] = format_rerank_document_text(
+            title=str(row[1]),
+            company=str(row[2]),
+            location=str(row[3]) if row[3] is not None else None,
+            skills=skills,
+            description=str(row[5]),
+            max_tokens=max_tokens,
+        )
+    return docs
+
+
 def _apply_rerank(
+    conn: Connection[TupleRow],
     *,
     effective_query: str,
     fused: list[FusedCandidate],
     reranker: Reranker,
     rerank_depth: int,
+    rerank_doc_tokens: int,
     timeout_ms: int,
 ) -> tuple[list[tuple[FusedCandidate, float | None, int | None]], list[str]]:
     head = fused[:rerank_depth]
@@ -125,7 +184,24 @@ def _apply_rerank(
     if not head:
         return [], []
 
-    rerank_inputs = [RerankCandidate(posting_id=c.posting_id, rrf_score=c.rrf_score, rrf_rank=c.rrf_rank) for c in head]
+    doc_texts = (
+        {}
+        if isinstance(reranker, NoopReranker)
+        else _load_rerank_doc_map(
+            conn,
+            [c.posting_id for c in head],
+            max_tokens=rerank_doc_tokens,
+        )
+    )
+    rerank_inputs = [
+        RerankCandidate(
+            posting_id=c.posting_id,
+            rrf_score=c.rrf_score,
+            rrf_rank=c.rrf_rank,
+            doc_text=doc_texts.get(c.posting_id, ""),
+        )
+        for c in head
+    ]
     outputs, rerank_degraded = reranker.rerank(effective_query, rerank_inputs, timeout_ms=timeout_ms)
 
     head_by_id = {c.posting_id: c for c in head}
@@ -157,12 +233,27 @@ class SearchService:
         reranker: Reranker | None = None,
         retrieval_config: RetrievalConfig | None = None,
         embedding_config: EmbeddingConfig | None = None,
+        rerank_config: RerankModelConfig | None = None,
     ) -> None:
         limits = load_limits()
         self._encoder = encoder
-        self._reranker: Reranker = NoopReranker() if reranker is None else reranker
+        self._reranker = reranker
         self._retrieval_config = limits.retrieval if retrieval_config is None else retrieval_config
         self._embedding_config = limits.embedding if embedding_config is None else embedding_config
+        self._rerank_config = limits.rerank if rerank_config is None else rerank_config
+
+    def _resolve_reranker(self, *, mode: SearchMode) -> tuple[Reranker, list[str]]:
+        if mode != "hybrid":
+            return NoopReranker(), []
+        if self._reranker is not None:
+            return self._reranker, []
+        if self._rerank_config is None:
+            return NoopReranker(), []
+        try:
+            verify_model_files(self._rerank_config)
+            return _get_default_reranker(self._rerank_config, self._retrieval_config), []
+        except (ModelFilesMissingError, ModelIntegrityError, OSError, RuntimeError, ValueError):
+            return NoopReranker(), [RERANK_UNAVAILABLE_FLAG]
 
     def search(
         self,
@@ -250,13 +341,19 @@ class SearchService:
         )
         stage_ms["fusion"] = round((time.perf_counter() - t_fuse) * 1000.0, 3)
 
-        # Stage 3: Rerank hook (no-op until T19)
+        # Stage 3: Cross-encoder rerank (hybrid mode only; falls back cleanly on timeout/missing weights)
         t_rerank = time.perf_counter()
+        active_reranker, rerank_init_degraded = self._resolve_reranker(mode=mode)
+        for flag in rerank_init_degraded:
+            if flag not in degraded:
+                degraded.append(flag)
         reranked, rerank_degraded = _apply_rerank(
+            conn,
             effective_query=effective_query,
             fused=fused,
-            reranker=self._reranker,
+            reranker=active_reranker,
             rerank_depth=self._retrieval_config.rerank_depth,
+            rerank_doc_tokens=self._retrieval_config.rerank_doc_tokens,
             timeout_ms=self._retrieval_config.rerank_timeout_ms,
         )
         for flag in rerank_degraded:
@@ -353,6 +450,7 @@ def search(
     reranker: Reranker | None = None,
     retrieval_config: RetrievalConfig | None = None,
     embedding_config: EmbeddingConfig | None = None,
+    rerank_config: RerankModelConfig | None = None,
     query_vector: Sequence[float] | NDArray[np.float32] | None = None,
     mode: SearchMode = "hybrid",
 ) -> SearchResponse:
@@ -362,6 +460,7 @@ def search(
         reranker=reranker,
         retrieval_config=retrieval_config,
         embedding_config=embedding_config,
+        rerank_config=rerank_config,
     )
     return service.search(
         conn,

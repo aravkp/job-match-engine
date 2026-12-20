@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import csv
 import json
+import math
+import re
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Literal
@@ -25,10 +27,12 @@ from eval.snapshot import (
 from jobmatch.config import PROJECT_ROOT, load_limits
 from jobmatch.embed.fetch import verify_model_files
 from jobmatch.embed.onnx_encoder import OnnxEncoder, TextEncoder
+from jobmatch.embed.templates import truncate_description
 from jobmatch.ingest.seed import DeterministicFakeEncoder
 from jobmatch.models.profile import Profile
 from jobmatch.models.search import FilterField, Filters
 from jobmatch.profile.to_query import profile_to_query
+from jobmatch.search.rerank import NoopReranker, OnnxReranker, RerankCandidate, Reranker, RerankOutput
 from jobmatch.search.service import SearchService
 
 DEFAULT_QUERIES_PATH = PROJECT_ROOT / "eval" / "queries.yaml"
@@ -43,12 +47,24 @@ DEFAULT_HYBRID_SAMPLE_COUNT = 3
 DEFAULT_JUDGED_THRESHOLD = 0.95
 
 V0_SYSTEMS: tuple[str, ...] = ("postgres_fulltext", "bm25", "vector", "hybrid")
+RETRIEVAL_SYSTEMS: tuple[str, ...] = (
+    "postgres_fulltext",
+    "bm25",
+    "vector",
+    "hybrid",
+    "hybrid_cross_encoder",
+)
 _SYSTEM_ALIASES: dict[str, str] = {
     "fulltext": "postgres_fulltext",
     "postgres_fulltext": "postgres_fulltext",
     "bm25": "bm25",
     "vector": "vector",
     "hybrid": "hybrid",
+    "hybrid_cross_encoder": "hybrid_cross_encoder",
+    "hybrid+cross-encoder": "hybrid_cross_encoder",
+    "hybrid_rerank": "hybrid_cross_encoder",
+    "rerank": "hybrid_cross_encoder",
+    "cross_encoder": "hybrid_cross_encoder",
 }
 
 EvalKind = Literal["persona", "adhoc", "hard"]
@@ -410,6 +426,52 @@ def canonicalize_system_name(name: str) -> str:
     return _SYSTEM_ALIASES.get(cleaned, name.strip())
 
 
+_FAKE_RERANK_TOKEN_RE = re.compile(r"[a-z0-9_+#.]+")
+
+
+class DeterministicFakeReranker:
+    """Deterministic lexical-overlap reranker used for SYNTHETIC smoke evals without model files."""
+
+    def __init__(self, *, doc_tokens: int = 256) -> None:
+        if doc_tokens <= 0:
+            raise ValueError("doc_tokens must be > 0")
+        self._doc_tokens = doc_tokens
+
+    def rerank(
+        self,
+        query: str,
+        candidates: Sequence[RerankCandidate],
+        *,
+        timeout_ms: int,
+    ) -> tuple[list[RerankOutput], list[str]]:
+        if timeout_ms <= 0:
+            raise ValueError("timeout_ms must be > 0")
+        q_tokens = _FAKE_RERANK_TOKEN_RE.findall(norm_tech_text(query))
+        q_counts: dict[str, int] = {}
+        for tok in q_tokens:
+            q_counts[tok] = q_counts.get(tok, 0) + 1
+        q_norm = math.sqrt(sum(v * v for v in q_counts.values())) or 1.0
+
+        scored: list[tuple[float, RerankCandidate]] = []
+        for cand in candidates:
+            doc_excerpt = truncate_description(cand.doc_text, max_tokens=self._doc_tokens) if cand.doc_text else ""
+            d_tokens = _FAKE_RERANK_TOKEN_RE.findall(norm_tech_text(doc_excerpt))
+            d_counts: dict[str, int] = {}
+            for tok in d_tokens:
+                d_counts[tok] = d_counts.get(tok, 0) + 1
+            d_norm = math.sqrt(sum(v * v for v in d_counts.values())) or 1.0
+            dot = sum(q_counts[t] * d_counts[t] for t in q_counts if t in d_counts)
+            # Combine deterministic lexical cosine with fused RRF tie-breaker.
+            score = (dot / (q_norm * d_norm)) + 0.01 * cand.rrf_score
+            scored.append((float(score), cand))
+
+        scored.sort(key=lambda item: (-item[0], item[1].posting_id))
+        return (
+            [RerankOutput(posting_id=c.posting_id, score=s) for s, c in scored],
+            [],
+        )
+
+
 def resolve_eval_encoder(
     snapshot: LoadedSnapshot,
     *,
@@ -427,6 +489,25 @@ def resolve_eval_encoder(
     return OnnxEncoder(emb_cfg)
 
 
+def resolve_eval_reranker(
+    snapshot: LoadedSnapshot,
+    *,
+    reranker: Reranker | None = None,
+) -> Reranker:
+    """Select the cross-encoder reranker for eval (fake for synthetic smoke, pinned ONNX for real)."""
+    if reranker is not None:
+        return reranker
+
+    limits = load_limits()
+    if snapshot.manifest.is_synthetic and snapshot.manifest.synthetic_fake_encoder:
+        return DeterministicFakeReranker(doc_tokens=limits.retrieval.rerank_doc_tokens)
+
+    if limits.rerank is None:
+        raise ValueError("rerank configuration is missing from config/limits.yaml")
+    verify_model_files(limits.rerank)
+    return OnnxReranker(limits.rerank, retrieval_config=limits.retrieval)
+
+
 def rank_system_on_snapshot_db(
     conn: Connection[TupleRow],
     *,
@@ -436,6 +517,7 @@ def rank_system_on_snapshot_db(
     system: str,
     k: int,
     extra_systems: Mapping[str, SystemRanker] | None = None,
+    rerank_service: SearchService | None = None,
 ) -> list[int]:
     """Rank up to `k` postings for one query using either `search/service.py`, `bm25s`, or a custom system."""
     canonical = canonicalize_system_name(system)
@@ -484,6 +566,19 @@ def rank_system_on_snapshot_db(
         )
         return [r.posting_id for r in resp.results]
 
+    if canonical == "hybrid_cross_encoder":
+        active_rerank_service = service if rerank_service is None else rerank_service
+        resp = active_rerank_service.search(
+            conn,
+            query=query.query,
+            profile=query.profile,
+            filters=query.filters,
+            k=k,
+            exact_vector=True,
+            mode="hybrid",
+        )
+        return [r.posting_id for r in resp.results]
+
     raise ValueError(f"Unknown eval system: {system!r}")
 
 
@@ -511,11 +606,16 @@ def build_pools_on_snapshot_db(
         raise ValueError("hybrid_sample_count must be >= 0")
 
     active_encoder = resolve_eval_encoder(snapshot, encoder=encoder)
-    service = SearchService(encoder=active_encoder)
-    bm25_corpus = Bm25Corpus(snapshot.postings) if any(canonicalize_system_name(s) == "bm25" for s in systems) else None
+    service = SearchService(encoder=active_encoder, reranker=NoopReranker())
+    canonical_systems = [canonicalize_system_name(s) for s in systems]
+    rerank_service = (
+        SearchService(encoder=active_encoder, reranker=resolve_eval_reranker(snapshot))
+        if "hybrid_cross_encoder" in canonical_systems
+        else None
+    )
+    bm25_corpus = Bm25Corpus(snapshot.postings) if "bm25" in canonical_systems else None
 
     rng = np.random.default_rng(seed)
-    canonical_systems = [canonicalize_system_name(s) for s in systems]
     all_entries: list[PoolEntry] = []
 
     for query in queries:
@@ -544,6 +644,7 @@ def build_pools_on_snapshot_db(
                     system=sys_name,
                     k=top_k,
                     extra_systems=extra_systems,
+                    rerank_service=rerank_service,
                 )
                 top10_union.update(hits[:top_k])
 
@@ -656,8 +757,13 @@ def find_unjudged_top10_on_snapshot_db(
 ) -> UnjudgedReport:
     """Compute judged@10 and unjudged top-10 postings for `system` on an isolated snapshot DB."""
     active_encoder = resolve_eval_encoder(snapshot, encoder=encoder)
-    service = SearchService(encoder=active_encoder)
+    service = SearchService(encoder=active_encoder, reranker=NoopReranker())
     canonical = canonicalize_system_name(system)
+    rerank_service = (
+        SearchService(encoder=active_encoder, reranker=resolve_eval_reranker(snapshot))
+        if canonical == "hybrid_cross_encoder"
+        else None
+    )
     bm25_corpus = Bm25Corpus(snapshot.postings) if canonical == "bm25" else None
     judged = judged_pairs_from_qrels(qrels)
 
@@ -676,6 +782,7 @@ def find_unjudged_top10_on_snapshot_db(
             system=canonical,
             k=top_k,
             extra_systems=extra_systems,
+            rerank_service=rerank_service,
         )
         missing_ids = [pid for pid in top10 if (query.id, pid) not in judged]
         judged_count = len(top10) - len(missing_ids)

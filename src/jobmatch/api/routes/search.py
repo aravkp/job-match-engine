@@ -25,11 +25,17 @@ from jobmatch.embed.onnx_encoder import TextEncoder
 from jobmatch.logging import log_event
 from jobmatch.models.profile import Profile
 from jobmatch.profile.to_query import profile_to_query
+from jobmatch.search.rerank import (
+    RERANK_UNAVAILABLE_FLAG,
+    RerankCandidate,
+    Reranker,
+    RerankOutput,
+)
 from jobmatch.search.service import SearchService
 
 router = APIRouter(prefix="/v1", tags=["search"])
 
-SEARCH_SYSTEM_VERSION = "hybrid-rrf-v1"
+SEARCH_SYSTEM_VERSION = "hybrid-rerank-v1"
 
 
 class _UnavailableEncoder:
@@ -66,6 +72,30 @@ def _resolve_search_encoder(runtime: AppRuntime) -> TextEncoder:
         return _UnavailableEncoder(runtime.config.limits.embedding)
 
 
+class _UnavailableReranker:
+    """Reranker stub used when reranker model files are missing or invalid."""
+
+    def rerank(
+        self,
+        query: str,
+        candidates: Sequence[RerankCandidate],
+        *,
+        timeout_ms: int,
+    ) -> tuple[list[RerankOutput], list[str]]:
+        del query, timeout_ms
+        return (
+            [RerankOutput(posting_id=c.posting_id, score=None) for c in candidates],
+            [RERANK_UNAVAILABLE_FLAG],
+        )
+
+
+def _resolve_search_reranker(runtime: AppRuntime) -> Reranker:
+    try:
+        return runtime.resolve_reranker()
+    except (ModelFilesMissingError, ModelIntegrityError, OSError, RuntimeError, ValueError):
+        return _UnavailableReranker()
+
+
 def execute_user_search(
     *,
     body: SearchRequest,
@@ -75,11 +105,13 @@ def execute_user_search(
 ) -> SearchApiResponse:
     """Execute hybrid search for `user_id`, log metadata to search_logs, and return ranked results."""
     encoder = _resolve_search_encoder(runtime)
+    reranker = _resolve_search_reranker(runtime)
     service = SearchService(
         encoder=encoder,
-        reranker=runtime.reranker,
+        reranker=reranker,
         retrieval_config=runtime.config.limits.retrieval,
         embedding_config=runtime.config.limits.embedding,
+        rerank_config=runtime.config.limits.rerank,
     )
 
     with pool.connection() as conn, conn.transaction():

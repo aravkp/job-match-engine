@@ -360,6 +360,28 @@ class EmbeddingConfig(BaseModel):
         return cleaned
 
 
+class RerankModelConfig(BaseModel):
+    """Pinned local ONNX cross-encoder reranker configuration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1)
+    repository: str = Field(min_length=1)
+    revision: str = Field(min_length=1)
+    local_dir: str = Field(min_length=1)
+    max_seq_length: int = Field(gt=0)
+    batch_size: int = Field(default=8, gt=0)
+    files: EmbeddingFilesConfig
+
+    @field_validator("local_dir")
+    @classmethod
+    def _validate_local_dir(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned or ".." in Path(cleaned).parts:
+            raise ValueError(f"rerank.local_dir must be a safe non-empty path: {value!r}")
+        return cleaned
+
+
 class DedupConfig(BaseModel):
     """Near-duplicate posting detection thresholds and MinHash parameters."""
 
@@ -394,6 +416,7 @@ class LimitsConfig(BaseModel):
     retrieval: RetrievalConfig
     queue: QueueConfig = Field(default_factory=QueueConfig)
     embedding: EmbeddingConfig
+    rerank: RerankModelConfig | None = None
     dedup: DedupConfig = Field(default_factory=DedupConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
 
