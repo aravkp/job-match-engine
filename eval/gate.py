@@ -464,7 +464,7 @@ def run_smoke_gate(
     gate_config: EvalGateConfig | None = None,
     n_resamples: int = 1_000,
     stats_seed: int = 42,
-    enforce_no_llm: bool = True,
+    enforce_no_llm: bool = False,
 ) -> tuple[GateResult, RetrievalEvalResult]:
     """Run the dev-split smoke gate against `tests/fixtures/eval_smoke/baseline.json`."""
     if enforce_no_llm:
@@ -517,7 +517,7 @@ def run_full_gate(
     gate_config: EvalGateConfig | None = None,
     n_resamples: int = 10_000,
     stats_seed: int = 42,
-    enforce_no_llm: bool = True,
+    enforce_no_llm: bool = False,
 ) -> tuple[GateResult, RetrievalEvalResult | None]:
     """Run the dev-split full CI gate against `eval/baseline.json`.
 

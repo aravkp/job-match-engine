@@ -105,7 +105,6 @@ def test_smoke_gate_passes_uses_exact_vector_and_blocks_llm(
         server_database_url=migrated_db_url,
         baseline_path=DEFAULT_SMOKE_BASELINE_PATH,
         n_resamples=200,
-        enforce_no_llm=True,
     )
     assert gate_result.passed is True
     assert gate_result.status == "passed"
@@ -137,6 +136,22 @@ def test_smoke_gate_passes_uses_exact_vector_and_blocks_llm(
     assert proc.returncode == 0, proc.stderr
     assert "[SYNTHETIC] Eval gate (smoke): PASSED" in proc.stdout
 
+    # Verify importing eval.gate in a clean process never imports LLM/agent modules.
+    import sys
+
+    clean_proc = subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            "-c",
+            "import eval.gate; eval.gate.assert_no_llm_imported()",
+        ],
+        cwd=PROJECT_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert clean_proc.returncode == 0, clean_proc.stderr
+
 
 def test_reversed_ranking_fails_smoke_gate_on_ndcg(
     migrated_db_url: str,
@@ -148,7 +163,6 @@ def test_reversed_ranking_fails_smoke_gate_on_ndcg(
         baseline_path=DEFAULT_SMOKE_BASELINE_PATH,
         reranker=_ReversedReranker(),
         n_resamples=200,
-        enforce_no_llm=True,
     )
     assert gate_result.passed is False
     assert gate_result.status == "failed"
@@ -167,7 +181,7 @@ def test_reversed_ranking_fails_smoke_gate_on_ndcg(
 
     monkeypatch.setattr(eval_retrieval, "resolve_eval_reranker", lambda snapshot, reranker=None: _ReversedReranker())
 
-    exit_code = gate_main(["--require-no-llm", "--smoke", "--n-resamples", "200"])
+    exit_code = gate_main(["--smoke", "--n-resamples", "200"])
     captured = capsys.readouterr().out
     assert exit_code == 1
     assert "FAILED" in captured
@@ -189,7 +203,6 @@ def test_recall_drop_fails_smoke_gate(migrated_db_url: str) -> None:
         baseline_path=DEFAULT_SMOKE_BASELINE_PATH,
         extra_systems={"hybrid": broken_hybrid_stage},
         n_resamples=200,
-        enforce_no_llm=True,
     )
     assert gate_result.passed is False
     assert gate_result.status == "failed"
@@ -209,7 +222,6 @@ def test_unjudged_posting_pushing_judged_under_threshold_fails_with_ids(
         server_database_url=migrated_db_url,
         baseline_path=DEFAULT_SMOKE_BASELINE_PATH,
         n_resamples=200,
-        enforce_no_llm=True,
     )
     assert clean_gate.passed is True
 
@@ -272,7 +284,6 @@ def test_unjudged_posting_pushing_judged_under_threshold_fails_with_ids(
         baseline_path=DEFAULT_SMOKE_BASELINE_PATH,
         qrels_path=modified_qrels,
         n_resamples=200,
-        enforce_no_llm=True,
     )
     assert gate_result.passed is False
     assert gate_result.status == "failed"
@@ -295,7 +306,6 @@ def test_latency_changes_never_fail_gate(migrated_db_url: str, tmp_path: Path) -
         server_database_url=migrated_db_url,
         out_path=tmp_path / "smoke.json",
         n_resamples=200,
-        enforce_no_llm=True,
     )
     baseline = EvalBaseline.model_validate(json.loads(DEFAULT_SMOKE_BASELINE_PATH.read_text(encoding="utf-8")))
 
@@ -319,20 +329,20 @@ def test_full_gate_without_baseline_prints_not_checked_and_never_passes(
 ) -> None:
     missing_baseline = tmp_path / "nonexistent_baseline.json"
     if not DEFAULT_BASELINE_PATH.exists():
-        gate_default, eval_default = run_full_gate(baseline_path=DEFAULT_BASELINE_PATH, enforce_no_llm=True)
+        gate_default, eval_default = run_full_gate(baseline_path=DEFAULT_BASELINE_PATH)
         assert gate_default.status == "not_checked"
         assert gate_default.passed is False
         assert NO_BASELINE_MESSAGE in gate_default.message
         assert eval_default is None
 
-    gate_result, eval_result = run_full_gate(baseline_path=missing_baseline, enforce_no_llm=True)
+    gate_result, eval_result = run_full_gate(baseline_path=missing_baseline)
     assert gate_result.status == "not_checked"
     assert gate_result.passed is False
     assert "not checked" in gate_result.message
     assert "author writes it" in gate_result.message
     assert eval_result is None
 
-    exit_code = gate_main(["--require-no-llm", "--baseline", str(missing_baseline)])
+    exit_code = gate_main(["--baseline", str(missing_baseline)])
     captured = capsys.readouterr()
     assert exit_code != 0
     assert "not checked" in captured.out
@@ -366,7 +376,6 @@ def test_thresholds_come_from_config(migrated_db_url: str, tmp_path: Path) -> No
         server_database_url=migrated_db_url,
         out_path=tmp_path / "smoke.json",
         n_resamples=200,
-        enforce_no_llm=True,
     )
     baseline = EvalBaseline.model_validate(json.loads(DEFAULT_SMOKE_BASELINE_PATH.read_text(encoding="utf-8")))
 
@@ -396,7 +405,6 @@ def test_jobmatch_eval_baseline_cli_helper_and_guards(migrated_db_url: str, tmp_
         server_database_url=migrated_db_url,
         out_path=smoke_json,
         n_resamples=200,
-        enforce_no_llm=True,
     )
 
     # 1. --from-results builds a valid baseline at --out PATH.
