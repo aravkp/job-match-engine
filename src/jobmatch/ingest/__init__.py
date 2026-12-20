@@ -6,6 +6,7 @@ from jobmatch.ingest.adapters import (
     BoardConfig,
     BoardRegion,
     GreenhouseAdapter,
+    HNAdapter,
     LeverAdapter,
     SourceAdapter,
 )
@@ -126,6 +127,7 @@ __all__ = [
     "ENQUEUE_JOB_KINDS",
     "ExpiryResult",
     "GreenhouseAdapter",
+    "HNAdapter",
     "HttpFetchError",
     "HttpStatusError",
     "LeverAdapter",

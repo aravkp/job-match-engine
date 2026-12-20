@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from jobmatch.ingest.adapters.ashby import AshbyAdapter
 from jobmatch.ingest.adapters.base import BoardConfig, SourceAdapter
 from jobmatch.ingest.adapters.greenhouse import GreenhouseAdapter
+from jobmatch.ingest.adapters.hn import HNAdapter
 from jobmatch.ingest.adapters.lever import LeverAdapter
 from jobmatch.ingest.http import DuplicateBoardFetchError, PoliteHttpClient
 from jobmatch.logging import log_event
@@ -31,6 +32,7 @@ _DEFAULT_ADAPTER_FACTORIES: dict[str, Callable[[], SourceAdapter]] = {
     "greenhouse": GreenhouseAdapter,
     "ashby": AshbyAdapter,
     "lever": LeverAdapter,
+    "hn": HNAdapter,
 }
 
 

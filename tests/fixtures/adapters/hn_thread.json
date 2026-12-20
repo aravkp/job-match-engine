@@ -1,0 +1,48 @@
+{
+  "SYNTHETIC": "Hand-written Algolia HN thread items response for offline tests only",
+  "id": 42900001,
+  "type": "story",
+  "author": "whoishiring",
+  "title": "Ask HN: Who is hiring? (December 2026)",
+  "created_at": "2026-12-01T16:00:00Z",
+  "children": [
+    {
+      "id": 42900101,
+      "parent_id": 42900001,
+      "type": "comment",
+      "author": "synthetic_hn_poster_alpha",
+      "created_at": "2026-12-01T16:15:00Z",
+      "text": "<p>Examplecorp | Senior Backend Engineer, ML Engineer | Bengaluru, India / Remote | Full-time</p><p>SYNTHETIC posting building Python/FastAPI and PostgreSQL search systems.<br>Apply at careers@examplecorp.invalid or jobs [at] examplecorp [dot] invalid.</p>",
+      "children": [
+        {
+          "id": 42900102,
+          "parent_id": 42900101,
+          "type": "comment",
+          "author": "synthetic_hn_replier_one",
+          "created_at": "2026-12-01T17:00:00Z",
+          "text": "<p>Do you sponsor visas for candidates outside India? Reply comment that must NOT become a posting.</p>",
+          "children": []
+        }
+      ]
+    },
+    {
+      "id": 42900201,
+      "parent_id": 42900001,
+      "type": "comment",
+      "author": "synthetic_hn_poster_beta",
+      "created_at_i": 1796142900,
+      "text": "<p>Acme Labs | Remote (India / US) | https://acmelabs.invalid/jobs</p><p>Open roles:</p><p>- Platform Engineer<br>- Data Engineer<br>- Product Designer</p><p>SYNTHETIC posting. Contact talent@acmelabs.invalid for questions.</p>",
+      "children": []
+    },
+    {
+      "id": 42900301,
+      "parent_id": 42900001,
+      "type": "comment",
+      "author": "synthetic_hn_deleted",
+      "created_at": "2026-12-01T16:40:00Z",
+      "deleted": true,
+      "text": "[deleted]",
+      "children": []
+    }
+  ]
+}

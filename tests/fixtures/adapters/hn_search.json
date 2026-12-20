@@ -1,0 +1,37 @@
+{
+  "SYNTHETIC": "Hand-written Algolia HN search_by_date response for offline tests only",
+  "hits": [
+    {
+      "objectID": "42900099",
+      "story_id": 42900099,
+      "title": "Ask HN: Who wants to be hired? (December 2026)",
+      "author": "whoishiring",
+      "created_at": "2026-12-01T17:00:00Z",
+      "created_at_i": 1796144400
+    },
+    {
+      "objectID": "42800001",
+      "story_id": 42800001,
+      "title": "Ask HN: Who is hiring? (November 2026)",
+      "author": "whoishiring",
+      "created_at": "2026-11-01T16:00:00Z",
+      "created_at_i": 1793548800
+    },
+    {
+      "objectID": "42900001",
+      "story_id": 42900001,
+      "title": "Ask HN: Who is hiring? (December 2026)",
+      "author": "whoishiring",
+      "created_at": "2026-12-01T16:00:00Z",
+      "created_at_i": 1796140800
+    },
+    {
+      "objectID": "42900050",
+      "story_id": 42900050,
+      "title": "Ask HN: Freelancer? Seeking freelancer? (December 2026)",
+      "author": "whoishiring",
+      "created_at": "2026-12-01T16:30:00Z",
+      "created_at_i": 1796142600
+    }
+  ]
+}
