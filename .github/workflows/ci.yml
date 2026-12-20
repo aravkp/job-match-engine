@@ -50,3 +50,74 @@ jobs:
 
       - name: Run lint, typecheck, and tests
         run: make check
+
+      - name: Run smoke eval gate (SYNTHETIC)
+        run: make eval-gate-smoke
+
+  full-gate:
+    runs-on: ubuntu-latest
+    needs: check
+
+    services:
+      postgres:
+        image: pgvector/pgvector:1.0.0-pg17
+        env:
+          POSTGRES_USER: jobmatch
+          POSTGRES_PASSWORD: jobmatch
+          POSTGRES_DB: jobmatch
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size=1gb
+          --health-cmd="pg_isready -U jobmatch -d jobmatch"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=20
+
+    env:
+      DATABASE_URL: postgresql://jobmatch:jobmatch@localhost:5432/jobmatch
+      JOBMATCH_REQUIRE_DB: "1"
+      EVAL_DATA_TOKEN: ${{ secrets.EVAL_DATA_TOKEN }}
+
+    steps:
+      - name: Report missing EVAL_DATA_TOKEN
+        if: ${{ env.EVAL_DATA_TOKEN == '' }}
+        run: |
+          echo "Full eval gate not checked: EVAL_DATA_TOKEN is not set (fork PR or unconfigured secret)."
+
+      - name: Check out repository
+        if: ${{ env.EVAL_DATA_TOKEN != '' }}
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.12
+        if: ${{ env.EVAL_DATA_TOKEN != '' }}
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install locked dependencies
+        if: ${{ env.EVAL_DATA_TOKEN != '' }}
+        run: uv sync --locked --group label
+
+      - name: Download pinned ONNX models
+        if: ${{ env.EVAL_DATA_TOKEN != '' }}
+        run: make models
+
+      - name: Download frozen corpus snapshot
+        if: ${{ env.EVAL_DATA_TOKEN != '' }}
+        env:
+          GH_TOKEN: ${{ env.EVAL_DATA_TOKEN }}
+          EVAL_CORPUS_REPO: ${{ vars.EVAL_CORPUS_REPO || 'aravkp/job-match-engine-eval-data' }}
+          EVAL_CORPUS_TAG: ${{ vars.EVAL_CORPUS_TAG || 'latest' }}
+        run: |
+          mkdir -p eval/private
+          if [ "$EVAL_CORPUS_TAG" = "latest" ]; then
+            gh release download --repo "$EVAL_CORPUS_REPO" --pattern "corpus.parquet" --dir eval/private --clobber
+          else
+            gh release download "$EVAL_CORPUS_TAG" --repo "$EVAL_CORPUS_REPO" --pattern "corpus.parquet" --dir eval/private --clobber
+          fi
+
+      - name: Run full eval gate on dev split
+        if: ${{ env.EVAL_DATA_TOKEN != '' }}
+        run: make eval-gate

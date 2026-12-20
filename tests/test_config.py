@@ -57,6 +57,11 @@ def test_load_limits_reads_config_file() -> None:
     assert limits.api.rate_limit_requests == 60
     assert limits.api.rate_limit_window_seconds == 60.0
     assert limits.api.readyz_max_ingest_age_hours == 48.0
+    assert limits.eval_gate.production_system == "hybrid_cross_encoder"
+    assert limits.eval_gate.first_stage_system == "hybrid"
+    assert limits.eval_gate.max_ndcg_drop == 0.02
+    assert limits.eval_gate.max_recall_drop == 0.03
+    assert limits.eval_gate.min_judged_at_10 == 0.95
 
 
 @pytest.mark.parametrize(

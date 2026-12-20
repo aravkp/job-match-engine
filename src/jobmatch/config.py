@@ -430,6 +430,18 @@ class ProfileConfig(BaseModel):
     resume_max_chars: int = Field(default=50_000, gt=0)
 
 
+class EvalGateConfig(BaseModel):
+    """CI quality gate thresholds and gated system names from config/limits.yaml."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    production_system: str = Field(default="hybrid_cross_encoder", min_length=1)
+    first_stage_system: str = Field(default="hybrid", min_length=1)
+    max_ndcg_drop: float = Field(default=0.02, ge=0.0, le=1.0)
+    max_recall_drop: float = Field(default=0.03, ge=0.0, le=1.0)
+    min_judged_at_10: float = Field(default=0.95, ge=0.0, le=1.0)
+
+
 class LimitsConfig(BaseModel):
     """Typed representation of config/limits.yaml."""
 
@@ -447,6 +459,7 @@ class LimitsConfig(BaseModel):
     api: ApiConfig = Field(default_factory=ApiConfig)
     accounts: AccountsConfig = Field(default_factory=AccountsConfig)
     profile: ProfileConfig = Field(default_factory=ProfileConfig)
+    eval_gate: EvalGateConfig = Field(default_factory=EvalGateConfig)
 
 
 class Settings(BaseSettings):

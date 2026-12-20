@@ -147,3 +147,10 @@ profile:
   resume_max_bytes: 2000000         # PDF upload; larger files are refused before parsing
   resume_max_pages: 10
   resume_max_chars: 50000           # pasted text, and text read from a PDF
+
+eval_gate:
+  production_system: hybrid_cross_encoder
+  first_stage_system: hybrid
+  max_ndcg_drop: 0.02
+  max_recall_drop: 0.03
+  min_judged_at_10: 0.95

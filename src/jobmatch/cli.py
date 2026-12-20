@@ -655,3 +655,204 @@ def eval_unjudged(
     if below_threshold:
         typer.echo(f"label these postings: judged@10 below threshold for {', '.join(below_threshold)}", err=True)
         raise typer.Exit(code=1)
+
+
+@eval_app.command("baseline")
+def eval_baseline(
+    out: Annotated[
+        Path | None,
+        typer.Option("--out", help="Output baseline JSON path (defaults to eval/baseline.json)."),
+    ] = None,
+    from_results: Annotated[
+        Path | None,
+        typer.Option(
+            "--from-results",
+            help="Build baseline from an existing dev retrieval JSON instead of running DB.",
+        ),
+    ] = None,
+    reason: Annotated[
+        str | None,
+        typer.Option("--reason", help="Short reason recorded inside the baseline JSON."),
+    ] = None,
+    smoke: Annotated[
+        bool,
+        typer.Option("--smoke", help="Build a SYNTHETIC smoke baseline (never allowed for eval/baseline.json)."),
+    ] = False,
+    queries: Annotated[
+        Path | None,
+        typer.Option("--queries", help="Path to eval queries YAML (defaults to eval/queries.yaml)."),
+    ] = None,
+    qrels: Annotated[
+        Path | None,
+        typer.Option("--qrels", help="Path to eval qrels CSV (defaults to eval/qrels.csv)."),
+    ] = None,
+    snapshot: Annotated[
+        Path | None,
+        typer.Option("--snapshot", help="Path to snapshot Parquet (defaults to eval/private/corpus.parquet)."),
+    ] = None,
+    manifest: Annotated[
+        Path | None,
+        typer.Option("--manifest", help="Path to snapshot manifest (defaults to eval/snapshot_manifest.json)."),
+    ] = None,
+    database_url: Annotated[
+        str | None,
+        typer.Option("--database-url", help="Postgres server URL used only to create an isolated temporary eval DB."),
+    ] = None,
+) -> None:
+    """Write a dev-split retrieval baseline JSON for the CI gate (author helper)."""
+    _ensure_project_root_on_path()
+    import json
+    import tempfile
+
+    from eval.gate import DEFAULT_BASELINE_PATH, build_baseline_from_result, write_baseline_file
+    from eval.pool import (
+        DEFAULT_QRELS_PATH,
+        DEFAULT_QUERIES_PATH,
+        RETRIEVAL_SYSTEMS,
+        MissingQrelsError,
+        MissingQueriesError,
+    )
+    from eval.retrieval import RetrievalEvalResult, assert_no_llm_imported, run_retrieval_eval
+    from eval.snapshot import (
+        DEFAULT_SNAPSHOT_MANIFEST_PATH,
+        DEFAULT_SNAPSHOT_PARQUET_PATH,
+        SnapshotIntegrityError,
+    )
+
+    assert_no_llm_imported()
+    out_path = DEFAULT_BASELINE_PATH if out is None else out
+    if smoke and out_path.resolve() == DEFAULT_BASELINE_PATH.resolve():
+        typer.echo("Error: --smoke cannot overwrite eval/baseline.json.", err=True)
+        raise typer.Exit(code=2)
+    if smoke and from_results is not None:
+        typer.echo("Error: --smoke cannot be combined with --from-results.", err=True)
+        raise typer.Exit(code=2)
+
+    cfg = load_config()
+    configure_logging(cfg.settings.log_level)
+
+    try:
+        if from_results is not None:
+            if not from_results.is_file():
+                raise FileNotFoundError(f"Results file not found: {from_results}")
+            eval_result = RetrievalEvalResult.model_validate(json.loads(from_results.read_text(encoding="utf-8")))
+        else:
+            resolved_db_url = database_url if database_url is not None else cfg.settings.database_url
+            if not resolved_db_url:
+                raise ValueError("DATABASE_URL (or --database-url) is required to host the temporary eval database.")
+            if smoke:
+                from tests.fixtures.eval_smoke.generate import SMOKE_DIR, build_smoke_snapshot
+
+                with tempfile.TemporaryDirectory(prefix="jm-smoke-baseline-") as tmp_dir_str:
+                    parquet_path, manifest_path, _ = build_smoke_snapshot(Path(tmp_dir_str) / "snap")
+                    eval_result = run_retrieval_eval(
+                        server_database_url=resolved_db_url,
+                        queries_path=SMOKE_DIR / "queries.yaml" if queries is None else queries,
+                        qrels_path=SMOKE_DIR / "qrels.csv" if qrels is None else qrels,
+                        parquet_path=parquet_path,
+                        manifest_path=manifest_path,
+                        split="dev",
+                        systems=RETRIEVAL_SYSTEMS,
+                        block_network=True,
+                        enforce_no_llm=True,
+                    )
+            else:
+                eval_result = run_retrieval_eval(
+                    server_database_url=resolved_db_url,
+                    queries_path=DEFAULT_QUERIES_PATH if queries is None else queries,
+                    qrels_path=DEFAULT_QRELS_PATH if qrels is None else qrels,
+                    parquet_path=DEFAULT_SNAPSHOT_PARQUET_PATH if snapshot is None else snapshot,
+                    manifest_path=DEFAULT_SNAPSHOT_MANIFEST_PATH if manifest is None else manifest,
+                    split="dev",
+                    systems=RETRIEVAL_SYSTEMS,
+                    block_network=True,
+                    enforce_no_llm=True,
+                )
+
+        baseline = build_baseline_from_result(eval_result, reason=reason, limits=cfg.limits)
+        write_baseline_file(baseline, out_path)
+    except (
+        MissingQueriesError,
+        MissingQrelsError,
+        FileNotFoundError,
+        SnapshotIntegrityError,
+        psycopg.Error,
+        ValueError,
+    ) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    prefix = "[SYNTHETIC] " if baseline.is_synthetic else ""
+    typer.echo(
+        f"{prefix}Baseline written: path={out_path} split={baseline.split} "
+        f"queries={baseline.query_count} prod={baseline.production_system} "
+        f"first_stage={baseline.first_stage_system}"
+    )
+
+
+@eval_app.command("gate")
+def eval_gate(
+    smoke: Annotated[
+        bool,
+        typer.Option("--smoke", help="Run the smoke gate against tests/fixtures/eval_smoke/baseline.json."),
+    ] = False,
+    baseline: Annotated[
+        Path | None,
+        typer.Option("--baseline", help="Baseline JSON path."),
+    ] = None,
+    queries: Annotated[
+        Path | None,
+        typer.Option("--queries", help="Path to eval queries YAML."),
+    ] = None,
+    qrels: Annotated[
+        Path | None,
+        typer.Option("--qrels", help="Path to eval qrels CSV."),
+    ] = None,
+    snapshot: Annotated[
+        Path | None,
+        typer.Option("--snapshot", help="Path to snapshot Parquet."),
+    ] = None,
+    manifest: Annotated[
+        Path | None,
+        typer.Option("--manifest", help="Path to snapshot manifest JSON."),
+    ] = None,
+    results_in: Annotated[
+        Path | None,
+        typer.Option("--results-in", help="Optional precomputed dev retrieval results JSON."),
+    ] = None,
+    out: Annotated[
+        Path | None,
+        typer.Option("--out", help="Optional path to write GateResult JSON."),
+    ] = None,
+    database_url: Annotated[
+        str | None,
+        typer.Option("--database-url", help="Postgres server URL used only to create an isolated temporary eval DB."),
+    ] = None,
+) -> None:
+    """Run the dev-split retrieval CI gate (smoke or full)."""
+    _ensure_project_root_on_path()
+    from eval.gate import main as gate_main
+
+    argv: list[str] = ["--require-no-llm"]
+    if smoke:
+        argv.append("--smoke")
+    if baseline is not None:
+        argv.extend(["--baseline", str(baseline)])
+    if queries is not None:
+        argv.extend(["--queries", str(queries)])
+    if qrels is not None:
+        argv.extend(["--qrels", str(qrels)])
+    if snapshot is not None:
+        argv.extend(["--snapshot", str(snapshot)])
+    if manifest is not None:
+        argv.extend(["--manifest", str(manifest)])
+    if results_in is not None:
+        argv.extend(["--results-in", str(results_in)])
+    if out is not None:
+        argv.extend(["--out", str(out)])
+    if database_url is not None:
+        argv.extend(["--database-url", database_url])
+
+    code = gate_main(argv)
+    if code != 0:
+        raise typer.Exit(code=code)

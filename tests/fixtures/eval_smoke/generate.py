@@ -556,6 +556,10 @@ def _grade_by_construction(target_cluster: str, posting_cluster: str, posting_ti
     return 0
 
 
+_PYTHON_SQL_CLUSTERS = frozenset({"ml_entry_india", "python_backend_india", "data_eng", "llm_eval"})
+_SYSTEMS_DOTNET_CLUSTERS = frozenset({"cpp_systems", "fsharp_dotnet"})
+
+
 def _build_qrels(
     postings: list[dict[str, Any]],
     construction_tags: dict[int, tuple[str, str]],
@@ -574,14 +578,19 @@ def _build_qrels(
         for pid in all_ids:
             cluster, tier = construction_tags[pid]
             grade = _grade_by_construction(target_cluster, cluster, tier)
-            is_cluster_trap = cluster == target_cluster or (
-                target_cluster in {"csharp_dotnet", "embedded_cpp"} and cluster in {"cpp_systems", "fsharp_dotnet"}
+            is_cluster_trap = (
+                cluster == target_cluster
+                or (
+                    target_cluster in {"csharp_dotnet", "embedded_cpp", "fsharp_dotnet"}
+                    and cluster in _SYSTEMS_DOTNET_CLUSTERS
+                )
+                or (target_cluster in _PYTHON_SQL_CLUSTERS and cluster in _PYTHON_SQL_CLUSTERS)
             )
             if grade > 0 or is_cluster_trap:
                 selected_ids.add(pid)
 
-        # Add a deterministic sample of background negatives so each query has ~45 judged rows,
-        # while leaving the remaining ~155 postings unjudged for pooling/unjudged coverage tests.
+        # Add a deterministic sample of background negatives while leaving >80 postings unjudged
+        # for pooling/unjudged coverage tests, and keeping dev judged@10 >= 0.95 for the smoke gate.
         remaining = [pid for pid in all_ids if pid not in selected_ids]
         sample_k = min(25, len(remaining))
         bg_sample = [int(x) for x in rng.choice(remaining, size=sample_k, replace=False)] if sample_k > 0 else []

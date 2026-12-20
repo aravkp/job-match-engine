@@ -5,6 +5,7 @@
 - **Postings (`postings.jsonl`)**: 200 made-up postings from fictional companies (`Examplecorp`, `Acme Labs`, etc.) generated deterministically by `generate.py` with fixed seed `20261220`.
 - **Queries (`queries.yaml`)**: 12 made-up queries (8 `dev`, 4 `test`) covering personas, adhoc searches, and hard traps.
 - **Grades (`qrels.csv`)**: Relevance grades (`0..3`) **come strictly from how `generate.py` constructed each posting** (planted ideal matches, soft mismatches, and planted traps such as C#/.NET for a C++ query, embedded C++ for a non-embedded C++ query, and US-only remote for an India-based job seeker). They **never** come from human judgment or an LLM.
+- **Baseline (`baseline.json`)**: SYNTHETIC dev-split baseline generated from this made-up smoke corpus via `jobmatch eval baseline --smoke --out tests/fixtures/eval_smoke/baseline.json` for the CI smoke gate. It is **not** the author's baseline (`eval/baseline.json`).
 
 ## Rules
 

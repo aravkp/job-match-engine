@@ -131,6 +131,7 @@ class SystemEvalResult(BaseModel):
     per_query_p_at_10: dict[str, float] = Field(default_factory=dict)
     per_query_recall_at_100: dict[str, float] = Field(default_factory=dict)
     per_query_judged_at_10: dict[str, float] = Field(default_factory=dict)
+    unjudged_top10_ids: dict[str, list[int]] = Field(default_factory=dict)
 
 
 class RetrievalEvalResult(BaseModel):
@@ -459,6 +460,7 @@ def evaluate_on_snapshot_db(
         ranked_by_query: dict[str, list[int]] = {}
         stage_samples: list[dict[str, float]] = []
         judged_per_query: dict[str, float] = {}
+        unjudged_top10_ids: dict[str, list[int]] = {}
         total_top10 = 0
         total_judged_top10 = 0
 
@@ -477,10 +479,13 @@ def evaluate_on_snapshot_db(
             stage_samples.append(stage_ms)
 
             top10 = ranked_ids[:TOP_K]
-            judged_count = sum(1 for pid in top10 if (query.id, pid) in judged_pairs)
+            missing_ids = [pid for pid in top10 if (query.id, pid) not in judged_pairs]
+            judged_count = len(top10) - len(missing_ids)
             total_top10 += len(top10)
             total_judged_top10 += judged_count
             judged_per_query[query.id] = (judged_count / len(top10)) if top10 else 0.0
+            if missing_ids:
+                unjudged_top10_ids[query.id] = missing_ids
 
         if enforce_no_llm:
             assert_no_llm_imported()
@@ -509,6 +514,7 @@ def evaluate_on_snapshot_db(
                 per_query_p_at_10=p_scores,
                 per_query_recall_at_100=recall_scores,
                 per_query_judged_at_10=judged_per_query,
+                unjudged_top10_ids=unjudged_top10_ids,
             )
         )
 

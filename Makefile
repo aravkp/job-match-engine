@@ -1,4 +1,4 @@
-.PHONY: up down migrate models test check eval eval-smoke eval-test eval-llm bench ingest
+.PHONY: up down migrate models test check eval eval-smoke eval-test eval-gate eval-gate-smoke eval-llm bench ingest
 
 QUERIES ?= eval/queries.yaml
 QRELS ?= eval/qrels.csv
@@ -37,6 +37,12 @@ eval:
 
 eval-smoke:
 	uv run --group label python -m eval.report --require-no-llm --smoke $(if $(SMOKE_OUT),--out "$(SMOKE_OUT)",)
+
+eval-gate:
+	uv run --group label python -m eval.gate --require-no-llm
+
+eval-gate-smoke:
+	uv run --group label python -m eval.gate --require-no-llm --smoke
 
 eval-test:
 	@if [ -z "$$(printf '%s' "$(REASON)" | tr -d '[:space:]')" ]; then \
