@@ -1,6 +1,6 @@
 # Autopilot status
 
-Updated 21/12/2026, 12:04:45 am. 16 of 31 done, 1 blocked.
+Updated 21/12/2026, 12:27:33 am. 16 of 31 done, 2 blocked.
 
 | Task | Phase | What | Status | Notes |
 |---|---|---|---|---|
@@ -20,7 +20,7 @@ Updated 21/12/2026, 12:04:45 am. 16 of 31 done, 1 blocked.
 | T14 | 2 Search | Web pages: sign-up, search, job card and job page | done | All 6 acceptance lines met. verify.sh: 676 tests. Live check at 360/1280, JS off and on: sign-up, key once (gone on reload), HttpOnly+Lax cookie, plain POST / with JS off, HTMX with JS on, min_salary 1220001 submits, hostile title/company/location/skill/description ran no script, javascript: URLs dr |
 | T15 | 2 Search | Dockerfile, Caddy, backup and restore, query plans, and Phase 2 report | blocked | Final check. The three earlier problems are fixed; fix all of these, then look for the same kind of problem in the rest of the release queue and evidence.  1. (serious) autopilot/RELEASE-QUEUE.md Phase 2 step 2.3 tells the author to set up the VM firewall with 'sudo ufw ...' and 'sudo ufw --force en |
 | T16 | 3 Eval v0 | Corpus snapshot, synthetic smoke corpus, and pooling for blind labelling | done | Final check (Claude). verify.sh run myself on c791bc1: ALL CHECKS PASSED, 694 tests. Read the diff from 12887c9: eval/snapshot.py, eval/pool.py, eval.sql, cli.py, the service.py mode param, the generator and the tests. Acceptance: (1) snapshot test exports to eval/private by default with the manifes |
-| T17 | 3 Eval v0 | Streamlit labelling app | todo |  |
+| T17 | 3 Eval v0 | Streamlit labelling app | blocked | You said this task was blocked: Blocked on acceptance line 4 (rendered screenshot of Streamlit app on smoke data on localhost:8501). All code, tests, and checks are complete and verified on autopilot/build (acc9267; autopilot/verify.sh passed: ruff, mypy 129 files + eval/label_app.py, migrations, 70 |
 | T18 | 3 Eval v0 | Metrics, statistics, systems, make eval, and Phase 3 report | todo |  |
 | T19 | 4 Rerank and gate | Cross-encoder reranking with a time budget, and the HNSW recall sweep | todo |  |
 | T20 | 4 Rerank and gate | CI eval gate, and Phase 4 report | todo |  |
