@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Sequence
+from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -35,6 +36,7 @@ from jobmatch.search.rerank import NoopReranker, RerankCandidate, Reranker
 from jobmatch.search.vector import vector_search
 
 _DEFAULT_K = 10
+SearchMode = Literal["hybrid", "fulltext", "vector"]
 
 _ENCODER_CACHE_LOCK = threading.Lock()
 _ENCODER_CACHE: dict[tuple[int, str, str], OnnxEncoder] = {}
@@ -174,10 +176,13 @@ class SearchService:
         debug: bool = False,
         exact_vector: bool = False,
         query_vector: Sequence[float] | NDArray[np.float32] | None = None,
+        mode: SearchMode = "hybrid",
     ) -> SearchResponse:
-        """Execute hybrid search and return ranked results with deterministic feature-based reasons."""
+        """Execute hybrid (or single-retriever) search and return ranked results with feature-based reasons."""
         if k <= 0:
             raise ValueError("k must be > 0")
+        if mode not in {"hybrid", "fulltext", "vector"}:
+            raise ValueError(f"Unsupported search mode: {mode!r}")
 
         t_total_start = time.perf_counter()
         effective_query = _resolve_effective_query(
@@ -191,47 +196,55 @@ class SearchService:
         retriever_limit = max(self._retrieval_config.candidates_per_retriever, k)
 
         # Stage 1a: Full-text retrieval
-        t_fts = time.perf_counter()
-        fts_res = fulltext_search(
-            conn,
-            effective_query,
-            filters=filters,
-            limit=retriever_limit,
-            max_df_ratio=self._retrieval_config.fts_max_df_ratio,
-        )
-        stage_ms["fulltext"] = round((time.perf_counter() - t_fts) * 1000.0, 3)
-
-        # Stage 1b: Vector retrieval (falls back gracefully to full-text only when embedding model unavailable)
-        t_vec = time.perf_counter()
-        vec_hits: list[RetrieverHit] = []
-        encoded_query_vec: Sequence[float] | NDArray[np.float32] | None = query_vector
-        if encoded_query_vec is None:
-            try:
-                active_encoder = (
-                    self._encoder if self._encoder is not None else _get_default_encoder(self._embedding_config)
-                )
-                encoded_query_vec = active_encoder.encode_query(effective_query)
-            except (ModelFilesMissingError, ModelIntegrityError, OSError, RuntimeError):
-                degraded.append("embedding_unavailable")
-                encoded_query_vec = None
-
-        if encoded_query_vec is not None:
-            vec_res = vector_search(
+        fts_hits: list[RetrieverHit] = []
+        if mode in {"hybrid", "fulltext"}:
+            t_fts = time.perf_counter()
+            fts_res = fulltext_search(
                 conn,
-                encoded_query_vec,
+                effective_query,
                 filters=filters,
                 limit=retriever_limit,
-                ef_search=self._retrieval_config.ef_search,
-                embedding_config=self._embedding_config,
-                exact=exact_vector,
+                max_df_ratio=self._retrieval_config.fts_max_df_ratio,
             )
-            vec_hits = vec_res.hits
-        stage_ms["vector"] = round((time.perf_counter() - t_vec) * 1000.0, 3)
+            fts_hits = fts_res.hits
+            stage_ms["fulltext"] = round((time.perf_counter() - t_fts) * 1000.0, 3)
+        else:
+            stage_ms["fulltext"] = 0.0
+
+        # Stage 1b: Vector retrieval (falls back gracefully to full-text only when embedding model unavailable)
+        vec_hits: list[RetrieverHit] = []
+        if mode in {"hybrid", "vector"}:
+            t_vec = time.perf_counter()
+            encoded_query_vec: Sequence[float] | NDArray[np.float32] | None = query_vector
+            if encoded_query_vec is None:
+                try:
+                    active_encoder = (
+                        self._encoder if self._encoder is not None else _get_default_encoder(self._embedding_config)
+                    )
+                    encoded_query_vec = active_encoder.encode_query(effective_query)
+                except (ModelFilesMissingError, ModelIntegrityError, OSError, RuntimeError):
+                    degraded.append("embedding_unavailable")
+                    encoded_query_vec = None
+
+            if encoded_query_vec is not None:
+                vec_res = vector_search(
+                    conn,
+                    encoded_query_vec,
+                    filters=filters,
+                    limit=retriever_limit,
+                    ef_search=self._retrieval_config.ef_search,
+                    embedding_config=self._embedding_config,
+                    exact=exact_vector,
+                )
+                vec_hits = vec_res.hits
+            stage_ms["vector"] = round((time.perf_counter() - t_vec) * 1000.0, 3)
+        else:
+            stage_ms["vector"] = 0.0
 
         # Stage 2: RRF fusion
         t_fuse = time.perf_counter()
         fused = rrf_fuse(
-            fulltext_hits=fts_res.hits,
+            fulltext_hits=fts_hits,
             vector_hits=vec_hits,
             rrf_k=self._retrieval_config.rrf_k,
         )
@@ -309,8 +322,9 @@ class SearchService:
 
         log_event(
             "search.completed",
+            mode=mode,
             result_count=len(results),
-            fts_hits=len(fts_res.hits),
+            fts_hits=len(fts_hits),
             vector_hits=len(vec_hits),
             exact_vector=exact_vector,
             degraded=",".join(degraded) if degraded else None,
@@ -340,6 +354,7 @@ def search(
     retrieval_config: RetrievalConfig | None = None,
     embedding_config: EmbeddingConfig | None = None,
     query_vector: Sequence[float] | NDArray[np.float32] | None = None,
+    mode: SearchMode = "hybrid",
 ) -> SearchResponse:
     """Single entry point for hybrid search, ranking, and feature-based reasons."""
     service = SearchService(
@@ -358,4 +373,5 @@ def search(
         debug=debug,
         exact_vector=exact_vector,
         query_vector=query_vector,
+        mode=mode,
     )
