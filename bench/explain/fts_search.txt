@@ -1,0 +1,40 @@
+# Key Query Plan: fts_search
+# Captured at (UTC): 2026-12-20T11:55:18.585363+00:00
+# Database: jobmatch (PostgreSQL 18.3 (Postgres.app), pgvector 0.8.1)
+# Data origin: made-up data (SYNTHETIC; sources.kind = 'synthetic')
+# Row counts: postings=500 rows, postings_active_canonical=481 rows, posting_embeddings_m1=500 rows, lexeme_df=600 rows, jobs=0 rows
+# Notes: Unfiltered OR-joined FTS with lexeme_df pruning (lexemes=['backend'], limit=100).
+# SQL:
+#   WITH tq AS MATERIALIZED (
+#               SELECT string_agg(quote_literal(l), ' | ')::tsquery AS q
+#               FROM unnest(%(lexemes)s::text[]) AS l
+#           )
+#           SELECT p.id, ts_rank_cd(p.fts, tq.q) AS score
+#           FROM postings p, tq
+#           WHERE p.status = 'active' AND p.canonical_id IS NULL AND p.fts @@ tq.q
+#           ORDER BY score DESC, p.id ASC
+#           LIMIT %(n)s
+#
+Limit  (cost=162.33..162.34 rows=2 width=12) (actual time=0.309..0.316 rows=100.00 loops=1)
+  Buffers: shared hit=153
+  CTE tq
+    ->  Aggregate  (cost=0.02..0.03 rows=1 width=32) (actual time=0.014..0.014 rows=1.00 loops=1)
+          ->  Function Scan on unnest l  (cost=0.00..0.01 rows=1 width=32) (actual time=0.005..0.005 rows=1.00 loops=1)
+  ->  Sort  (cost=162.30..162.30 rows=2 width=12) (actual time=0.309..0.311 rows=100.00 loops=1)
+        Sort Key: (ts_rank_cd(p.fts, tq.q)) DESC, p.id
+        Sort Method: quicksort  Memory: 30kB
+        Buffers: shared hit=153
+        ->  Nested Loop  (cost=0.00..162.29 rows=2 width=12) (actual time=0.030..0.282 rows=128.00 loops=1)
+              Join Filter: (p.fts @@ tq.q)
+              Rows Removed by Join Filter: 353
+              Buffers: shared hit=150
+              ->  CTE Scan on tq  (cost=0.00..0.02 rows=1 width=32) (actual time=0.015..0.015 rows=1.00 loops=1)
+                    Storage: Memory  Maximum Storage: 17kB
+              ->  Seq Scan on postings p  (cost=0.00..156.25 rows=481 width=464) (actual time=0.003..0.083 rows=481.00 loops=1)
+                    Filter: ((canonical_id IS NULL) AND (status = 'active'::text))
+                    Rows Removed by Filter: 19
+                    Buffers: shared hit=150
+Planning:
+  Buffers: shared hit=225
+Planning Time: 0.199 ms
+Execution Time: 0.340 ms

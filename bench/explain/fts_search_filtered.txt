@@ -1,0 +1,40 @@
+# Key Query Plan: fts_search_filtered
+# Captured at (UTC): 2026-12-20T11:55:18.585363+00:00
+# Database: jobmatch (PostgreSQL 18.3 (Postgres.app), pgvector 0.8.1)
+# Data origin: made-up data (SYNTHETIC; sources.kind = 'synthetic')
+# Row counts: postings=500 rows, postings_active_canonical=481 rows, posting_embeddings_m1=500 rows, lexeme_df=600 rows, jobs=0 rows
+# Notes: Filtered OR-joined FTS (remote_types=['remote'], countries=['IN'], min_salary_inr=1000000, include_unknown=True, limit=100).
+# SQL:
+#   WITH tq AS MATERIALIZED (
+#               SELECT string_agg(quote_literal(l), ' | ')::tsquery AS q
+#               FROM unnest(%(lexemes)s::text[]) AS l
+#           )
+#           SELECT p.id, ts_rank_cd(p.fts, tq.q) AS score
+#           FROM postings p, tq
+#           WHERE p.status = 'active' AND p.canonical_id IS NULL AND p.fts @@ tq.q AND (p.remote_type = ANY(%(filter_remote_types)s::text[]) OR p.remote_type IS NULL) AND (p.countries && %(filter_countries)s::text[] OR (p.countries IS NULL OR cardinality(p.countries) = 0)) AND (COALESCE(p.salary_max_inr, p.salary_min_inr) >= %(filter_min_salary_inr)s OR (p.salary_min_inr IS NULL AND p.salary_max_inr IS NULL))
+#           ORDER BY score DESC, p.id ASC
+#           LIMIT %(n)s
+#
+Limit  (cost=162.77..162.77 rows=1 width=12) (actual time=0.169..0.171 rows=33.00 loops=1)
+  Buffers: shared hit=150
+  CTE tq
+    ->  Aggregate  (cost=0.02..0.03 rows=1 width=32) (actual time=0.004..0.004 rows=1.00 loops=1)
+          ->  Function Scan on unnest l  (cost=0.00..0.01 rows=1 width=32) (actual time=0.001..0.001 rows=1.00 loops=1)
+  ->  Sort  (cost=162.73..162.74 rows=1 width=12) (actual time=0.169..0.170 rows=33.00 loops=1)
+        Sort Key: (ts_rank_cd(p.fts, tq.q)) DESC, p.id
+        Sort Method: quicksort  Memory: 26kB
+        Buffers: shared hit=150
+        ->  Nested Loop  (cost=0.00..162.72 rows=1 width=12) (actual time=0.012..0.166 rows=33.00 loops=1)
+              Join Filter: (p.fts @@ tq.q)
+              Rows Removed by Join Filter: 96
+              Buffers: shared hit=150
+              ->  CTE Scan on tq  (cost=0.00..0.02 rows=1 width=32) (actual time=0.004..0.004 rows=1.00 loops=1)
+                    Storage: Memory  Maximum Storage: 17kB
+              ->  Seq Scan on postings p  (cost=0.00..161.88 rows=66 width=464) (actual time=0.006..0.122 rows=129.00 loops=1)
+                    Filter: ((canonical_id IS NULL) AND ((remote_type = ANY ('{remote}'::text[])) OR (remote_type IS NULL)) AND ((COALESCE(salary_max_inr, salary_min_inr) >= 1000000) OR ((salary_min_inr IS NULL) AND (salary_max_inr IS NULL))) AND (status = 'active'::text) AND ((countries && '{IN}'::text[]) OR (countries IS NULL) OR (cardinality(countries) = 0)))
+                    Rows Removed by Filter: 371
+                    Buffers: shared hit=150
+Planning:
+  Buffers: shared hit=13
+Planning Time: 0.082 ms
+Execution Time: 0.186 ms

@@ -1,0 +1,22 @@
+# Key Query Plan: mark_missing
+# Captured at (UTC): 2026-12-20T11:55:18.585363+00:00
+# Database: jobmatch (PostgreSQL 18.3 (Postgres.app), pgvector 0.8.1)
+# Data origin: made-up data (SYNTHETIC; sources.kind = 'synthetic')
+# Row counts: postings=500 rows, postings_active_canonical=481 rows, posting_embeddings_m1=500 rows, lexeme_df=600 rows, jobs=0 rows
+# Notes: db/key_queries.sql mark_missing executed inside a rolled-back transaction.
+# SQL:
+#   UPDATE postings SET
+#       missing_runs = missing_runs + 1,
+#       status = CASE WHEN missing_runs + 1 >= 2 THEN 'expired' ELSE status END
+#   WHERE source_id = %(source_id)s AND status = 'active' AND last_seen_at < %(run_started_at)s
+#   RETURNING id, status;
+#
+Update on postings  (cost=0.00..163.75 rows=500 width=40) (actual time=0.045..5.816 rows=500.00 loops=1)
+  Buffers: shared hit=3964 dirtied=34 written=34
+  ->  Seq Scan on postings  (cost=0.00..163.75 rows=500 width=40) (actual time=0.003..0.113 rows=500.00 loops=1)
+        Filter: ((last_seen_at < '2026-12-20 11:55:18.585363+00'::timestamp with time zone) AND (source_id = '1'::smallint) AND (status = 'active'::text))
+        Buffers: shared hit=150
+Planning:
+  Buffers: shared hit=6
+Planning Time: 0.027 ms
+Execution Time: 5.836 ms
