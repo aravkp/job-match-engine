@@ -270,6 +270,55 @@ def _has_c_language(text: str) -> bool:
     return False
 
 
+def format_skill_display(skill: str) -> str:
+    """Return a clean human-readable display name for a canonical or raw skill."""
+    canonical = canonicalize_skill(skill) or " ".join(skill.strip().casefold().split())
+    return _SKILL_DISPLAY_NAMES.get(canonical, canonical.title() if canonical else "")
+
+
+_SKILL_DISPLAY_NAMES: dict[str, str] = {
+    ".net": ".NET",
+    "aws": "AWS",
+    "bigquery": "BigQuery",
+    "c": "C",
+    "c#": "C#",
+    "c++": "C++",
+    "ci/cd": "CI/CD",
+    "clickhouse": "ClickHouse",
+    "css": "CSS",
+    "cuda": "CUDA",
+    "dynamodb": "DynamoDB",
+    "f#": "F#",
+    "fastapi": "FastAPI",
+    "gcp": "GCP",
+    "github actions": "GitHub Actions",
+    "graphql": "GraphQL",
+    "grpc": "gRPC",
+    "html": "HTML",
+    "huggingface": "Hugging Face",
+    "javascript": "JavaScript",
+    "llm": "LLM",
+    "mongodb": "MongoDB",
+    "mysql": "MySQL",
+    "nextjs": "Next.js",
+    "nodejs": "Node.js",
+    "numpy": "NumPy",
+    "objective-c": "Objective-C",
+    "onnx": "ONNX",
+    "pgvector": "pgvector",
+    "php": "PHP",
+    "postgresql": "PostgreSQL",
+    "pyspark": "PySpark",
+    "pytorch": "PyTorch",
+    "rag": "RAG",
+    "scikit-learn": "scikit-learn",
+    "sql": "SQL",
+    "sqlite": "SQLite",
+    "tensorflow": "TensorFlow",
+    "typescript": "TypeScript",
+}
+
+
 def extract_skills(text: str) -> list[str]:
     """Extract sorted, deduplicated canonical skill names from posting text."""
     if not text or not text.strip():
