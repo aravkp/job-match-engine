@@ -1,0 +1,120 @@
+"""FastAPI application factory and module entrypoint (`uvicorn jobmatch.api.main:app`)."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from datetime import datetime
+
+from fastapi import FastAPI
+from psycopg import Connection
+from psycopg.rows import TupleRow
+from psycopg_pool import ConnectionPool
+
+from jobmatch.api.errors import register_exception_handlers
+from jobmatch.api.limits import InProcessRateLimiter, RequestIdMiddleware
+from jobmatch.api.routes import admin, health, jobs, search, users
+from jobmatch.api.runtime import (
+    AppRuntime,
+    IngestRunner,
+    default_encoder_factory,
+    utc_now,
+)
+from jobmatch.config import AppConfig, load_config
+from jobmatch.db.pool import create_pool
+from jobmatch.embed.onnx_encoder import TextEncoder
+from jobmatch.logging import configure_logging
+from jobmatch.queue.schedule import IngestTriggerResult, trigger_ingest
+from jobmatch.search.rerank import Reranker
+
+
+def _default_ingest_runner(config: AppConfig) -> IngestRunner:
+    def _run(pool: ConnectionPool[Connection[TupleRow]]) -> IngestTriggerResult:
+        return trigger_ingest(pool, ingest_config=config.limits.ingest)
+
+    return _run
+
+
+def create_app(
+    *,
+    config: AppConfig | None = None,
+    pool: ConnectionPool[Connection[TupleRow]] | None = None,
+    encoder: TextEncoder | None = None,
+    encoder_factory: Callable[[], TextEncoder] | None = None,
+    reranker: Reranker | None = None,
+    rate_limiter: InProcessRateLimiter | None = None,
+    ingest_runner: IngestRunner | None = None,
+    clock: Callable[[], datetime] = utc_now,
+    rate_limit_clock: Callable[[], float] | None = None,
+) -> FastAPI:
+    """Create and configure the jobmatch FastAPI application."""
+    resolved_config = load_config() if config is None else config
+    resolved_limiter = (
+        rate_limiter
+        if rate_limiter is not None
+        else InProcessRateLimiter(
+            max_requests=resolved_config.limits.api.rate_limit_requests,
+            window_seconds=resolved_config.limits.api.rate_limit_window_seconds,
+            clock=rate_limit_clock,
+        )
+    )
+    resolved_encoder_factory = (
+        encoder_factory if encoder_factory is not None else default_encoder_factory(resolved_config)
+    )
+    resolved_ingest_runner = ingest_runner if ingest_runner is not None else _default_ingest_runner(resolved_config)
+
+    runtime = AppRuntime(
+        config=resolved_config,
+        rate_limiter=resolved_limiter,
+        encoder_factory=resolved_encoder_factory,
+        ingest_runner=resolved_ingest_runner,
+        pool=pool,
+        owns_pool=False,
+        encoder=encoder,
+        reranker=reranker,
+        clock=clock,
+    )
+
+    @asynccontextmanager
+    async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
+        del app_instance
+        jm_logger = logging.getLogger("jobmatch")
+        if not jm_logger.handlers:
+            configure_logging(runtime.config.settings.log_level)
+
+        if runtime.pool is None and runtime.config.settings.database_url:
+            runtime.pool = create_pool(
+                runtime.config.settings.database_url,
+                min_size=1,
+                max_size=10,
+            )
+            runtime.owns_pool = True
+
+        try:
+            yield
+        finally:
+            if runtime.owns_pool and runtime.pool is not None:
+                runtime.pool.close(timeout=2.0)
+                runtime.pool = None
+                runtime.owns_pool = False
+
+    application = FastAPI(
+        title="Job Match Engine API",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+    application.state.runtime = runtime
+
+    application.add_middleware(RequestIdMiddleware)
+    register_exception_handlers(application)
+
+    application.include_router(health.router)
+    application.include_router(users.router)
+    application.include_router(search.router)
+    application.include_router(jobs.router)
+    application.include_router(admin.router)
+    return application
+
+
+app = create_app()
