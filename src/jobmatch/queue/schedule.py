@@ -22,6 +22,7 @@ from jobmatch.ingest.maintenance import delete_expired_posting_embeddings, refre
 from jobmatch.ingest.registry import AdapterRegistry
 from jobmatch.ingest.runs import BoardRunReport, run_boards_ingest
 from jobmatch.logging import log_event
+from jobmatch.privacy.accounts import purge_inactive_accounts
 from jobmatch.queue.jobs import Clock, enqueue_job, ensure_utc, utc_now
 
 INGEST_ADVISORY_LOCK_KEY = 74691001
@@ -167,6 +168,7 @@ class IngestTriggerResult(BaseModel):
     dedup_summary: DedupRunSummary | None = None
     lexeme_df_count: int = Field(default=0, ge=0)
     expired_embeddings_deleted: int = Field(default=0, ge=0)
+    inactive_accounts_purged: int = Field(default=0, ge=0)
     reports: list[BoardRunReport] = Field(default_factory=list)
 
 
@@ -309,6 +311,8 @@ def trigger_ingest(
             older_than_days=active_ingest_config.expired_embedding_retention_days,
             now=clock() if clock is not None else None,
         )
+        # docs/PRIVACY.md: accounts are deleted after `accounts.inactive_purge_days` without activity.
+        inactive_accounts_purged = purge_inactive_accounts(conn, now=effective_clock())
 
     status: Literal["completed", "failed"] = (
         "failed" if attempted > 0 and succeeded == 0 and partial == 0 else "completed"
@@ -328,6 +332,7 @@ def trigger_ingest(
         dedup_summary=dedup_summary,
         lexeme_df_count=lexeme_df_count,
         expired_embeddings_deleted=expired_embeddings_deleted,
+        inactive_accounts_purged=inactive_accounts_purged,
         reports=reports,
     )
 

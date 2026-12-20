@@ -12,6 +12,7 @@ from jobmatch.ingest.dedup import DedupRunSummary
 from jobmatch.ingest.expire import SourceRunStatus
 from jobmatch.models.extraction import Seniority, VisaSponsorship
 from jobmatch.models.posting import RemoteType, SourceKind
+from jobmatch.models.profile import Profile
 from jobmatch.models.search import Filters, SearchResult
 
 
@@ -225,3 +226,23 @@ class AdminRunsResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     runs: list[AdminSourceRunItem]
+
+
+class ProfileResponse(BaseModel):
+    """GET/PUT /v1/profile: the saved profile, or null when none is saved."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    profile: Profile | None = None
+    updated_at: datetime | None = None
+
+
+class ResumeDraftResponse(BaseModel):
+    """POST /v1/profile/resume: a draft for the user to review. Nothing is stored."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    draft: Profile
+    filled: list[str]
+    pages_read: int | None = None
+    stored: Literal[False] = False

@@ -138,3 +138,12 @@ api:
   rate_limit_requests: 60
   rate_limit_window_seconds: 60
   readyz_max_ingest_age_hours: 48.0
+
+accounts:
+  inactive_purge_days: 180          # docs/PRIVACY.md: deleted after 180 days without activity
+  purge_batch_size: 500
+
+profile:
+  resume_max_bytes: 2000000         # PDF upload; larger files are refused before parsing
+  resume_max_pages: 10
+  resume_max_chars: 50000           # pasted text, and text read from a PDF

@@ -457,3 +457,62 @@ button[type="submit"]:not(.button-secondary):hover {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* Profile and privacy pages */
+.muted {
+  color: var(--text-muted);
+}
+
+.field-label {
+  font-weight: 600;
+  font-size: 0.9375rem;
+}
+
+textarea {
+  font: inherit;
+  padding: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+}
+
+button[type="submit"].button-danger {
+  background: var(--error-text);
+  border-color: var(--error-text);
+  color: #ffffff;
+}
+
+button[type="submit"].button-danger:hover {
+  background: #7f1d1d;
+}
+
+.privacy-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+}
+
+.privacy-table th,
+.privacy-table td {
+  text-align: left;
+  vertical-align: top;
+  padding: 0.5rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+.privacy-table th,
+.privacy-table td {
+  overflow-wrap: normal;
+  word-break: normal;
+  hyphens: manual;
+}
+
+.privacy-table td:first-child {
+  min-width: 6.5rem;
+}

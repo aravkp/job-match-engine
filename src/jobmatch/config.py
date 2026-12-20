@@ -411,6 +411,25 @@ class ApiConfig(BaseModel):
     readyz_max_ingest_age_hours: float = Field(default=48.0, gt=0.0)
 
 
+class AccountsConfig(BaseModel):
+    """Account retention (docs/PRIVACY.md, What we store)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    inactive_purge_days: int = Field(default=180, gt=0)
+    purge_batch_size: int = Field(default=500, gt=0)
+
+
+class ProfileConfig(BaseModel):
+    """Resume upload limits. The resume is parsed in memory and never stored."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    resume_max_bytes: int = Field(default=2_000_000, gt=0)
+    resume_max_pages: int = Field(default=10, gt=0)
+    resume_max_chars: int = Field(default=50_000, gt=0)
+
+
 class LimitsConfig(BaseModel):
     """Typed representation of config/limits.yaml."""
 
@@ -426,6 +445,8 @@ class LimitsConfig(BaseModel):
     rerank: RerankModelConfig | None = None
     dedup: DedupConfig = Field(default_factory=DedupConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
+    accounts: AccountsConfig = Field(default_factory=AccountsConfig)
+    profile: ProfileConfig = Field(default_factory=ProfileConfig)
 
 
 class Settings(BaseSettings):

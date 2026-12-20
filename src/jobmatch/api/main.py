@@ -15,7 +15,7 @@ from psycopg_pool import ConnectionPool
 
 from jobmatch.api.errors import register_exception_handlers
 from jobmatch.api.limits import InProcessRateLimiter, RequestIdMiddleware
-from jobmatch.api.routes import admin, health, jobs, search, users, web
+from jobmatch.api.routes import admin, health, jobs, profile, search, users, web, web_profile
 from jobmatch.api.runtime import (
     AppRuntime,
     IngestRunner,
@@ -123,10 +123,12 @@ def create_app(
 
     application.include_router(health.router)
     application.include_router(users.router)
+    application.include_router(profile.router)
     application.include_router(search.router)
     application.include_router(jobs.router)
     application.include_router(admin.router)
     application.include_router(web.router)
+    application.include_router(web_profile.router)
     return application
 
 

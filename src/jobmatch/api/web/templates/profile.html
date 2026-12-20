@@ -1,0 +1,146 @@
+{% extends "base.html" %}
+
+{% block title %}Your profile — Job Match Engine{% endblock %}
+
+{% block content %}
+<h1>Your profile</h1>
+<p class="muted">Your profile ranks search results and recommendations for you. Fill it in yourself, or pre-fill it from a resume and check it.</p>
+
+{% if notice %}
+<div class="alert alert-info" role="status">{{ notice }}</div>
+{% endif %}
+
+{% if draft_filled is not none %}
+<div class="alert alert-warn" role="status">
+  <strong>Draft from your resume. Nothing is saved yet.</strong>
+  {% if draft_filled %}
+  We filled in {{ draft_filled | length }} field{{ "s" if draft_filled | length != 1 }} by rules. Check every field, fix what is wrong, then press Save profile.
+  {% else %}
+  We could not find anything to fill in. Enter your details below.
+  {% endif %}
+  The resume itself has already been discarded.
+</div>
+{% endif %}
+
+{% if errors %}
+<div class="alert alert-error" role="alert">
+  <p><strong>The profile was not saved.</strong></p>
+  <ul>
+    {% for message in errors %}<li>{{ message }}</li>{% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+<section class="panel" aria-labelledby="profile-form-heading">
+  <h2 id="profile-form-heading">Profile</h2>
+  <form method="post" action="/profile" class="form-grid">
+    <div class="field">
+      <label for="skills">Skills (comma-separated)</label>
+      <input type="text" id="skills" name="skills" value="{{ form_state.skills_text }}" placeholder="e.g. Python, PostgreSQL, React" autocomplete="off">
+    </div>
+
+    <div class="field">
+      <label for="target_role">Target role</label>
+      <input type="text" id="target_role" name="target_role" value="{{ form_state.target_role }}" placeholder="e.g. backend engineer" maxlength="200" autocomplete="off">
+    </div>
+
+    <div class="form-grid form-grid-two">
+      <div class="field">
+        <label for="years_experience">Years of experience</label>
+        <input type="number" id="years_experience" name="years_experience" value="{{ form_state.years_text }}" min="0" max="50" step="1" inputmode="numeric" placeholder="e.g. 3">
+      </div>
+
+      <div class="field">
+        <label for="min_salary_inr">Minimum annual salary (INR)</label>
+        <input type="number" id="min_salary_inr" name="min_salary_inr" value="{{ form_state.min_salary_text }}" min="0" step="1" inputmode="numeric" placeholder="e.g. 1250000">
+      </div>
+    </div>
+
+    <fieldset>
+      <legend>Seniority</legend>
+      <div class="checkbox-row">
+        {% for value, label in seniority_options %}
+        <label class="checkbox-item" for="seniority-{{ value }}">
+          <input type="checkbox" id="seniority-{{ value }}" name="seniority" value="{{ value }}" {% if value in form_state.seniority %}checked{% endif %}>
+          <span>{{ label }}</span>
+        </label>
+        {% endfor %}
+      </div>
+    </fieldset>
+
+    <div class="form-grid form-grid-two">
+      <div class="field">
+        <label for="cities">Cities (comma-separated)</label>
+        <input type="text" id="cities" name="cities" value="{{ form_state.cities_text }}" placeholder="e.g. Bengaluru, Pune" autocomplete="off">
+      </div>
+
+      <div class="field">
+        <label for="countries">Countries (ISO codes, comma-separated)</label>
+        <input type="text" id="countries" name="countries" value="{{ form_state.countries_text }}" placeholder="e.g. IN" autocomplete="off">
+      </div>
+    </div>
+
+    <div class="form-grid form-grid-two">
+      <div class="field">
+        <label for="apply_from">I can apply from (ISO country code)</label>
+        <input type="text" id="apply_from" name="apply_from" value="{{ form_state.apply_from }}" placeholder="e.g. IN" maxlength="2" autocomplete="off">
+      </div>
+
+      <div class="field">
+        <span class="field-label">Remote work</span>
+        <label class="checkbox-item" for="remote_ok">
+          <input type="checkbox" id="remote_ok" name="remote_ok" value="true" {% if form_state.remote_ok %}checked{% endif %}>
+          <span>I am open to remote jobs</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="actions-row">
+      <button type="submit" class="button">Save profile</button>
+    </div>
+  </form>
+</section>
+
+<section class="panel" aria-labelledby="resume-heading">
+  <h2 id="resume-heading">Pre-fill from a resume</h2>
+  <p>Your resume is read on our server to fill in the form above, then discarded. It is never stored, logged or sent anywhere, and nothing is saved until you press Save profile.</p>
+  {% if resume_error %}
+  <div class="alert alert-error" role="alert">{{ resume_error }}</div>
+  {% endif %}
+  <form method="post" action="/profile/resume" enctype="multipart/form-data" class="form-grid">
+    <div class="field">
+      <label for="resume-file">PDF (up to {{ max_resume_mb }} MB)</label>
+      <input type="file" id="resume-file" name="file" accept="application/pdf,.pdf">
+    </div>
+    <div class="field">
+      <label for="resume-text">Or paste the text</label>
+      <textarea id="resume-text" name="text" rows="6" autocomplete="off" spellcheck="false"></textarea>
+    </div>
+    <div class="actions-row">
+      <button type="submit" class="button-secondary">Fill in the form</button>
+    </div>
+  </form>
+</section>
+
+<section class="panel" aria-labelledby="account-heading">
+  <h2 id="account-heading">Your data</h2>
+  <p>Download everything we store for your account, or delete it all. Accounts are also deleted after {{ inactive_days }} days without activity. <a href="/privacy">How we handle your data</a>.</p>
+  {% if account_error %}
+  <div class="alert alert-error" role="alert">{{ account_error }}</div>
+  {% endif %}
+  <div class="form-grid form-grid-two">
+    <form method="post" action="/account/export">
+      <button type="submit" class="button-secondary">Download my data (JSON)</button>
+    </form>
+    <form method="post" action="/account/delete" class="form-grid">
+      <div class="field">
+        <label for="confirm-delete">Type "{{ delete_confirm_word }}" to delete your account and all its data</label>
+        <input type="text" id="confirm-delete" name="confirm" autocomplete="off">
+      </div>
+      <div class="actions-row">
+        <button type="submit" class="button-danger">Delete my account</button>
+      </div>
+    </form>
+  </div>
+</section>
+{% endblock %}

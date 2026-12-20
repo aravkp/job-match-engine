@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+
+{% block title %}Privacy — Job Match Engine{% endblock %}
+
+{% block content %}
+<h1>Privacy</h1>
+<p class="muted">This is a student project. These are plain notes on what we keep and why, not legal advice.</p>
+
+<section class="panel" aria-labelledby="summary-heading">
+  <h2 id="summary-heading">In short</h2>
+  <p>We store the skills and preferences you enter, your searches, and the jobs you save or dismiss, to rank jobs for you. We do not ask for your name or email. If you upload a resume, it is read on our server to pre-fill the form and is then discarded. You can export or delete everything at any time. You must be 18 or older.</p>
+  <p>There is no email or name, so a lost key cannot be recovered.</p>
+</section>
+
+<section class="panel" aria-labelledby="store-heading">
+  <h2 id="store-heading">What we store</h2>
+  <div class="table-scroll">
+    <table class="privacy-table">
+      <thead>
+        <tr><th scope="col">Data</th><th scope="col">Stored</th><th scope="col">Kept for</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Account</td><td>Hash of a random key, consent version and time, 18+ flag</td><td>Until deletion, or {{ inactive_days }} days without activity</td></tr>
+        <tr><td>Profile</td><td>Skills, years, seniority, locations, salary floor</td><td>Same</td></tr>
+        <tr><td>Resume text or file</td><td><strong>Never</strong></td><td>Memory only, during the request</td></tr>
+        <tr><td>Searches and feedback</td><td>Query, filters, result ids, actions</td><td>Same as account</td></tr>
+        <tr><td>Chat</td><td>Redacted messages, preferences</td><td>Same, or cleared by the user</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel" aria-labelledby="rights-heading">
+  <h2 id="rights-heading">Export and delete</h2>
+  <p>On <a href="/profile">your profile page</a> you can download everything stored for your account as JSON, or delete the account and all its data at once. Through the API: <code>GET /v1/me/export</code> and <code>DELETE /v1/me</code>. Deletion cannot be undone.</p>
+</section>
+
+<section class="panel" aria-labelledby="redaction-heading">
+  <h2 id="redaction-heading">Redaction, and its limits</h2>
+  <p>We remove emails, phone numbers, web profile links, Aadhaar-like and PAN-like numbers from job posting text when we collect it, and from chat messages before they are stored or sent.</p>
+  <p><strong>This is pattern-based and will miss things such as names.</strong> Do not type your name, contact details or anything private into a search or the chat.</p>
+</section>
+
+<section class="panel" aria-labelledby="assistant-heading">
+  <h2 id="assistant-heading">The assistant</h2>
+  <p>The assistant is off unless you turn it on, separately from sign-up.</p>
+  <p>The assistant uses Google's Gemini free tier. Google may use what you type to improve its products, and people may read it. Do not type your name, contact details or anything private. Confirm that you are not in the EEA, Switzerland or the UK.</p>
+  <p>Your resume never goes to the assistant or to Google. Search, ranking and recommendations use no AI service at all.</p>
+</section>
+
+<section class="panel" aria-labelledby="fairness-heading">
+  <h2 id="fairness-heading">Fairness</h2>
+  <ul>
+    <li>We never infer or use gender, caste, religion, age or photos, and we do not guess age from a graduation year.</li>
+    <li>We do not penalise career gaps.</li>
+    <li>Each match shows its reasons, and jobs that do not state a value stay visible by default.</li>
+  </ul>
+</section>
+
+<section class="panel" aria-labelledby="contact-heading">
+  <h2 id="contact-heading">Contact</h2>
+  <p>
+    Questions, or a request about your data:
+    {% if contact_url %}
+    <a href="{{ contact_url }}" rel="noopener noreferrer">{{ contact_url }}</a>.
+    {% else %}
+    open an issue on the project repository.
+    {% endif %}
+    Because accounts have no email or name, we can only act on an account through its key: use the export and delete buttons, which need no message to us.
+  </p>
+</section>
+{% endblock %}

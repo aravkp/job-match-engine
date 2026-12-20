@@ -26,6 +26,7 @@
       <nav class="primary-nav" aria-label="Primary">
         <a href="/">Search</a>
         {% if signed_in %}
+        <a href="/profile">Profile</a>
         <form class="inline-form" method="post" action="/signout">
           <button type="submit" class="button-secondary">Sign out</button>
         </form>
@@ -51,7 +52,7 @@
         the project repository.
         {% endif %}
       </p>
-      <p>Accounts use a random key with no email or name.</p>
+      <p>Accounts use a random key with no email or name. <a href="/privacy">Privacy</a></p>
     </div>
   </footer>
 </body>
