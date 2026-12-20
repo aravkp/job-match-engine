@@ -1,6 +1,6 @@
 # Autopilot status
 
-Updated 21/12/2026, 3:06:41 am. 22 of 31 done, 0 blocked.
+Updated 21/12/2026, 4:55:50 am. 23 of 31 done, 0 blocked.
 
 | Task | Phase | What | Status | Notes |
 |---|---|---|---|---|
@@ -23,7 +23,7 @@ Updated 21/12/2026, 3:06:41 am. 22 of 31 done, 0 blocked.
 | T17 | 3 Eval v0 | Streamlit labelling app | done | Passed by the author (asked in a Claude Code session) at c83bd3a. agy blocked only on acceptance line 4, because Playwright was refused localhost:8501. Claude ran the app on smoke data at 1400x950, looked at the screenshot and described it in the evidence: posting text above the fold, no extracted f |
 | T18 | 3 Eval v0 | Metrics, statistics, systems, make eval, and Phase 3 report | done | Final check at 8c315c3. verify.sh passed (ruff, mypy, alembic up/down/up, 716 tests, eval smoke). (1) test_hand_computed_metrics_match_ranx_for_one_query computes nDCG@10 by hand with 2^g-1 gains (0/1/3/7), and MRR@10, P@10 and Recall@100 at grade>=2, over grades 0-3 plus unjudged and unretrieved do |
 | T19 | 4 Rerank and gate | Cross-encoder reranking with a time budget, and the HNSW recall sweep | done | verify.sh passes (733 tests, smoke eval has SYNTHETIC 'Hybrid + cross-encoder' row with latency and a fake-reranker note). Checked: rerank.py (timeout returns fused order + rerank_timeout; exception -> rerank_unavailable, logs only error type), model files pinned by SHA-256 in config/limits.yaml wit |
-| T20 | 4 Rerank and gate | CI eval gate, and Phase 4 report | doing |  |
+| T20 | 4 Rerank and gate | CI eval gate, and Phase 4 report | done | verify.sh passed on b12388c (825 tests, ruff, mypy, migrations). Read the diff from 44940bb. Checked: (1) tests/test_eval_gate.py really runs the smoke gate on real Postgres. A reranker that reverses the order fails nDCG@10 (and the CLI exits 1). A broken hybrid first stage fails Recall@100. Droppin |
 | T21 | 5 LLM extraction | LLM client, shared quota, cache and call log | done | Read the diff 181285f..HEAD (llm/base, gemini, fake, quota, cache, call_log, llm.sql, config, tests). verify.sh: 410 passed, ruff/mypy/migrations clean. Checked the google-genai 3.9.0 citations in .venv: response_json_schema and thinking_config are fields on GenerateContentConfig, AFC defaults on un |
 | T22 | 5 LLM extraction | LLM extractor in batches of 8, and the Hacker News adapter | todo |  |
 | T23 | 5 LLM extraction | Extraction eval and filter eval, and Phase 5 report | todo |  |
