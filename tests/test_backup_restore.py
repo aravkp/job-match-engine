@@ -155,8 +155,22 @@ def test_backup_and_restore_stubbed_s3_and_tamper_checks(tmp_path: Path) -> None
     assert tamper_res.returncode != 0
     assert "SHA-256 mismatch" in tamper_res.stderr
 
-    # Restore valid payload succeeds via latest-object lookup.
+    # Missing .sha256 sidecar fails by default and succeeds only with explicit opt-out.
     enc_files[0].write_bytes(original_bytes)
+    sha_files = list(s3_store.glob("*.sha256"))
+    assert len(sha_files) == 1
+    sha_bytes = sha_files[0].read_bytes()
+    sha_files[0].unlink()
+    missing_sha_res = _run_cmd([str(RESTORE_SCRIPT)], env=env)
+    assert missing_sha_res.returncode != 0
+    assert "Missing .sha256 sidecar" in missing_sha_res.stderr
+
+    override_sha_res = _run_cmd([str(RESTORE_SCRIPT)], env={**env, "ALLOW_MISSING_SHA256": "1"})
+    assert override_sha_res.returncode == 0, override_sha_res.stderr
+    assert "warning: .sha256 sidecar missing" in override_sha_res.stderr
+
+    # Restore valid payload with sidecar succeeds via latest-object lookup.
+    sha_files[0].write_bytes(sha_bytes)
     restore_res = _run_cmd([str(RESTORE_SCRIPT)], env=env)
     assert restore_res.returncode == 0, restore_res.stderr
     assert "Restored backup" in restore_res.stdout

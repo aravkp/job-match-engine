@@ -56,7 +56,8 @@ services:
   caddy:
     image: caddy:2
     profiles: ["prod"]
-    env_file: .env
+    environment:
+      JOBMATCH_HOSTNAME: ${JOBMATCH_HOSTNAME:-localhost}
     ports: ["80:80", "443:443"]
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro

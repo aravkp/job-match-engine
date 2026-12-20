@@ -99,7 +99,9 @@ def test_caddyfile_and_compose_wiring() -> None:
 
     caddy = services["caddy"]
     assert isinstance(caddy, dict)
-    assert caddy.get("env_file") == ".env"
+    assert "env_file" not in caddy, "caddy should only receive JOBMATCH_HOSTNAME, not all .env secrets"
+    caddy_env = caddy.get("environment")
+    assert isinstance(caddy_env, dict) and "JOBMATCH_HOSTNAME" in caddy_env
     volumes = caddy.get("volumes")
     assert isinstance(volumes, list)
     assert "./Caddyfile:/etc/caddy/Caddyfile:ro" in volumes

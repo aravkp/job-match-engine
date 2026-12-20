@@ -9,6 +9,7 @@
 #   BACKUP_OBJECT_URI   Explicit backup object URI/path (if not passed as $1)
 #   BACKUP_STORAGE_URI  Folder or s3:// prefix; used to pick the latest *.dump.enc when no object is given
 #   RESTORE_CLEAN       Set to 1 to pass --clean --if-exists to pg_restore
+#   ALLOW_MISSING_SHA256 Set to 1 to allow restoring when the .sha256 sidecar is absent
 #   PGBIN               Directory containing pg_restore (fallback: Postgres.app on macOS)
 
 set -euo pipefail
@@ -111,6 +112,10 @@ if [[ "$HAS_SHA" -eq 1 ]]; then
   EXPECTED_SHA="$(awk 'NR==1 {print $1}' "$LOCAL_SHA")"
   ACTUAL_SHA="$(sha256_file "$LOCAL_ENC")"
   [[ "$EXPECTED_SHA" == "$ACTUAL_SHA" ]] || die "SHA-256 mismatch for ${SOURCE_URI}: expected ${EXPECTED_SHA}, got ${ACTUAL_SHA}"
+elif [[ "${ALLOW_MISSING_SHA256:-0}" == "1" ]]; then
+  echo "restore.sh warning: .sha256 sidecar missing for ${SOURCE_URI}; proceeding because ALLOW_MISSING_SHA256=1" >&2
+else
+  die "Missing .sha256 sidecar for ${SOURCE_URI} (set ALLOW_MISSING_SHA256=1 to bypass integrity check)"
 fi
 
 openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 \
