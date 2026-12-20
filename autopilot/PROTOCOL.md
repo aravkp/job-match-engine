@@ -37,7 +37,8 @@ for approval. Put your short plan at the top of your evidence file instead.
 10. Commit, run `autopilot/verify.sh`, then `node autopilot/task.mjs submit <ID>`.
 
 ## If you are agy (Gemini) rather than Claude
-- agy builds every task (all three attempts) and pre-checks every submitted task; Claude only gives the final verdict.
+- agy builds every task (all three attempts); a Claude verifier gives the verdict (the agy pre-check is off: DECISIONS #44).
+  The verifier fixes wrong wording in Markdown itself, so put your effort into code, tests and true claims.
   A task agy cannot finish is parked for a person, not rebuilt on Claude. A careful agy session saves the most Claude
   usage. If you block, say exactly what a person must do; a block that was only a refused tool call comes back to you.
 - Everything here applies to you. Your shell tool is `run_command`; Context7 and Playwright are MCP servers.

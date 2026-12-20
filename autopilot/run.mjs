@@ -7,12 +7,13 @@
 // To save Claude usage, agy (Gemini) does as much as it can (DECISIONS #31):
 //   - builds: tasks marked "builder": "agy" are built by agy on every attempt, and a task agy cannot finish is parked
 //     for a person instead of rebuilt on Claude (CLAUDE_REBUILD=1 gives Claude Opus the last attempt, as before);
-//   - pre-check: a submitted task is first checked by agy; only work it passes reaches the Claude verifier, which still
-//     decides every pass (NO_AGY_PRECHECK=1 skips this step for every task; "precheck": false in tasks.json skips it for
-//     one task, which page tasks use: DECISIONS #40);
+//   - pre-check: off by default since DECISIONS #44 (it used a fifth of agy's tokens, and 13 of its 27 passes then
+//     failed the Claude check). AGY_PRECHECK=1 turns it back on: a submitted task is first checked by agy and only
+//     work it passes reaches the Claude verifier ("precheck": false in tasks.json still skips it for one task: #40);
+//   - the Claude verifier fixes Markdown-only problems itself and passes, instead of costing a whole agy rebuild (#44);
 //   - the runner itself reruns verify.sh before any check, so a broken tree never costs a session;
-//   - when agy is out of quota, builds and pre-checks wait for it, with no limit on waits (AGY_FALLBACK=claude switches
-//     to Claude instead; MAX_AGY_WAITS caps the waits);
+//   - when agy is out of quota, builds and pre-checks wait until the reset time agy reports (30 minutes if it gives
+//     none), with no limit on waits (AGY_FALLBACK=claude switches to Claude instead; MAX_AGY_WAITS caps the waits);
 //   - Claude checks run at medium effort (VERIFIER_EFFORT changes it).
 // NO_AGY=1 turns agy off entirely.
 // Publishing: this clone's only remote is the local repo (~/Downloads/job-match-engine). After a task is verified the
@@ -80,7 +81,8 @@ const AGY_MODEL = process.env.AGY_MODEL ?? 'gemini-4-hydrogen-high';
 // allow: nobody is there to approve the two MCP servers or opening the local preview. deny: a second layer under the hook, refused in every mode.
 // verify.sh starts a throwaway Postgres, which cannot run inside agy's terminal sandbox; auto mode then refused to run it
 // outside (T10). A command allow rule lets it run outside the sandbox without that check.
-const AGY_SETTINGS = JSON.stringify({ permissions: { allow: ['mcp(playwright/*)', 'mcp(context7/*)', `execute_url(localhost:${PORT})`,
+// 8501 is Streamlit (the labelling app): T17 blocked because agy could not open it.
+const AGY_SETTINGS = JSON.stringify({ permissions: { allow: ['mcp(playwright/*)', 'mcp(context7/*)', `execute_url(localhost:${PORT})`, 'execute_url(localhost:8501)',
   'command(autopilot/verify.sh)', 'command(./autopilot/verify.sh)'],
   deny: ['git push', 'gh', 'docker', 'ssh', 'scp', 'rsync', 'sudo', 'security', 'osascript', 'launchctl', 'brew', 'flyctl', 'render', 'neonctl', 'oci'].map((c) => `command(${c})`) } });
 let agyOffUntil = 0;
@@ -97,6 +99,9 @@ function agyGuardWorks(env) {
 const CLAUDE_REBUILD = process.env.CLAUDE_REBUILD === '1';
 const AGY_BUILD_ATTEMPTS = Math.min(Number(process.env.AGY_BUILD_ATTEMPTS ?? MAX_ATTEMPTS), CLAUDE_REBUILD ? MAX_ATTEMPTS - 1 : MAX_ATTEMPTS);
 const AGY_FALLBACK = process.env.AGY_FALLBACK ?? 'wait';
+const AGY_PRECHECK = process.env.AGY_PRECHECK === '1' && !process.env.NO_AGY_PRECHECK;
+// "Resets in 2h46m46s" -> milliseconds, plus two minutes; 30 minutes when agy gives no time.
+const agyRestMs = (text) => { const m = /Resets in (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?/.exec(text); return m && m[0] !== 'Resets in ' ? ((+(m[1] ?? 0) * 60 + +(m[2] ?? 0)) * 60 + +(m[3] ?? 0)) * 1000 + 120_000 : 30 * 60_000; };
 const MAX_AGY_WAITS = Number(process.env.MAX_AGY_WAITS ?? Infinity);
 const VERIFIER_EFFORT = process.env.VERIFIER_EFFORT ?? 'medium';
 const agyInstalled = () => !process.env.NO_AGY && existsSync(AGY);
@@ -181,7 +186,7 @@ async function main() {
         const g = gate();
         if (!g.ok) { const b = bounce(task.id, `autopilot/verify.sh fails on the submitted tree:\n${g.tail ?? 'the tree changed after verify.sh passed'}`); log(`${task.id} gate failed before checking -> ${b.status}`); n--; continue; }
       }
-      const wantsPrecheck = agyInstalled() && !process.env.NO_AGY_PRECHECK && task.precheck !== false && st.prechecked !== headTree() && st.precheckTried !== headTree();
+      const wantsPrecheck = agyInstalled() && AGY_PRECHECK && task.precheck !== false && st.prechecked !== headTree() && st.precheckTried !== headTree();
       if (wantsPrecheck && !agyUp() && AGY_FALLBACK === 'wait' && agyWaits < MAX_AGY_WAITS) {
         agyWaits++;
         log(`agy is resting until ${new Date(agyOffUntil).toLocaleTimeString('en-IN')}; waiting for its pre-check of ${task.id} instead of checking on Claude`);
@@ -214,9 +219,10 @@ async function main() {
     }
     if (engine === 'agy' && r.failed && unfinished()) {
       // Not the task's fault, so it costs no attempt. The next turn waits for agy, for a build or a pre-check alike.
-      agyOffUntil = Date.now() + 30 * 60_000;
+      const rest = agyRestMs(r.text);
+      agyOffUntil = Date.now() + rest;
       if (role === 'precheck') set(task.id, { precheckTried: null });
-      log(`agy could not finish (${role}); agy rests for 30 minutes: ${r.text.slice(0, 200).replace(/\n/g, ' ')}`); n--; continue;
+      log(`agy could not finish (${role}); agy rests for ${Math.round(rest / 60_000)} minutes: ${r.text.slice(0, 200).replace(/\n/g, ' ')}`); n--; continue;
     }
     if (role === 'precheck') {
       const s2 = get(task.id);

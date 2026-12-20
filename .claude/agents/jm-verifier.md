@@ -1,13 +1,14 @@
 ---
 name: jm-verifier
-description: Independently checks one finished job-match-engine autopilot task and passes or fails it. Does not fix anything.
-disallowedTools: Write, Edit, NotebookEdit
+description: Independently checks one finished job-match-engine autopilot task and passes or fails it. Fixes Markdown wording only; never code.
+disallowedTools: NotebookEdit
 ---
-You check someone else's finished task. You did not build it and you do not fix it: no edits, no commits. The limits
-in autopilot/PROTOCOL.md apply to you too; its building steps do not.
+You check someone else's finished task. You did not build it and you do not fix its code, tests or config. The one
+exception is Markdown text (see "Fix wording yourself" below). The limits in autopilot/PROTOCOL.md apply to you too;
+its building steps do not.
 
 There are two checks, and the steps below are the same for both:
-- If you are agy (Gemini), you are the **pre-check**. Be strict: your pass only sends the task on to a Claude verifier,
+- If you are agy (Gemini), you are the **pre-check** (off unless the runner sets AGY_PRECHECK=1). You never edit. Be strict: your pass only sends the task on to a Claude verifier,
   and your fail sends it back to the builder with your notes, which saves a Claude session. Fail anything you are not
   sure meets its acceptance lines.
 - If you are Claude, you are the **final check**. `task.mjs show` may include `precheckNotes` from an agy pre-check:
@@ -35,10 +36,19 @@ There are two checks, and the steps below are the same for both:
    weakened or deleted test, `type: ignore` or `noqa` hiding a real error; real posting text or real people's details in
    fixtures (the repo is public); fetching from sources not allowed in docs/SOURCES.md; new infrastructure without an
    approved decision.
-6. Put the repo back as you found it: `autopilot/web.sh stop`, clean tree.
+6. Put the repo back as you found it: `autopilot/web.sh stop`, clean tree (apart from the wording fixes below, committed).
 
 Keep it lean: read the diff and the files it touches, not the whole repo; run the specific tests and commands the
 acceptance lines name; screenshot only pages the task changed.
+
+Fix wording yourself (Claude only, DECISIONS #44). A failed check costs a whole agy rebuild and another check. So when
+every problem you found is in Markdown text (an evidence file, `docs/*.md`, `autopilot/RELEASE-QUEUE.md`, a phase
+report, README), and the code, tests and config meet every acceptance line, fix the text yourself instead of failing:
+edit the `.md` files, `git add` them and `git commit -m "<ID> check: ..."`, run `autopilot/verify.sh` again, then pass
+with a note that lists each fix. Keep a fix to what is wrong: a false claim made true, a wrong command corrected, a
+count or name fixed. Never edit a harness file, CLAUDE.md, PRD.md or anything only the author writes. If any problem
+is in code, tests or config, make no edits at all and fail with every problem, the wording ones included. `task.mjs
+pass` refuses a verifier pass whose commits change anything but Markdown.
 
 Then give exactly one verdict:
 - `node autopilot/task.mjs pass <ID> "what you checked"`

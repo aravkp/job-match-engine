@@ -36,13 +36,13 @@ none of the Claude allowance and sends the code it reads to Google. The same lim
 |---|---|---|
 | Build, all three attempts | agy (every task is marked `"builder": "agy"`) | none |
 | Gate before any check | the runner reruns `verify.sh` itself; a failing tree goes back to the builder | none |
-| Pre-check | agy, with the verifier's instructions; a fail goes back to the builder with notes | none |
-| Final check | Claude, only for work agy passed; decides every pass. Sonnet for routine tasks (`"verifier": "sonnet"`), Opus for the rest, at medium effort | one session |
+| Pre-check | off since DECISIONS #44 (`AGY_PRECHECK=1` turns it back on): agy, with the verifier's instructions | none |
+| Final check | Claude; decides every pass. Fixes Markdown-only problems itself and passes, rather than sending the task back (#44). Sonnet for routine tasks (`"verifier": "sonnet"`), Opus for the rest, at medium effort | one session |
 
 So a task agy gets right costs one Claude session (the final check), and Claude never builds (DECISIONS #31). A task agy
 cannot finish in three attempts is parked as blocked for you. If agy says a task is blocked, that costs an attempt and
-the task goes back to agy with its own reason. When agy is out of quota or fails to start, it rests for 30 minutes and
-the runner waits, for builds and pre-checks alike, with no limit on waits; if agy's safety guard stops answering, the run
+the task goes back to agy with its own reason. When agy is out of quota it rests until the reset time agy reports (30 minutes when it
+gives none, or when it fails to start) and the runner waits, with no limit on waits; if agy's safety guard stops answering, the run
 stops and tells you. agy may run `autopilot/verify.sh` outside its terminal sandbox (an allow rule in the settings
 `run.mjs` passes it), since the throwaway Postgres cannot run inside it.
 

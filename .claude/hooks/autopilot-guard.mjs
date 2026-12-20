@@ -50,15 +50,20 @@ const SECRET_USE = /(^|[\s'"=<>(])(\.\/)?\.env(\.(?!example\b)\w+)?(?=$|[\s'");|
 // Only plain quoted text is ignored: anything with $ or a backtick is kept.
 const TEXT = /((?:autopilot\/task\.mjs\s+(?:pass|fail|block)\s+T\d+|\bgit\s+commit(?:\s+-[aqv]+)*\s+-a?m)\s+)("[^"$`\\]*"|'[^']*')/g;
 
-// Checkers (the Claude verifier and the agy pre-check) judge the work; they never change it.
+// Checkers judge the work. The agy pre-check never changes it. The Claude verifier may fix Markdown text only (evidence,
+// docs, release queue) and commit that, instead of failing a task for wording (DECISIONS #44); task.mjs pass refuses a
+// verifier pass whose own commits touch anything but Markdown.
 const CHECKER_WHY = 'You are checking this task, not building it: no edits and no commits. Give your verdict with autopilot/task.mjs pass or fail.';
+const VERIFIER_MD_WHY = 'As the verifier you may fix Markdown text only (evidence, docs, release queue). A problem in code, tests or config is a fail: give it with autopilot/task.mjs fail.';
 const CHECKER_GIT = /\bgit\s+(add|commit|revert|stash|cherry-pick|merge|restore|rm|mv|apply|am)\b|\bgit\s+checkout\s+(--\s|\S+\s+--\s|\.)/;
+const VERIFIER_GIT = /\bgit\s+(revert|stash|cherry-pick|merge|restore|rm|mv|apply|am)\b|\bgit\s+checkout\s+(--\s|\S+\s+--\s|\.)/;
 
 export function check({ tool_name: tool = '', tool_input: input = {}, cwd }, root, role = process.env.AUTOPILOT_ROLE) {
   const checker = role === 'verifier' || role === 'precheck';
   if (tool === 'Bash') {
     const cmd = String(input.command ?? '').replace(TEXT, '$1""');
-    if (checker && CHECKER_GIT.test(cmd)) return CHECKER_WHY;
+    if (role === 'precheck' && CHECKER_GIT.test(cmd)) return CHECKER_WHY;
+    if (role === 'verifier' && VERIFIER_GIT.test(cmd)) return CHECKER_WHY;
     for (const [re, why] of RULES) if (re.test(cmd)) return why;
     if (SECRET_USE.test(cmd)) return 'No secrets: .env and the environment stay unread in a run.';
     if (HARNESS_WRITE.test(cmd)) return 'The autopilot files and project rules are not yours to change. Use autopilot/task.mjs for task state.';
@@ -74,9 +79,10 @@ export function check({ tool_name: tool = '', tool_input: input = {}, cwd }, roo
   if (['Write', 'Edit', 'NotebookEdit'].includes(tool)) {
     const p = resolve(cwd ?? root, String(input.file_path ?? input.notebook_path ?? ''));
     if (p.startsWith('/tmp/') || p.startsWith('/private/tmp/')) return null;
-    if (checker) return CHECKER_WHY;
+    if (role === 'precheck') return CHECKER_WHY;
     if (p !== root && !p.startsWith(root + sep)) return 'Write only inside this repo or /tmp.';
     const rel = p.slice(root.length + 1);
+    if (checker && !rel.endsWith('.md')) return VERIFIER_MD_WHY;
     if (rel.startsWith('.git/') || HARNESS.some((h) => rel.startsWith(h))) return 'The autopilot files and project rules are not yours to change. Use autopilot/task.mjs for task state.';
     if (AUTHOR.some((a) => rel.startsWith(a))) return AUTHOR_WHY;
     if (SECRET.test(rel)) return 'No secrets or key files.';

@@ -72,7 +72,7 @@ function main([cmd, id, ...rest]) {
       if (!treeClean()) die('commit your work first: the tree is not clean');
       if (!verifiedHead()) die('run autopilot/verify.sh on the committed tree first');
       if (!existsSync(join(ROOT, `autopilot/evidence/${id}.md`))) die(`write autopilot/evidence/${id}.md first`);
-      set(id, { status: 'review' }); break;
+      set(id, { status: 'review', submitted: git('rev-parse', 'HEAD') }); break;
     case 'block':
       if (role === 'verifier' || role === 'precheck') die('the verifier gives a verdict: pass or fail');
       if (text.length < 20) die('say what is needed, from whom, and what you tried');
@@ -84,6 +84,12 @@ function main([cmd, id, ...rest]) {
       if (get(id).status !== 'review') die(`${id} is not waiting for a check`);
       // An agy pre-check pass only lets the task through to the Claude verifier, for this exact tree.
       if (role === 'precheck') { set(id, { prechecked: headTree(), precheckNotes: text }); console.log(`${id}: pre-check passed, a Claude verifier checks it next`); return; }
+      // The verifier may fix Markdown text before passing (DECISIONS #44), nothing else.
+      if (role === 'verifier' && get(id).submitted) {
+        const changed = git('diff', '--name-only', `${get(id).submitted}..HEAD`).split('\n').filter(Boolean);
+        const other = changed.filter((f) => !f.endsWith('.md'));
+        if (other.length) die(`as the verifier you may change Markdown only; your commits also change: ${other.join(', ')}. Revert those with a new commit, or fail the task.`);
+      }
       set(id, { status: 'done', notes: text }); break;
     case 'fail':
       if (process.env.AUTOPILOT === '1' && role !== 'verifier' && role !== 'precheck') die('only the verifier can fail a task');
