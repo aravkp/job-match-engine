@@ -282,3 +282,35 @@ Order: complete steps 1–7 in order once Phase 1 ingestion is verified locally.
   ```
 - **Risk:** High if the encryption key is lost or `pg_dump` major version does not match Postgres 17: an untested backup is not a backup, and losing `BACKUP_ENCRYPTION_KEY` makes every archive unrecoverable. Store `BACKUP_ENCRYPTION_KEY` in a password manager off the VM.
 - **Rollback:** `docker rm -f jm-restore-drill` cleans up the drill container; remove the cron line and delete test objects from the bucket if aborting.
+
+---
+
+## Phase 3 (T16): Eval v0 queries, frozen corpus snapshot, and blind pooling
+
+Order: follow `docs/EVAL.md` strictly (1. write queries -> 2. freeze snapshot -> 3. build pools -> 4. label blind). Never look at search results before writing `eval/queries.yaml`.
+
+### 1. Write `eval/queries.yaml` by hand (20 dev, 20 test)
+- **What:** Copy [eval/queries.example.yaml](file:///Users/aravkapoor/job-match-engine-autopilot/eval/queries.example.yaml) as a template and write your 40 v0 queries (about half synthetic `persona`, a third `adhoc`, the rest `hard` traps) into `eval/queries.yaml` before inspecting any search output. Never use real resumes.
+- **Exact file:** `eval/queries.yaml` (committed to the repo once written).
+- **Risk:** Low. Writing queries after seeing results introduces pooling/selection bias (`docs/EVAL.md`).
+- **Rollback:** Edit or `git checkout -- eval/queries.yaml` before freezing/pooling.
+
+### 2. Freeze the live corpus with `jobmatch eval snapshot` and upload to the private corpus repo
+- **What:** Once ingestion has reached target scale (15k–30k postings) and `eval/queries.yaml` is written, export all active canonical postings to `eval/private/corpus.parquet` and `eval/snapshot_manifest.json`, then upload `eval/private/corpus.parquet` as a release asset in your private corpus repository (`EVAL_DATA_TOKEN` for CI) and commit only `eval/snapshot_manifest.json`.
+- **Exact commands:**
+  ```sh
+  uv run jobmatch eval snapshot
+  # Verify manifest contains no posting text, then commit eval/snapshot_manifest.json (never eval/private/).
+  # Upload eval/private/corpus.parquet to your private eval-data repo release.
+  ```
+- **Risk:** Medium if `eval/private/` were ever force-added (`git ls-files` and `verify.sh` block `.parquet` and `eval/private/`).
+- **Rollback:** Delete `eval/private/corpus.parquet` and `git checkout -- eval/snapshot_manifest.json`.
+
+### 3. Build the blind labelling pool with `jobmatch eval pool`
+- **What:** Build `eval/private/pool.jsonl` from the frozen snapshot inside an isolated temporary Postgres database (`DATABASE_URL` is used only as the server host to create/drop `jm_eval_*`; the live database is never read).
+- **Exact command:**
+  ```sh
+  uv run jobmatch eval pool --seed 42
+  ```
+- **Risk:** Low. Creates and drops a temporary database `jm_eval_*`; fails safely if `eval/queries.yaml` is missing or the Parquet SHA-256 differs from `eval/snapshot_manifest.json`.
+- **Rollback:** `rm -f eval/private/pool.jsonl`.
