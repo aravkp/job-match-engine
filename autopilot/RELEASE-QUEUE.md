@@ -316,14 +316,17 @@ Order: follow `docs/EVAL.md` strictly (1. write queries -> 2. freeze snapshot ->
 - **Rollback:** `rm -f eval/private/pool.jsonl`.
 
 ### 4. Label blind pairs and run the 10-day blind 10% regrade (T17)
-- **What:** Run the Streamlit labelling app locally on port 8501 against your frozen snapshot and blind pool to grade pairs (keys `0`–`3`) into `eval/qrels.csv`, then after at least 10 days switch to Regrade mode (`--mode regrade`) to blindly regrade a random 10% as round 2 (`docs/LABELLING.md`). Also preview on smoke data locally (`port 8501`) if desired, since unattended Playwright navigation to `localhost:8501` was blocked by tool permissions.
+- **What:** Run the Streamlit labelling app locally on `localhost:8501` (with `.streamlit/config.toml` and explicit `--server.address localhost --browser.gatherUsageStats false` so it never binds all interfaces or sends usage stats) against your frozen snapshot and blind pool to grade pairs (keys `0`–`3`) into `eval/qrels.csv`, then after at least 10 days switch to Regrade mode (`--mode regrade`) to blindly regrade a fixed random 10% as round 2 (`docs/LABELLING.md`).
 - **Exact commands:**
   ```sh
-  # Round 1 labelling (defaults: eval/queries.yaml, eval/private/pool.jsonl, eval/private/corpus.parquet, eval/qrels.csv)
-  uv run streamlit run eval/label_app.py --server.port 8501
+  # Ensure the label dependency group is installed (also included in CI and make check)
+  uv sync --locked --group label
 
-  # Round 2 blind 10% regrade (after >= 10 days)
-  uv run streamlit run eval/label_app.py --server.port 8501 -- --mode regrade
+  # Round 1 labelling (defaults: eval/queries.yaml, eval/private/pool.jsonl, eval/private/corpus.parquet, eval/qrels.csv)
+  uv run --group label streamlit run eval/label_app.py --server.port 8501 --server.address localhost --browser.gatherUsageStats false
+
+  # Round 2 blind 10% regrade (after >= 10 days; fixed sample persists in eval/private/regrade_sample.json across restarts)
+  uv run --group label streamlit run eval/label_app.py --server.port 8501 --server.address localhost --browser.gatherUsageStats false -- --mode regrade
   ```
-- **Risk:** Low. Appends rows to `eval/qrels.csv` and session metadata to `eval/private/label_sessions.jsonl`; resumes interrupted queries automatically.
-- **Rollback:** `git checkout -- eval/qrels.csv` (or remove uncommitted lines from `eval/qrels.csv`).
+- **Risk:** Low. Appends rows to `eval/qrels.csv`, session metadata to `eval/private/label_sessions.jsonl`, and the fixed round-2 sample manifest to `eval/private/regrade_sample.json`; resumes both interrupted round-1 queries and round-2 regrades automatically.
+- **Rollback:** Back up `eval/qrels.csv` first (`cp eval/qrels.csv /tmp/qrels.csv.bak`), then inspect and delete only the bad rows from `eval/qrels.csv` (never run `git checkout -- eval/qrels.csv`, which discards all uncommitted labels and fails when untracked). Delete `eval/private/regrade_sample.json` only if intentionally resetting an unstarted round-2 sample.
