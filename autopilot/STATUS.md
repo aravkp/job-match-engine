@@ -1,6 +1,6 @@
 # Autopilot status
 
-Updated 16/12/2026, 1:08:41 pm. 12 of 31 done, 0 blocked.
+Updated 20/12/2026, 4:13:13 pm. 13 of 31 done, 0 blocked.
 
 | Task | Phase | What | Status | Notes |
 |---|---|---|---|---|
@@ -15,7 +15,7 @@ Updated 16/12/2026, 1:08:41 pm. 12 of 31 done, 0 blocked.
 | T09 | 1 Ingestion | ONNX embedder with pinned model files | done | Final check at 363fbce. verify.sh green (601 passed); pinned file SHA-256s on disk match config; all real-model tests ran here, and in a git-archive copy without models/ all 6 skip with a reason. Own end-to-end run on throwaway Postgres: 37 postings (script tag, injection text, C++/C#/.NET, Hindi/Ja |
 | T10 | 1 Ingestion | Deduplication with MinHash and embedding check | done | Final check on 5630c6a. I ran autopilot/verify.sh myself: lint, mypy on 79 files, alembic up/down/up, 616 tests passed, hard-rule script clean. tests/test_dedup.py: 15 passed on a throwaway Postgres. Acceptance 1: the merge test uses near-identical text (one word differs) at Examplecorp and 'Example |
 | T11 | 1 Ingestion | Ingest command, boards check, dev seed, and Phase 1 report | done | Final check at 47d95fe. verify.sh green (629 tests). On a throwaway Postgres, with my own fixtures through 'jobmatch ingest --fixtures' and the real worker: identical rerun inserted/changed/queued 0; both earlier bugs fixed (expire -> purge at 15d -> reappear unchanged -> re-embedded; workplaceType  |
-| T12 | 2 Search | Search core: full-text and vector retrieval, filters, RRF fusion, the search service and reasons | todo |  |
+| T12 | 2 Search | Search core: full-text and vector retrieval, filters, RRF fusion, the search service and reasons | done | Ran verify.sh myself: ruff, mypy (103 files), migrations up/down/up, 654 passed. Ran each tests/test_search_*.py file against a throwaway Postgres. Read the diff. fulltext: OR-joined norm_tech lexemes through quote_literal::tsquery, lexeme_df pruning that falls back to the rarest term. vector: SET L |
 | T13 | 2 Search | API service: keys, auth, errors, health, search and admin | todo |  |
 | T14 | 2 Search | Web pages: sign-up, search, job card and job page | todo |  |
 | T15 | 2 Search | Dockerfile, Caddy, backup and restore, query plans, and Phase 2 report | todo |  |
