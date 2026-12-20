@@ -372,6 +372,16 @@ class DedupConfig(BaseModel):
     seed: int = Field(default=1)
 
 
+class ApiConfig(BaseModel):
+    """HTTP API per-key rate limiting and readiness thresholds."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    rate_limit_requests: int = Field(default=60, gt=0)
+    rate_limit_window_seconds: float = Field(default=60.0, gt=0.0)
+    readyz_max_ingest_age_hours: float = Field(default=48.0, gt=0.0)
+
+
 class LimitsConfig(BaseModel):
     """Typed representation of config/limits.yaml."""
 
@@ -385,6 +395,7 @@ class LimitsConfig(BaseModel):
     queue: QueueConfig = Field(default_factory=QueueConfig)
     embedding: EmbeddingConfig
     dedup: DedupConfig = Field(default_factory=DedupConfig)
+    api: ApiConfig = Field(default_factory=ApiConfig)
 
 
 class Settings(BaseSettings):
