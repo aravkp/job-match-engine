@@ -1,4 +1,12 @@
-.PHONY: up down migrate models test check eval eval-test eval-llm bench ingest
+.PHONY: up down migrate models test check eval eval-smoke eval-test eval-llm bench ingest
+
+QUERIES ?= eval/queries.yaml
+QRELS ?= eval/qrels.csv
+SNAPSHOT ?= eval/private/corpus.parquet
+MANIFEST ?= eval/snapshot_manifest.json
+EVAL_OUT ?= eval/results/retrieval_dev.json
+EVAL_TEST_OUT ?= eval/results/retrieval_test.json
+TEST_RUNS_LOG ?= eval/results/test_runs.jsonl
 
 up:
 	docker compose up -d db
@@ -24,6 +32,19 @@ check:
 	uv run --group label mypy src tests
 	uv run --group label pytest
 
-eval eval-test eval-llm bench:
+eval:
+	uv run --group label python -m eval.report --split dev --queries "$(QUERIES)" --qrels "$(QRELS)" --snapshot "$(SNAPSHOT)" --manifest "$(MANIFEST)" --out "$(EVAL_OUT)"
+
+eval-smoke:
+	uv run --group label python -m eval.report --smoke $(if $(SMOKE_OUT),--out "$(SMOKE_OUT)",)
+
+eval-test:
+	@if [ -z "$$(printf '%s' "$(REASON)" | tr -d '[:space:]')" ]; then \
+		echo 'Error: REASON is required for `make eval-test` (e.g. make eval-test REASON="Phase 3 milestone")' >&2; \
+		exit 2; \
+	fi
+	uv run --group label python -m eval.report --split test --reason "$(REASON)" --queries "$(QUERIES)" --qrels "$(QRELS)" --snapshot "$(SNAPSHOT)" --manifest "$(MANIFEST)" --out "$(EVAL_TEST_OUT)" --test-runs-log "$(TEST_RUNS_LOG)"
+
+eval-llm bench:
 	@echo "not built yet (see autopilot/tasks.json)"
 	@exit 2
