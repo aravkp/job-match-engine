@@ -472,3 +472,46 @@ Order: complete steps 1–4 in order after Phase 3 (`eval/queries.yaml`, `eval/s
      ```
 - **Risk:** Low. The test branch is never merged into `main`.
 - **Rollback:** `gh pr close test/deliberate-ci-gate-failure --delete-branch`; `git checkout -- README.md`.
+
+---
+
+## Phase 5 (T22–T23): Extraction labelling, `make eval-llm`, enabling winning LLM fields, and real-corpus filter eval
+
+Order: complete after Phase 1–3 (`config/fx.yaml`, `config/boards.yaml` with `hn`, frozen corpus snapshot `eval/private/corpus.parquet` + `eval/snapshot_manifest.json`) and after setting `GEMINI_API_KEY` locally. Never commit `eval/private/` or posting text.
+
+### 1. Hand-label 80–150 postings in extraction mode (`eval/labels/extraction.jsonl`)
+- **What:** Stratify a sample of 80–150 postings from the frozen corpus by source (giving extra weight to Hacker News `"Who is hiring"` comments per `docs/EVAL.md`), and label original posting text only via Streamlit extraction mode into `eval/labels/extraction.jsonl`.
+- **Exact commands:**
+  ```sh
+  uv sync --locked --group label
+  uv run --group label streamlit run eval/label_app.py \
+    --server.port 8501 --server.address localhost --browser.gatherUsageStats false \
+    -- --mode extraction --extraction-labels eval/labels/extraction.jsonl
+  # Inspect eval/labels/extraction.jsonl (contains posting_id, label fields, timestamps, grader — never posting text), then commit it:
+  git add eval/labels/extraction.jsonl
+  git commit -m "Add hand-labelled extraction evaluation set"
+  ```
+- **Risk:** Low (`eval/labels/extraction.jsonl` stores only structured ground-truth fields and `posting_id`/`content_hash`, no posting text).
+- **Rollback:** Restore or edit `eval/labels/extraction.jsonl` (or `git checkout -- eval/labels/extraction.jsonl` if committed).
+
+### 2. Fill `config/fx.yaml` and run `make eval-llm` (extraction eval: rules vs 1/req vs 8/req)
+- **What:** Populate real static FX rates in `config/fx.yaml` (recording `as_of` and `source`), set `GEMINI_API_KEY` and `DATABASE_URL` in `.env`, run `make eval-llm` to run `gemini-3.5-flash-lite` at batch size 1 (`p1-batch1`) and batch size 8 (`p1`) with responses cached in Postgres `llm_cache`, and inspect `eval/results/extraction.json`. Subsequent cache-only re-runs work with `make eval-llm CACHE_ONLY=1` at 0 API requests.
+- **Exact commands:**
+  ```sh
+  # With GEMINI_API_KEY and DATABASE_URL in .env:
+  make eval-llm
+  # Re-run from cache only (0 requests):
+  make eval-llm CACHE_ONLY=1
+  ```
+- **Risk:** Medium on free-tier RPD (up to ~150 + ~19 = ~169 requests if uncached on 150 postings; cached on `(model, prompt_version, schema, content_hash)` so re-runs cost 0).
+- **Rollback:** `rm -f eval/results/extraction.json` (or `git checkout -- eval/results/extraction.json`).
+
+### 3. Switch on only the `extraction.llm_fields_enabled` fields that beat rules, and re-run `make eval` for the filter eval table
+- **What:** Compare per-field F1 (and invented-values counts) in `eval/results/extraction.json`. In `config/limits.yaml` under `extraction.llm_fields_enabled`, switch to `true` only the fields whose measured F1 beats the rules extractor (if `batch_size=8` loses material F1 vs `batch_size=1`, lower `extraction.batch_size` and record in `docs/DECISIONS.md`). Then run `make eval` (dev split) to populate the real-corpus `Hard-constraint filter eval` table (`No filter`, `Rules filters`, `LLM filters`) in `eval/results/retrieval_dev.json`, and update `README.md`.
+- **Exact commands:**
+  ```sh
+  # Edit config/limits.yaml -> extraction.llm_fields_enabled for winning fields only
+  make eval
+  ```
+- **Risk:** Low (`rules` values remain the fallback whenever LLM quota is spent or key is absent; `config/limits.yaml` changes are reversible).
+- **Rollback:** Set `extraction.llm_fields_enabled` flags back to `false` in `config/limits.yaml` and re-run `make eval`.
