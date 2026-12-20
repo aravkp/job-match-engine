@@ -69,6 +69,16 @@ def test_dockerfile_multistage_python_version_no_torch_and_non_root() -> None:
     assert final_user not in {"root", "0", "0:0"}, f"Final USER must be non-root, got {final_user!r}"
     assert any(("useradd" in line or "adduser" in line) and final_user in line for line in lines)
 
+    # Verify bench/explain/capture.py is included in the image with non-root ownership.
+    assert any("bench/explain/capture.py" in line for line in lines)
+    assert any(f"--chown={final_user}:{final_user}" in line and "/app/bench" in line for line in lines)
+    dockerignore_lines = [
+        line.strip()
+        for line in (PROJECT_ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert "!bench/explain/capture.py" in dockerignore_lines
+
 
 def test_caddyfile_and_compose_wiring() -> None:
     assert CADDYFILE_PATH.is_file(), "Caddyfile must exist"

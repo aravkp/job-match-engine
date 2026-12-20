@@ -223,7 +223,8 @@ Order: complete steps 1–7 in order once Phase 1 ingestion is verified locally.
   curl -fsS "https://${JOBMATCH_HOSTNAME}/readyz"
 
   # After initial real ingest + worker drain, capture real-data EXPLAIN plans on the server:
-  # docker compose exec -T api python bench/explain/capture.py
+  # docker compose exec -T api python bench/explain/capture.py --out-dir /tmp/explain
+  # docker compose cp api:/tmp/explain/. bench/explain/
   ```
 - **Risk:** Medium. If `JOBMATCH_HOSTNAME` DNS has not propagated yet, Caddy's ACME certificate issuance fails and rate-limits after repeated retries; test `dig +short` first. Never commit `.env` or `config/boards.yaml`.
 - **Rollback:** `docker compose --profile prod down` stops all containers cleanly while preserving `pgdata` and `caddy_data` volumes; revert to a previous git commit and re-run `docker compose --profile prod up -d --build` if an image change breaks.
@@ -268,7 +269,7 @@ Order: complete steps 1–7 in order once Phase 1 ingestion is verified locally.
   # 4. First restore drill into a throwaway Postgres container (verify counts & search):
   docker run -d --name jm-restore-drill -e POSTGRES_PASSWORD=drill -p 127.0.0.1:55432:5432 pgvector/pgvector:1.0.0-pg17
   until pg_isready -h 127.0.0.1 -p 55432 -U postgres; do sleep 1; done
-  createdb -h 127.0.0.1 -p 55432 -U postgres jobmatch
+  psql "postgresql://postgres:drill@127.0.0.1:55432/postgres" -c "CREATE DATABASE jobmatch;"
   TARGET_DATABASE_URL="postgresql://postgres:drill@127.0.0.1:55432/jobmatch" ./scripts/restore.sh
   psql "postgresql://postgres:drill@127.0.0.1:55432/jobmatch" -c "SELECT count(*) FROM postings; SELECT count(*) FROM posting_embeddings;"
   docker rm -f jm-restore-drill

@@ -15,7 +15,12 @@ config/boards.yaml
 models/
 data/
 eval/
-bench/
+bench/*
+!bench/__init__.py
+!bench/explain/
+bench/explain/*
+!bench/explain/__init__.py
+!bench/explain/capture.py
 reference/
 tests/
 docs/

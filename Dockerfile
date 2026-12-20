@@ -18,6 +18,9 @@ COPY src ./src
 COPY config ./config
 COPY alembic.ini ./
 COPY db ./db
+COPY bench/__init__.py ./bench/__init__.py
+COPY bench/explain/__init__.py ./bench/explain/__init__.py
+COPY bench/explain/capture.py ./bench/explain/capture.py
 
 RUN uv sync --locked --no-dev \
     && /app/.venv/bin/jobmatch models fetch
@@ -40,6 +43,7 @@ COPY --from=builder --chown=jobmatch:jobmatch /app/config /app/config
 COPY --from=builder --chown=jobmatch:jobmatch /app/models /app/models
 COPY --from=builder --chown=jobmatch:jobmatch /app/alembic.ini /app/alembic.ini
 COPY --from=builder --chown=jobmatch:jobmatch /app/db /app/db
+COPY --from=builder --chown=jobmatch:jobmatch /app/bench /app/bench
 COPY --from=builder --chown=jobmatch:jobmatch /app/pyproject.toml /app/pyproject.toml
 
 USER jobmatch
