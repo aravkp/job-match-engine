@@ -384,6 +384,34 @@ def fail_job(
     )
 
 
+def defer_job(
+    conn: Connection[TupleRow],
+    job_id: int,
+    *,
+    run_after: datetime,
+    worker: str | None = None,
+    last_error: str | None = None,
+) -> bool:
+    """Requeue a claimed running job for later execution without burning an attempt (e.g. quota wait)."""
+    if job_id <= 0:
+        raise ValueError("job_id must be > 0")
+    cleaned_worker = worker.strip() if worker is not None else None
+    if cleaned_worker == "":
+        raise ValueError("worker must not be blank when provided")
+    cleaned_error = format_job_error(last_error) if last_error is not None else None
+
+    row = conn.execute(
+        get_query("defer_job", "queue.sql"),
+        {
+            "job_id": job_id,
+            "worker": cleaned_worker,
+            "run_after": ensure_utc(run_after),
+            "last_error": cleaned_error,
+        },
+    ).fetchone()
+    return row is not None
+
+
 def release_job(
     conn: Connection[TupleRow],
     job_id: int,

@@ -265,6 +265,26 @@ class ManagedLLMClient:
         return self._gemini_tier
 
     @property
+    def cache(self) -> LlmCache | None:
+        """Return the Postgres-backed LlmCache when configured, else None."""
+        return self._cache
+
+    @property
+    def quota_manager(self) -> QuotaManager | None:
+        """Return the Postgres-backed QuotaManager when configured, else None."""
+        return self._quota
+
+    @property
+    def db(self) -> DbTarget | None:
+        """Return the backing database pool/connection when configured, else None."""
+        return self._db
+
+    @property
+    def clock(self) -> Callable[[], datetime] | None:
+        """Return the injected clock callable when configured, else None."""
+        return self._clock
+
+    @property
     def status(self) -> ClientAvailability:
         """Return 'available' or 'unavailable'."""
         raise NotImplementedError

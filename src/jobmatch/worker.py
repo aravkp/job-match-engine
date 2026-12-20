@@ -19,8 +19,11 @@ from psycopg_pool import ConnectionPool
 from jobmatch.config import QueueConfig, load_config, load_limits
 from jobmatch.db.pool import create_pool
 from jobmatch.embed.handler import make_embed_handler
+from jobmatch.extraction.batching import make_extract_batch_handler
 from jobmatch.extraction.merge import make_extract_handler
 from jobmatch.ingest.dedup import make_dedup_handler
+from jobmatch.llm.base import LLMClient
+from jobmatch.llm.gemini import build_llm_client
 from jobmatch.logging import configure_logging, log_event, request_id_context
 from jobmatch.queue.jobs import (
     ClaimedJob,
@@ -38,6 +41,10 @@ from jobmatch.queue.schedule import DailyScheduler, trigger_ingest
 
 DEFAULT_JOB_KINDS: tuple[str, ...] = ("extract", "embed", "dedup")
 JobHandler = Callable[[Connection[TupleRow], ClaimedJob], None]
+BatchJobHandler = Callable[
+    [ConnectionPool[Connection[TupleRow]], Sequence[ClaimedJob], str, Clock | None],
+    int,
+]
 _SignalHandler = Callable[[int, FrameType | None], object] | int | None
 
 
@@ -59,6 +66,7 @@ class HandlerRegistry:
 
     def __init__(self) -> None:
         self._handlers: dict[str, JobHandler] = {}
+        self._batch_handlers: dict[str, BatchJobHandler] = {}
 
     def register(self, kind: str, handler: JobHandler, *, replace: bool = False) -> None:
         """Register a handler for a normalized job kind."""
@@ -68,6 +76,17 @@ class HandlerRegistry:
         if normalized in self._handlers and not replace:
             raise ValueError(f"Handler for job kind '{normalized}' is already registered")
         self._handlers[normalized] = handler
+        if replace:
+            self._batch_handlers.pop(normalized, None)
+
+    def register_batch(self, kind: str, handler: BatchJobHandler, *, replace: bool = False) -> None:
+        """Register a batch handler for a normalized job kind."""
+        normalized = kind.strip().lower()
+        if not normalized:
+            raise ValueError("Job kind must not be empty")
+        if normalized in self._batch_handlers and not replace:
+            raise ValueError(f"Batch handler for job kind '{normalized}' is already registered")
+        self._batch_handlers[normalized] = handler
 
     def get(self, kind: str) -> JobHandler:
         """Return the handler for `kind`, or raise UnknownJobKindError."""
@@ -76,25 +95,38 @@ class HandlerRegistry:
             raise UnknownJobKindError(f"No handler registered for job kind '{normalized}'")
         return self._handlers[normalized]
 
+    def get_batch(self, kind: str) -> BatchJobHandler | None:
+        """Return the batch handler for `kind`, if one is registered."""
+        return self._batch_handlers.get(kind.strip().lower())
+
     def kinds(self) -> tuple[str, ...]:
         """Return registered job kinds in sorted order."""
-        return tuple(sorted(self._handlers))
+        return tuple(sorted(set(self._handlers) | set(self._batch_handlers)))
 
     def __contains__(self, kind: str) -> bool:
-        return kind.strip().lower() in self._handlers
+        normalized = kind.strip().lower()
+        return normalized in self._handlers or normalized in self._batch_handlers
 
     def copy(self) -> HandlerRegistry:
         """Return a shallow copy of this handler registry."""
         cloned = HandlerRegistry()
         for kind, handler in self._handlers.items():
             cloned.register(kind, handler)
+        for kind, batch_handler in self._batch_handlers.items():
+            cloned.register_batch(kind, batch_handler)
         return cloned
 
 
-def create_default_handler_registry() -> HandlerRegistry:
-    """Create a HandlerRegistry with extract, embed, and dedup handlers."""
+def create_default_handler_registry(
+    *,
+    llm_client: LLMClient | None = None,
+    pool: ConnectionPool[Connection[TupleRow]] | None = None,
+) -> HandlerRegistry:
+    """Create a HandlerRegistry with extract (batched when LLM is available), embed, and dedup handlers."""
     registry = HandlerRegistry()
+    active_llm = build_llm_client(db=pool) if llm_client is None else llm_client
     registry.register("extract", make_extract_handler())
+    registry.register_batch("extract", make_extract_batch_handler(llm_client=active_llm))
     registry.register("embed", make_embed_handler())
     registry.register("dedup", make_dedup_handler())
     return registry
@@ -131,7 +163,7 @@ class Worker:
     ) -> None:
         limits = load_limits()
         self._pool = pool
-        self._registry = create_default_handler_registry() if registry is None else registry
+        self._registry = create_default_handler_registry(pool=pool) if registry is None else registry
         self._worker_id = _default_worker_id() if worker_id is None else worker_id.strip()
         if not self._worker_id:
             raise ValueError("worker_id must not be empty")
@@ -251,6 +283,16 @@ class Worker:
                 continue
 
             remaining_ids = [job.id for job in claimed]
+            batch_handler = self._registry.get_batch(kind)
+            if batch_handler is not None:
+                try:
+                    with request_id_context():
+                        processed += batch_handler(self._pool, claimed, self._worker_id, self._injected_clock)
+                except Exception:
+                    self._release_remaining(remaining_ids)
+                    raise
+                continue
+
             try:
                 for job in claimed:
                     if self._stop_event.is_set():
@@ -421,7 +463,7 @@ def main() -> None:
         scheduler = DailyScheduler(cfg.limits.ingest.daily_cron_utc)
         worker = Worker(
             pool,
-            registry=create_default_handler_registry(),
+            registry=create_default_handler_registry(pool=pool),
             queue_config=cfg.limits.queue,
             scheduler=scheduler,
             ingest_runner=lambda: trigger_ingest(pool, ingest_config=cfg.limits.ingest, only_if=scheduler.is_due),

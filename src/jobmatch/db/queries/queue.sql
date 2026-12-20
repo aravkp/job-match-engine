@@ -96,6 +96,19 @@ WHERE id = %(job_id)s
   AND (%(worker)s::text IS NULL OR locked_by = %(worker)s)
 RETURNING id, status, attempts, run_after;
 
+-- name: defer_job
+UPDATE jobs
+SET status = 'queued',
+    run_after = %(run_after)s::timestamptz,
+    locked_at = NULL,
+    locked_by = NULL,
+    attempts = GREATEST(attempts - 1, 0),
+    last_error = %(last_error)s
+WHERE id = %(job_id)s
+  AND status = 'running'
+  AND (%(worker)s::text IS NULL OR locked_by = %(worker)s)
+RETURNING id, status, attempts, run_after;
+
 -- name: dead_letter_job
 UPDATE jobs
 SET status = 'dead',

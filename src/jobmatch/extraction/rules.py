@@ -1371,6 +1371,50 @@ def _to_annual_inr(
     return True, int(round(annual_inr))
 
 
+def convert_salary_bounds_to_inr(
+    raw_min: float | None,
+    raw_max: float | None,
+    *,
+    currency: str | None,
+    period: str | None,
+    original_text: str | None = None,
+    fx: FxConfig | None = None,
+    extraction_config: ExtractionConfig | None = None,
+) -> SalaryExtraction:
+    """Convert raw salary bounds, currency, and period to annual INR with plausibility checks."""
+    norm_currency = currency.strip().upper() if isinstance(currency, str) and currency.strip() else None
+    norm_period = period.strip().lower() if isinstance(period, str) and period.strip() else None
+    clean_original = original_text.strip() if isinstance(original_text, str) and original_text.strip() else None
+
+    if raw_min is None and raw_max is None:
+        return SalaryExtraction(original_text=clean_original, currency=norm_currency, period=norm_period)
+    if (
+        (raw_min is not None and (not math.isfinite(raw_min) or raw_min < 0))
+        or (raw_max is not None and (not math.isfinite(raw_max) or raw_max < 0))
+        or (raw_min is not None and raw_max is not None and raw_min > raw_max)
+    ):
+        return SalaryExtraction(original_text=clean_original)
+
+    active_fx = load_fx() if fx is None else fx
+    config = _default_extraction_config() if extraction_config is None else extraction_config
+    if norm_currency is None or norm_period is None or norm_period not in active_fx.periods:
+        return SalaryExtraction(original_text=clean_original, currency=norm_currency, period=norm_period)
+
+    ok_min, min_inr = _to_annual_inr(raw_min, period=norm_period, currency=norm_currency, fx=active_fx, config=config)
+    ok_max, max_inr = _to_annual_inr(raw_max, period=norm_period, currency=norm_currency, fx=active_fx, config=config)
+    if not (ok_min and ok_max):
+        return SalaryExtraction(original_text=clean_original, currency=norm_currency, period=norm_period)
+    return SalaryExtraction(
+        min_inr=min_inr,
+        max_inr=max_inr,
+        original_text=clean_original,
+        currency=norm_currency,
+        period=norm_period,
+        raw_min=raw_min,
+        raw_max=raw_max,
+    )
+
+
 def extract_salary(
     pay: str | None,
     *,
@@ -1399,23 +1443,14 @@ def extract_salary(
     raw_min = min(mins) if len(mins) == len(parsed) else None
     raw_max = max(part.raw_max for part in parsed)
 
-    active_fx = load_fx() if fx is None else fx
-    config = _default_extraction_config() if extraction_config is None else extraction_config
-    if currency is None or period is None or period not in active_fx.periods:
-        return SalaryExtraction(original_text=original, currency=currency, period=period)
-
-    ok_min, min_inr = _to_annual_inr(raw_min, period=period, currency=currency, fx=active_fx, config=config)
-    ok_max, max_inr = _to_annual_inr(raw_max, period=period, currency=currency, fx=active_fx, config=config)
-    if not (ok_min and ok_max):
-        return SalaryExtraction(original_text=original, currency=currency, period=period)
-    return SalaryExtraction(
-        min_inr=min_inr,
-        max_inr=max_inr,
-        original_text=original,
+    return convert_salary_bounds_to_inr(
+        raw_min,
+        raw_max,
         currency=currency,
         period=period,
-        raw_min=raw_min,
-        raw_max=raw_max,
+        original_text=original,
+        fx=fx,
+        extraction_config=extraction_config,
     )
 
 

@@ -264,27 +264,102 @@ def _as_source_kind(value: object) -> SourceKind | None:
     return None
 
 
+def load_posting_extraction(
+    conn: Connection[TupleRow],
+    *,
+    posting_id: int,
+    extractor: str,
+    content_hash: bytes,
+) -> ExtractedFields | None:
+    """Load one saved extraction row from posting_extractions, or return None."""
+    row = conn.execute(
+        get_query("get_posting_extraction", "extraction.sql"),
+        {
+            "posting_id": posting_id,
+            "extractor": extractor,
+            "content_hash": content_hash,
+        },
+    ).fetchone()
+    if row is None:
+        return None
+    raw_fields = row[3]
+    if isinstance(raw_fields, str):
+        raw_fields = json.loads(raw_fields)
+    return ExtractedFields.model_validate(raw_fields)
+
+
 def _load_source_posting_hints(
     conn: Connection[TupleRow],
     *,
     posting_id: int,
     content_hash: bytes,
 ) -> tuple[RemoteType | None, str | None]:
+    saved = load_posting_extraction(
+        conn,
+        posting_id=posting_id,
+        extractor=SOURCE_EXTRACTOR_NAME,
+        content_hash=content_hash,
+    )
+    if saved is None:
+        return None, None
+    return saved.remote_type, saved.salary_text
+
+
+def load_posting_for_extraction(
+    conn: Connection[TupleRow],
+    *,
+    posting_id: int,
+) -> NormalizedPosting:
+    """Load a NormalizedPosting (with stored source hints) for extraction by posting_id."""
     row = conn.execute(
-        get_query("get_posting_extraction", "extraction.sql"),
-        {
-            "posting_id": posting_id,
-            "extractor": SOURCE_EXTRACTOR_NAME,
-            "content_hash": content_hash,
-        },
+        get_query("get_posting_for_extraction", "maintenance.sql"),
+        {"posting_id": posting_id},
     ).fetchone()
     if row is None:
-        return None, None
-    raw_fields = row[3]
-    if isinstance(raw_fields, str):
-        raw_fields = json.loads(raw_fields)
-    saved = ExtractedFields.model_validate(raw_fields)
-    return saved.remote_type, saved.salary_text
+        raise KeyError(f"Posting {posting_id} not found")
+
+    (
+        _pid,
+        external_id,
+        url,
+        apply_url,
+        title,
+        company,
+        company_norm,
+        location_raw,
+        description,
+        posted_at,
+        content_hash,
+        _merged_remote_type,
+        raw_source_kind,
+    ) = row
+
+    effective_posted_at: datetime | None = None
+    if isinstance(posted_at, datetime):
+        effective_posted_at = posted_at.replace(tzinfo=UTC) if posted_at.tzinfo is None else posted_at.astimezone(UTC)
+
+    content_hash_bytes = bytes(content_hash)
+    source_remote_type, source_pay = _load_source_posting_hints(
+        conn,
+        posting_id=posting_id,
+        content_hash=content_hash_bytes,
+    )
+
+    return NormalizedPosting(
+        external_id=str(external_id),
+        url=str(url),
+        apply_url=str(apply_url) if apply_url is not None else None,
+        title=str(title),
+        company=str(company),
+        company_norm=str(company_norm),
+        location_raw=str(location_raw) if location_raw is not None else None,
+        description=str(description),
+        pay=source_pay,
+        posted_at=effective_posted_at,
+        source_kind=_as_source_kind(raw_source_kind),
+        remote_type=source_remote_type,
+        content_hash=content_hash_bytes,
+    )
 
 
 def make_extract_handler(
@@ -296,57 +371,7 @@ def make_extract_handler(
 
     def _handle(conn: Connection[TupleRow], job: ClaimedJob) -> None:
         posting_id = _extract_posting_id(job.payload)
-        row = conn.execute(
-            get_query("get_posting_for_extraction", "maintenance.sql"),
-            {"posting_id": posting_id},
-        ).fetchone()
-        if row is None:
-            raise KeyError(f"Posting {posting_id} not found")
-
-        (
-            _pid,
-            external_id,
-            url,
-            apply_url,
-            title,
-            company,
-            company_norm,
-            location_raw,
-            description,
-            posted_at,
-            content_hash,
-            _merged_remote_type,
-            raw_source_kind,
-        ) = row
-
-        effective_posted_at: datetime | None = None
-        if isinstance(posted_at, datetime):
-            effective_posted_at = (
-                posted_at.replace(tzinfo=UTC) if posted_at.tzinfo is None else posted_at.astimezone(UTC)
-            )
-
-        content_hash_bytes = bytes(content_hash)
-        source_remote_type, source_pay = _load_source_posting_hints(
-            conn,
-            posting_id=posting_id,
-            content_hash=content_hash_bytes,
-        )
-
-        posting = NormalizedPosting(
-            external_id=str(external_id),
-            url=str(url),
-            apply_url=str(apply_url) if apply_url is not None else None,
-            title=str(title),
-            company=str(company),
-            company_norm=str(company_norm),
-            location_raw=str(location_raw) if location_raw is not None else None,
-            description=str(description),
-            pay=source_pay,
-            posted_at=effective_posted_at,
-            source_kind=_as_source_kind(raw_source_kind),
-            remote_type=source_remote_type,
-            content_hash=content_hash_bytes,
-        )
+        posting = load_posting_for_extraction(conn, posting_id=posting_id)
         active_fx = load_fx() if fx is None else fx
         active_flags = load_limits().extraction.llm_fields_enabled if llm_fields_enabled is None else llm_fields_enabled
         extract_and_persist_posting(
