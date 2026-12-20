@@ -1,0 +1,117 @@
+# SYNTHETIC smoke queries for harness testing only. Never copy into eval/.
+# Grades in qrels.csv come strictly from how generate.py constructed each posting.
+- id: sq_p01
+  kind: persona
+  split: dev
+  profile:
+    skills:
+    - python
+    - pytorch
+    - sql
+    years_experience: 0
+    seniority:
+    - entry
+    - intern
+    locations:
+      countries:
+      - IN
+      cities:
+      - Bengaluru
+      remote_ok: true
+    min_salary_inr: 800000
+    apply_from: IN
+  intent: 'SYNTHETIC: First ML engineering job in India or remote after a CS degree'
+  notes: 'SYNTHETIC: Remote-US-only postings are grade 0.'
+- id: sq_p02
+  kind: persona
+  split: dev
+  profile:
+    skills:
+    - python
+    - fastapi
+    - postgresql
+    years_experience: 2
+    seniority:
+    - entry
+    - mid
+    locations:
+      countries:
+      - IN
+      cities:
+      - Bengaluru
+      - Hyderabad
+      remote_ok: true
+    min_salary_inr: 1000000
+    target_role: backend engineer
+    apply_from: IN
+  intent: 'SYNTHETIC: Early-career Python backend engineer in India'
+  notes: 'SYNTHETIC: Java/PHP roles are marginal (grade 1).'
+- id: sq_a01
+  kind: adhoc
+  split: dev
+  query: python spark kafka data engineer
+  notes: 'SYNTHETIC: Streaming ETL data engineering roles.'
+- id: sq_a02
+  kind: adhoc
+  split: dev
+  query: typescript react frontend engineer
+  notes: 'SYNTHETIC: Modern TypeScript + React UI roles.'
+- id: sq_a03
+  kind: adhoc
+  split: dev
+  query: go rust kubernetes distributed systems
+  notes: 'SYNTHETIC: Control-plane infrastructure engineers using Go and Rust.'
+- id: sq_h01
+  kind: hard
+  split: dev
+  query: C++ engineer, not embedded
+  notes: 'SYNTHETIC: Trap query — C#/.NET and embedded firmware postings are grade
+    0.'
+- id: sq_h02
+  kind: hard
+  split: dev
+  query: C# .NET 8 microservices engineer CI/CD
+  notes: 'SYNTHETIC: Trap query — C++ systems roles are grade 0.'
+- id: sq_h03
+  kind: hard
+  split: dev
+  query: F# functional backend .NET
+  notes: 'SYNTHETIC: Tests norm_tech handling of F# and .NET.'
+- id: sq_p03
+  kind: persona
+  split: test
+  profile:
+    skills:
+    - typescript
+    - react
+    years_experience: 3
+    seniority:
+    - mid
+    - senior
+    locations:
+      countries:
+      - IN
+      cities:
+      - Pune
+      remote_ok: true
+    target_role: frontend engineer
+    apply_from: IN
+  intent: 'SYNTHETIC: Mid-level frontend engineer in India'
+  notes: 'SYNTHETIC: Held-out smoke test query.'
+- id: sq_a04
+  kind: adhoc
+  split: test
+  query: llm evaluation engineer remote
+  notes: 'SYNTHETIC: Held-out smoke test query; general QA is grade 1, US-only is
+    grade 0.'
+- id: sq_a05
+  kind: adhoc
+  split: test
+  query: fastapi postgresql search backend
+  notes: 'SYNTHETIC: Held-out smoke test query.'
+- id: sq_h04
+  kind: hard
+  split: test
+  query: embedded firmware C++ microcontroller
+  notes: 'SYNTHETIC: Held-out smoke test query; non-embedded C++ backend is grade
+    1.'
