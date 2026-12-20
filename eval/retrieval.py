@@ -33,6 +33,7 @@ from eval.pool import (  # noqa: E402
     DEFAULT_QUERIES_PATH,
     RETRIEVAL_SYSTEMS,
     Bm25Corpus,
+    DeterministicFakeReranker,
     EvalQuery,
     EvalSplit,
     QrelEntry,
@@ -59,6 +60,7 @@ from eval.stats import (  # noqa: E402
     ComparisonStats,
     compare_systems,
 )
+from jobmatch.config import load_limits  # noqa: E402
 from jobmatch.embed.onnx_encoder import TextEncoder  # noqa: E402
 from jobmatch.search.rerank import NoopReranker, Reranker  # noqa: E402
 from jobmatch.search.service import SearchMode, SearchService  # noqa: E402
@@ -151,6 +153,7 @@ class RetrievalEvalResult(BaseModel):
     n_resamples: int = Field(ge=1)
     alpha: float = Field(gt=0.0, lt=1.0)
     recall_note: str = RECALL_TABLE_NOTE
+    reranker_label: str | None = None
     systems: list[SystemEvalResult]
     comparisons: list[ComparisonStats]
 
@@ -434,11 +437,19 @@ def evaluate_on_snapshot_db(
 
     active_encoder = resolve_eval_encoder(snapshot, encoder=encoder)
     service = SearchService(encoder=active_encoder, reranker=NoopReranker())
-    rerank_service = (
-        SearchService(encoder=active_encoder, reranker=resolve_eval_reranker(snapshot, reranker=reranker))
-        if "hybrid_cross_encoder" in canonical_systems
-        else None
-    )
+    rerank_service: SearchService | None = None
+    reranker_label: str | None = None
+    if "hybrid_cross_encoder" in canonical_systems:
+        active_reranker = resolve_eval_reranker(snapshot, reranker=reranker)
+        rerank_service = SearchService(encoder=active_encoder, reranker=active_reranker)
+        if isinstance(active_reranker, DeterministicFakeReranker):
+            reranker_label = "fake lexical-overlap reranker (made-up smoke corpus, no model): tests the plumbing only"
+        elif reranker is None:
+            limits = load_limits()
+            rerank_cfg = limits.rerank
+            reranker_label = f"{rerank_cfg.name} (ONNX), top {limits.retrieval.rerank_depth}" if rerank_cfg else None
+        else:
+            reranker_label = f"injected reranker ({type(active_reranker).__name__})"
     bm25_corpus = Bm25Corpus(snapshot.postings) if "bm25" in canonical_systems else None
 
     system_results: list[SystemEvalResult] = []
@@ -540,6 +551,7 @@ def evaluate_on_snapshot_db(
         stats_seed=stats_seed,
         n_resamples=n_resamples,
         alpha=alpha,
+        reranker_label=reranker_label,
         systems=system_results,
         comparisons=comparisons,
     )

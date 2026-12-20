@@ -92,8 +92,12 @@ class _UnavailableReranker:
 def _resolve_search_reranker(runtime: AppRuntime) -> Reranker:
     try:
         return runtime.resolve_reranker()
-    except (ModelFilesMissingError, ModelIntegrityError, OSError, RuntimeError, ValueError):
-        return _UnavailableReranker()
+    except (ModelFilesMissingError, ModelIntegrityError, OSError, RuntimeError, ValueError) as exc:
+        # Remember the failure: retrying would hash and load the model on every request.
+        log_event("search.rerank.unavailable", error_type=type(exc).__name__)
+        unavailable = _UnavailableReranker()
+        runtime.reranker = unavailable
+        return unavailable
 
 
 def execute_user_search(

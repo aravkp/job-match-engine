@@ -572,7 +572,7 @@ def eval_unjudged(
     from eval.pool import (
         DEFAULT_QRELS_PATH,
         DEFAULT_QUERIES_PATH,
-        V0_SYSTEMS,
+        RETRIEVAL_SYSTEMS,
         MissingQrelsError,
         MissingQueriesError,
         PoolEntry,
@@ -606,7 +606,7 @@ def eval_unjudged(
         )
         raise typer.Exit(code=1)
 
-    target_systems = (system,) if system is not None else V0_SYSTEMS
+    target_systems = (system,) if system is not None else RETRIEVAL_SYSTEMS
     try:
         reports = compute_judged_at_10(
             server_database_url=resolved_db_url,

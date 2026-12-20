@@ -12,7 +12,7 @@ import numpy as np
 import onnxruntime as ort
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict, Field
-from tokenizers import Padding, Tokenizer, Truncation
+from tokenizers import CompiledTokenizer, Padding, Tokenizer, Truncation
 
 from jobmatch.config import RerankModelConfig, RetrievalConfig, load_limits
 from jobmatch.embed.fetch import verify_model_files
@@ -149,7 +149,7 @@ class OnnxReranker:
 
         self._clock = clock
         self._scorer = scorer
-        self._compiled_tokenizer: Tokenizer | None = None
+        self._compiled_tokenizer: CompiledTokenizer | None = None
         self._session: ort.InferenceSession | None = None
         self._input_names: frozenset[str] = frozenset()
 

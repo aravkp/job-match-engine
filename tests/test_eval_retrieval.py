@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from eval.pool import V0_SYSTEMS
+from eval.pool import RETRIEVAL_SYSTEMS
 from eval.retrieval import (
     EvalNetworkBlockedError,
     LlmImportForbiddenError,
@@ -177,7 +177,7 @@ def test_run_retrieval_eval_on_smoke_dev_split(migrated_db_url: str, tmp_path: P
     assert all(qid in expected_dev_ids for qid in result.query_ids)
 
     by_sys = {s.system: s for s in result.systems}
-    assert set(by_sys.keys()) == set(V0_SYSTEMS)
+    assert set(by_sys.keys()) == set(RETRIEVAL_SYSTEMS)
     assert by_sys["postgres_fulltext"].display_name == "Postgres full-text"
     assert "BM25" not in by_sys["postgres_fulltext"].display_name
 

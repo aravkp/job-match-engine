@@ -152,6 +152,8 @@ def format_ablation_report(result: RetrievalEvalResult) -> str:
         lines.extend(_format_table(comp_headers, comp_rows, right_align={3, 4}))
 
     lines.append(f"* {result.recall_note or RECALL_TABLE_NOTE}")
+    if result.reranker_label:
+        lines.append(f"Hybrid + cross-encoder row uses: {result.reranker_label}.")
     lines.append(
         "Metrics: nDCG@10 uses gains 0/1/3/7 (grades 0-3); MRR@10 and P@10 use grade >= 2; "
         "Postgres full-text uses ts_rank_cd (OR terms), not BM25."

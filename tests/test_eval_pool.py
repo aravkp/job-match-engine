@@ -19,7 +19,7 @@ from typer.testing import CliRunner
 
 from eval.pool import (
     DEFAULT_QUERIES_PATH,
-    V0_SYSTEMS,
+    RETRIEVAL_SYSTEMS,
     Bm25Corpus,
     MissingQueriesError,
     build_pools,
@@ -27,6 +27,7 @@ from eval.pool import (
     load_qrels,
     load_queries,
     read_pool_file,
+    resolve_eval_reranker,
 )
 from eval.snapshot import load_snapshot, temporary_eval_database
 from jobmatch.cli import app
@@ -34,6 +35,7 @@ from jobmatch.config import load_limits
 from jobmatch.ingest.seed import DeterministicFakeEncoder
 from jobmatch.models.profile import Profile
 from jobmatch.models.search import Filters, SearchResponse
+from jobmatch.search.rerank import NoopReranker
 from jobmatch.search.service import SearchMode, SearchService
 from tests.fixtures.eval_smoke.generate import SMOKE_DIR, build_smoke_snapshot
 
@@ -111,7 +113,7 @@ def test_smoke_corpus_pool_union_hybrid_sample_reproducible_and_blind(
 
     # Pool file must never record system names, ranks, or scores.
     raw_pool_text = pool_a.read_text(encoding="utf-8")
-    for forbidden in (*V0_SYSTEMS, "fulltext", '"system"', '"rank"', '"score"', "SYNTHETIC"):
+    for forbidden in (*RETRIEVAL_SYSTEMS, "fulltext", '"system"', '"rank"', '"score"', "SYNTHETIC"):
         assert forbidden not in raw_pool_text
 
     for line in raw_pool_text.splitlines():
@@ -129,7 +131,10 @@ def test_smoke_corpus_pool_union_hybrid_sample_reproducible_and_blind(
     queries = load_queries(SMOKE_DIR / "queries.yaml", split="dev")
     snapshot = load_snapshot(parquet_path=parquet_path, manifest_path=manifest_path)
     bm25 = Bm25Corpus(snapshot.postings)
-    service = SearchService(encoder=DeterministicFakeEncoder(load_limits().embedding))
+    service = SearchService(encoder=DeterministicFakeEncoder(load_limits().embedding), reranker=NoopReranker())
+    rerank_service = SearchService(
+        encoder=DeterministicFakeEncoder(load_limits().embedding), reranker=resolve_eval_reranker(snapshot)
+    )
 
     shuffled_differs = False
     with temporary_eval_database(migrated_db_url, snapshot) as eval_db, eval_db.pool.connection() as conn:
@@ -172,7 +177,22 @@ def test_smoke_corpus_pool_union_hybrid_sample_reproducible_and_blind(
                 ).results
             ]
 
-            top10_union = set(fts_top10) | set(bm25_top10) | set(vec_top10) | set(hybrid_top50[:10])
+            rerank_top10 = [
+                r.posting_id
+                for r in rerank_service.search(
+                    conn,
+                    query=query.query,
+                    profile=query.profile,
+                    filters=query.filters,
+                    k=10,
+                    exact_vector=True,
+                    mode="hybrid",
+                ).results
+            ]
+
+            top10_union = (
+                set(fts_top10) | set(bm25_top10) | set(vec_top10) | set(hybrid_top50[:10]) | set(rerank_top10)
+            )
             hybrid_11_50 = set(hybrid_top50[10:50])
 
             assert top10_union.issubset(pool_set)
@@ -298,7 +318,7 @@ def test_eval_unjudged_and_judged_at_10_on_smoke_corpus(
         manifest_path=manifest_path,
         split="dev",
     )
-    assert set(reports.keys()) == set(V0_SYSTEMS)
+    assert set(reports.keys()) == set(RETRIEVAL_SYSTEMS)
     for sys_name, report in reports.items():
         assert report.query_count == 8
         assert report.total_top10 > 0
@@ -405,7 +425,7 @@ def test_eval_unjudged_and_judged_at_10_on_smoke_corpus(
         ],
     )
     assert cli_all.exit_code == 0, cli_all.output
-    for sys_name in V0_SYSTEMS:
+    for sys_name in RETRIEVAL_SYSTEMS:
         assert f"system={sys_name} " in cli_all.output
 
 

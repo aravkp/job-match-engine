@@ -16,7 +16,7 @@ from jobmatch.ingest.maintenance import refresh_lexeme_df
 from jobmatch.ingest.seed import DeterministicFakeEncoder
 from jobmatch.models.profile import Profile, ProfileLocations
 from jobmatch.models.search import Filters
-from jobmatch.search.rerank import RerankCandidate, RerankOutput
+from jobmatch.search.rerank import NoopReranker, RerankCandidate, RerankOutput
 from jobmatch.search.service import SearchService, search
 
 
@@ -471,11 +471,15 @@ def test_per_stage_scores_only_present_when_debug_true(db_conn: Connection[Tuple
     )
     refresh_lexeme_df(db_conn)
 
-    no_debug = search(db_conn, query="python", k=5, debug=False, encoder=encoder, exact_vector=True)
+    no_debug = search(
+        db_conn, query="python", k=5, debug=False, encoder=encoder, exact_vector=True, reranker=NoopReranker()
+    )
     assert len(no_debug.results) == 1
     assert no_debug.results[0].stage_scores is None
 
-    with_debug = search(db_conn, query="python", k=5, debug=True, encoder=encoder, exact_vector=True)
+    with_debug = search(
+        db_conn, query="python", k=5, debug=True, encoder=encoder, exact_vector=True, reranker=NoopReranker()
+    )
     assert len(with_debug.results) == 1
     scores = with_debug.results[0].stage_scores
     assert scores is not None

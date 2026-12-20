@@ -14,7 +14,7 @@ from psycopg.rows import TupleRow
 
 from jobmatch.config import EmbeddingConfig, RerankModelConfig, RetrievalConfig, load_limits
 from jobmatch.db.sql import get_query
-from jobmatch.embed.fetch import ModelFilesMissingError, ModelIntegrityError, verify_model_files
+from jobmatch.embed.fetch import ModelFilesMissingError, ModelIntegrityError
 from jobmatch.embed.onnx_encoder import OnnxEncoder, TextEncoder
 from jobmatch.extraction.skills import extract_skills
 from jobmatch.logging import log_event
@@ -38,6 +38,7 @@ from jobmatch.search.rerank import (
     OnnxReranker,
     RerankCandidate,
     Reranker,
+    RerankOutput,
     format_rerank_document_text,
 )
 from jobmatch.search.vector import vector_search
@@ -49,6 +50,12 @@ _ENCODER_CACHE_LOCK = threading.Lock()
 _ENCODER_CACHE: dict[tuple[int, str, str], OnnxEncoder] = {}
 _RERANKER_CACHE_LOCK = threading.Lock()
 _RERANKER_CACHE: dict[tuple[str, str, str, int, int], OnnxReranker] = {}
+# Keys whose model failed to load: not retried per request (hashing the 91 MB model costs real time).
+_RERANKER_FAILED: set[tuple[str, str, str, int, int]] = set()
+
+
+class RerankerUnavailableError(RuntimeError):
+    """The pinned reranker could not be loaded (missing or mismatched files)."""
 
 
 def _get_default_encoder(embedding_config: EmbeddingConfig) -> OnnxEncoder:
@@ -70,7 +77,7 @@ def _get_default_reranker(
     rerank_config: RerankModelConfig,
     retrieval_config: RetrievalConfig,
 ) -> OnnxReranker:
-    # Verify file hashes on cache hit? No, verify_model_files runs on first construction; cache key includes sha256 + dir.
+    # Files are SHA-256 verified once, when OnnxReranker is first built; a cache hit skips the hash.
     cache_key = (
         rerank_config.local_dir,
         rerank_config.files.model.sha256,
@@ -82,7 +89,14 @@ def _get_default_reranker(
         cached = _RERANKER_CACHE.get(cache_key)
         if cached is not None:
             return cached
-        reranker = OnnxReranker(rerank_config, retrieval_config=retrieval_config)
+        if cache_key in _RERANKER_FAILED:
+            raise RerankerUnavailableError("reranker model failed to load earlier in this process")
+        try:
+            reranker = OnnxReranker(rerank_config, retrieval_config=retrieval_config)
+        except (ModelFilesMissingError, ModelIntegrityError, OSError, RuntimeError, ValueError) as exc:
+            _RERANKER_FAILED.add(cache_key)
+            log_event("search.rerank.unavailable", error_type=type(exc).__name__)
+            raise RerankerUnavailableError(type(exc).__name__) from exc
         _RERANKER_CACHE[cache_key] = reranker
         return reranker
 
@@ -202,7 +216,12 @@ def _apply_rerank(
         )
         for c in head
     ]
-    outputs, rerank_degraded = reranker.rerank(effective_query, rerank_inputs, timeout_ms=timeout_ms)
+    try:
+        outputs, rerank_degraded = reranker.rerank(effective_query, rerank_inputs, timeout_ms=timeout_ms)
+    except Exception as exc:  # a broken reranker must never fail the search: keep the fused order
+        log_event("search.rerank.failed", error_type=type(exc).__name__)
+        outputs = [RerankOutput(posting_id=c.posting_id, score=None) for c in rerank_inputs]
+        rerank_degraded = [RERANK_UNAVAILABLE_FLAG]
 
     head_by_id = {c.posting_id: c for c in head}
     ordered_head: list[tuple[FusedCandidate, float | None, int | None]] = []
@@ -250,9 +269,8 @@ class SearchService:
         if self._rerank_config is None:
             return NoopReranker(), []
         try:
-            verify_model_files(self._rerank_config)
             return _get_default_reranker(self._rerank_config, self._retrieval_config), []
-        except (ModelFilesMissingError, ModelIntegrityError, OSError, RuntimeError, ValueError):
+        except RerankerUnavailableError:
             return NoopReranker(), [RERANK_UNAVAILABLE_FLAG]
 
     def search(

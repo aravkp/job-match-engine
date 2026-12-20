@@ -105,7 +105,14 @@ def test_make_eval_smoke_prints_synthetic_table_and_blocks_network(
     assert payload["corpus_label"] == "SYNTHETIC"
     assert payload["split"] == "dev"
     assert payload["query_count"] == 8
-    assert len(payload["systems"]) == 4
+    assert len(payload["systems"]) == 5
+    # T19: the cross-encoder row is in the smoke table, with latency, marked SYNTHETIC, naming the fake reranker.
+    rerank_rows = [line for line in stdout_lines if "Hybrid + cross-encoder" in line and "|" in line]
+    assert rerank_rows and all(line.startswith("[SYNTHETIC]") for line in rerank_rows), proc.stdout
+    assert "Hybrid + cross-encoder row uses: fake lexical-overlap reranker" in full_out
+    assert payload["reranker_label"].startswith("fake lexical-overlap reranker")
+    rerank_sys = next(sys for sys in payload["systems"] if sys["system"] == "hybrid_cross_encoder")
+    assert rerank_sys["display_name"] == "Hybrid + cross-encoder"
 
 
 def test_make_eval_stops_when_queries_or_qrels_missing_and_never_reads_test_split(
