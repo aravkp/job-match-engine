@@ -398,3 +398,77 @@ Order: after Phase 2's first deploy and Phase 3's frozen corpus. `jobmatch model
   ```
 - **Risk:** Low: about 20 x 2 exact scans plus 120 HNSW queries, and an `ANALYZE` (routine statistics refresh). If mean recall at `ef_search=100` is under 0.95, raise `retrieval.ef_search` (and check latency) or rebuild the index with higher `ef_construction`, and record the choice in `docs/DECISIONS.md`.
 - **Rollback:** Delete the result files; nothing else changes.
+
+---
+
+## Phase 4 (T20): Private corpus release, `EVAL_DATA_TOKEN` secret, baseline commit, and broken-PR link
+
+Order: complete steps 1–4 in order after Phase 3 (`eval/queries.yaml`, `eval/snapshot_manifest.json`, `eval/qrels.csv`, and `eval/private/corpus.parquet`) and Phase 4 T19 (`rerank_depth` confirmed on the real host).
+
+### 1. Create the private corpus repository and upload `corpus.parquet` as a release asset
+- **What:** Create a **private** GitHub repository (defaults in `.github/workflows/ci.yml` to `aravkp/job-match-engine-eval-data`; override with repository variable `EVAL_CORPUS_REPO` if named differently) and upload `eval/private/corpus.parquet` (never commit it to the public repo) as a release asset named `corpus.parquet`.
+- **Exact commands / click-path:**
+  ```sh
+  # Create the private repo once on GitHub (or via gh):
+  gh repo create aravkp/job-match-engine-eval-data --private
+
+  # Upload the frozen snapshot produced by `jobmatch eval snapshot`:
+  gh release create v0-corpus eval/private/corpus.parquet \
+    --repo aravkp/job-match-engine-eval-data \
+    --title "v0 frozen corpus snapshot" \
+    --notes "Private corpus snapshot matching eval/snapshot_manifest.json in aravkp/job-match-engine."
+  ```
+- **Risk:** High if uploaded to a public repo (third-party posting text must remain private). Verify `gh repo view aravkp/job-match-engine-eval-data --json isPrivate` returns `true` before uploading.
+- **Rollback:** `gh release delete v0-corpus --repo aravkp/job-match-engine-eval-data --yes` (or delete the private repo).
+
+### 2. Add the `EVAL_DATA_TOKEN` secret to the public repository
+- **What:** Create a fine-grained GitHub personal access token scoped **read-only (`Contents: Read`)** to the private corpus repository (`aravkp/job-match-engine-eval-data` only), and store it as `EVAL_DATA_TOKEN` in the public repository's GitHub Actions secrets. Pull requests from forks never receive this secret and run only the synthetic smoke gate (`make eval-gate-smoke`).
+- **Exact click-path:**
+  1. GitHub -> **Settings** (personal) -> **Developer settings** -> **Personal access tokens** -> **Fine-grained tokens** -> **Generate new token** -> Resource owner: your account -> Repository access: **Only select repositories** (`job-match-engine-eval-data`) -> Permissions: **Contents: Read-only**.
+  2. Public repository (`aravkp/job-match-engine`) -> **Settings** -> **Secrets and variables** -> **Actions** -> **New repository secret** -> Name `EVAL_DATA_TOKEN`, paste the token. (If your private repo has a different name or tag, set Actions repository variables `EVAL_CORPUS_REPO` and/or `EVAL_CORPUS_TAG`.)
+- **Risk:** Low when scoped strictly to read-only Contents on the private corpus repo. Without `EVAL_DATA_TOKEN`, CI runs only the smoke gate and prints `"Full eval gate not checked: EVAL_DATA_TOKEN is not set"`.
+- **Rollback:** Delete `EVAL_DATA_TOKEN` from repository Actions secrets and revoke the fine-grained token.
+
+### 3. Write `eval/baseline.json` as its own commit with a reason
+- **What:** After `make eval` (dev split) succeeds with `judged@10 >= 0.95` for both `hybrid_cross_encoder` and `hybrid`, generate `eval/baseline.json` using `jobmatch eval baseline` and commit it in its own commit stating the reason (`docs/EVAL.md` / `CLAUDE.md` rule 6). Never run this against the test split.
+- **Exact commands:**
+  ```sh
+  # Check dev coverage and run dev eval first:
+  uv run jobmatch eval unjudged --split dev --min-judged 0.95
+  make eval
+
+  # Write eval/baseline.json from the dev results (no posting text is included):
+  uv run jobmatch eval baseline \
+    --from-results eval/results/retrieval_dev.json \
+    --out eval/baseline.json \
+    --reason "Phase 4 baseline after cross-encoder reranking (rerank_depth=$(grep rerank_depth config/limits.yaml | awk '{print $2}'))"
+
+  # Inspect eval/baseline.json, then commit it on its own:
+  git add eval/baseline.json
+  git commit -m "Record Phase 4 dev eval baseline after cross-encoder reranker"
+  git push
+  ```
+- **Risk:** Low (`eval/baseline.json` stores only aggregate metrics, query IDs, and snapshot SHA-256). Until `eval/baseline.json` exists, the full CI gate prints `"not checked: no baseline yet, the author writes it"` and exits non-zero.
+- **Rollback:** `git revert <baseline-commit-sha>` (do not silently overwrite `eval/baseline.json` to make a failing PR pass; only update in a separate commit with a documented reason).
+
+### 4. Open a deliberately broken pull request, verify CI fails, and link it in `README.md`
+- **What:** Satisfy the Phase 4 exit check (`PRD.md`: "A deliberately broken ranking makes CI fail (link the failed run in the README)") by opening a temporary PR from a branch that intentionally breaks ranking, confirming the CI gate fails red, pasting the failed Actions run URL into `README.md`, and closing the PR without merging.
+- **Exact commands / click-path:**
+  ```sh
+  git checkout -b test/deliberate-ci-gate-failure main
+  # Example: invert RRF score ordering in src/jobmatch/search/fusion.py (or disable cross-encoder / reverse scores)
+  # Commit and push ONLY to test/deliberate-ci-gate-failure, then open a PR against main:
+  git push -u origin test/deliberate-ci-gate-failure
+  gh pr create --base main --head test/deliberate-ci-gate-failure \
+    --title "Test: deliberately broken ranking to verify CI eval gate" \
+    --body "Intentional regression check for Phase 4 exit check; do not merge."
+  ```
+  1. Wait for the **CI** workflow run on that PR to fail on `eval-gate-smoke` (and `full-gate` if `EVAL_DATA_TOKEN` is set).
+  2. Copy the failed workflow run URL (`https://github.com/aravkp/job-match-engine/actions/runs/<run-id>`) and replace `[Here is one that did](TBD)` in [README.md](file:///Users/aravkapoor/job-match-engine-autopilot/README.md) with that link on `main`.
+  3. Close the test PR without merging and delete the remote/local branch:
+     ```sh
+     gh pr close test/deliberate-ci-gate-failure --delete-branch
+     git checkout main
+     ```
+- **Risk:** Low. The test branch is never merged into `main`.
+- **Rollback:** `gh pr close test/deliberate-ci-gate-failure --delete-branch`; `git checkout -- README.md`.
