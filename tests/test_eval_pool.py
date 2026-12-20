@@ -190,9 +190,7 @@ def test_smoke_corpus_pool_union_hybrid_sample_reproducible_and_blind(
                 ).results
             ]
 
-            top10_union = (
-                set(fts_top10) | set(bm25_top10) | set(vec_top10) | set(hybrid_top50[:10]) | set(rerank_top10)
-            )
+            top10_union = set(fts_top10) | set(bm25_top10) | set(vec_top10) | set(hybrid_top50[:10]) | set(rerank_top10)
             hybrid_11_50 = set(hybrid_top50[10:50])
 
             assert top10_union.issubset(pool_set)
