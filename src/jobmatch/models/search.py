@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from jobmatch.models.extraction import Seniority, _clean_country_list, _clean_optional_str, _clean_text_list
 from jobmatch.models.posting import RemoteType
+from jobmatch.models.profile import MAX_SALARY_INR
 
 FilterField = Literal["remote_type", "countries", "cities", "seniority", "salary", "apply_from"]
 
@@ -22,7 +23,7 @@ class Filters(BaseModel):
     countries: list[str] | None = None
     cities: list[str] | None = None
     seniority: list[Seniority] | None = None
-    min_salary_inr: int | None = Field(default=None, ge=0)
+    min_salary_inr: int | None = Field(default=None, ge=0, le=MAX_SALARY_INR)
     apply_from: str | None = None
 
     include_unknown: bool = True

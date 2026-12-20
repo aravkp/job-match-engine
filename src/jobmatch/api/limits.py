@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 import threading
@@ -152,9 +153,31 @@ class RequestIdMiddleware:
                 mutable_msg["headers"] = headers
             await send(message)
 
+        response_started = False
+
+        async def tracking_send(message: Message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send_wrapper(message)
+
         with request_id_context(req_id):
             try:
-                await self.app(scope, receive, send_wrapper)
+                await self.app(scope, receive, tracking_send)
+            except Exception as exc:
+                # Starlette re-raises after its 500 handler so the server can print the traceback, and an
+                # exception message can hold user input (a form value, a query). Answer here and log only the type.
+                log_event("api.unhandled_error", level=logging.ERROR, error_type=type(exc).__name__)
+                if not response_started:
+                    from jobmatch.api.errors import make_error_response
+
+                    response = make_error_response(
+                        status_code=500,
+                        code="internal_error",
+                        message="An unexpected error occurred.",
+                        request_id=req_id,
+                    )
+                    await response(scope, receive, send_wrapper)
             finally:
                 duration_ms = round((time.perf_counter() - started) * 1000.0, 3)
                 log_event(

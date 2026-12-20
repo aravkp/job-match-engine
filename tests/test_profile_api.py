@@ -15,6 +15,7 @@ from uuid import UUID
 
 import httpx
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from psycopg import Connection, sql
 from psycopg.rows import TupleRow
@@ -23,7 +24,7 @@ from psycopg_pool import ConnectionPool
 from jobmatch.api.main import create_app
 from jobmatch.ingest.seed import DeterministicFakeEncoder
 from jobmatch.logging import configure_logging
-from jobmatch.models.profile import Profile
+from jobmatch.models.profile import MAX_SALARY_INR, Profile
 from jobmatch.profile.to_query import profile_to_query
 from tests._pdf import make_pdf
 from tests.test_api_service import _make_config, _seed_postings
@@ -365,9 +366,54 @@ def test_years_and_salary_accept_any_non_negative_whole_number(
         assert row[0]["years_experience"] == int(years)
         assert row[0]["min_salary_inr"] == int(salary.replace(",", ""))
 
-    for years, salary in (("-1", ""), ("2.5", ""), ("", "12.5"), ("", "abc")):
+    for years, salary in (
+        ("-1", ""),
+        ("2.5", ""),
+        ("", "12.5"),
+        ("", "abc"),
+        ("\u00b2", ""),
+        ("", "\u00b2"),
+        ("\u0663", ""),
+    ):
         resp = client.post("/profile", data={"years_experience": years, "min_salary_inr": salary})
         assert resp.status_code == 422 and "whole number of 0 or more" in resp.text
+
+    # Verifier finding (T24): 5000 digits made int() raise and returned a raw 500.
+    huge = client.post("/profile", data={"min_salary_inr": "9" * 5000})
+    assert huge.status_code == 422 and "Minimum annual salary is too large." in huge.text
+    edge = client.post("/profile", data={"min_salary_inr": str(MAX_SALARY_INR)})
+    assert edge.status_code == 200 and "Profile saved." in edge.text
+    over = client.post("/profile", data={"min_salary_inr": str(MAX_SALARY_INR + 1)})
+    assert over.status_code == 422 and "Minimum annual salary" in over.text
+
+
+def test_salary_floor_is_bounded_in_the_api_too(client: TestClient) -> None:
+    headers, _ = _signup(client)
+    assert client.put("/v1/profile", json={"min_salary_inr": 10**23}, headers=headers).status_code == 422
+    assert client.put("/v1/profile", json={"min_salary_inr": MAX_SALARY_INR}, headers=headers).status_code == 200
+    search = client.post("/v1/search", json={"query": "python", "filters": {"min_salary_inr": 10**23}}, headers=headers)
+    assert search.status_code == 422
+
+
+def test_an_unhandled_error_never_reaches_the_server_log_with_its_message(
+    client: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Starlette re-raises after its 500 handler so servers print the traceback; the message could hold input."""
+    planted = "FormValueSecretQZ5512"
+
+    app = client.app
+    assert isinstance(app, FastAPI)
+
+    @app.get("/_test/boom")
+    def _boom() -> dict[str, str]:
+        raise ValueError(f"invalid literal for int() with base 10: '{planted}'")
+
+    caplog.set_level(logging.DEBUG)
+    resp = client.get("/_test/boom")  # the client re-raises any exception that escapes the app
+    assert resp.status_code == 500 and resp.json()["error"]["code"] == "internal_error"
+    assert resp.json()["error"]["request_id"] == resp.headers["X-Request-ID"]
+    assert "api.unhandled_error" in caplog.text
+    assert planted not in caplog.text and planted not in resp.text
 
 
 def test_web_resume_draft_prefills_the_form_and_saves_nothing(

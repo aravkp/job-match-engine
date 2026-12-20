@@ -7,7 +7,9 @@ from dataclasses import dataclass, field
 
 from pydantic import ValidationError
 
-from jobmatch.models.profile import Profile, ProfileLocations
+from jobmatch.models.profile import MAX_SALARY_INR, Profile, ProfileLocations
+
+_MAX_DIGITS = len(str(MAX_SALARY_INR))
 
 _FIELD_LABELS = {
     "skills": "Skills",
@@ -60,8 +62,12 @@ def parse_whole_number(raw: str, label: str, errors: list[str]) -> int | None:
     cleaned = raw.strip().replace(",", "").replace("_", "").replace(" ", "")
     if not cleaned:
         return None
-    if not cleaned.isdigit():
+    # ASCII digits only: str.isdigit() also accepts characters such as "²" that int() rejects.
+    if not (cleaned.isascii() and cleaned.isdigit()):
         errors.append(f"{label} must be a whole number of 0 or more.")
+        return None
+    if len(cleaned.lstrip("0")) > _MAX_DIGITS:  # checked before int(), which refuses very long strings
+        errors.append(f"{label} is too large.")
         return None
     return int(cleaned)
 

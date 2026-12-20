@@ -7,6 +7,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from jobmatch.extraction.skills import canonicalize_skill
 from jobmatch.models.extraction import Seniority, _clean_country_list, _clean_optional_str, _clean_text_list
 
+MAX_SALARY_INR = 10**15  # far above any real salary, well inside Postgres bigint
+
 
 class ProfileLocations(BaseModel):
     """Preferred work countries, cities, and remote willingness."""
@@ -39,7 +41,7 @@ class Profile(BaseModel):
     years_experience: int | None = Field(default=None, ge=0, le=50)
     seniority: list[Seniority] = Field(default_factory=list)
     locations: ProfileLocations = Field(default_factory=ProfileLocations)
-    min_salary_inr: int | None = Field(default=None, ge=0)
+    min_salary_inr: int | None = Field(default=None, ge=0, le=MAX_SALARY_INR)
     target_role: str | None = None
     apply_from: str | None = None
 
