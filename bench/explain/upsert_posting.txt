@@ -1,5 +1,5 @@
 # Key Query Plan: upsert_posting
-# Captured at (UTC): 2026-12-20T11:55:18.585363+00:00
+# Captured at (UTC): 2026-12-20T18:11:06.244304+00:00
 # Database: jobmatch (PostgreSQL 18.3 (Postgres.app), pgvector 0.8.1)
 # Data origin: made-up data (SYNTHETIC; sources.kind = 'synthetic')
 # Row counts: postings=500 rows, postings_active_canonical=481 rows, posting_embeddings_m1=500 rows, lexeme_df=600 rows, jobs=0 rows
@@ -24,7 +24,7 @@
 #       (SELECT count(*) = 0 FROM prev) AS is_new,
 #       COALESCE((SELECT content_hash FROM prev) <> %(content_hash)s, false) AS is_changed;
 #
-Insert on postings  (cost=8.35..8.37 rows=1 width=702) (actual time=0.176..0.176 rows=1.00 loops=1)
+Insert on postings  (cost=8.35..8.37 rows=1 width=702) (actual time=0.632..0.632 rows=1.00 loops=1)
   Conflict Resolution: UPDATE
   Conflict Arbiter Indexes: postings_source_id_external_id_key
   Tuples Inserted: 1
@@ -44,11 +44,11 @@ Insert on postings  (cost=8.35..8.37 rows=1 width=702) (actual time=0.176..0.176
   InitPlan 3
     ->  CTE Scan on prev prev_1  (cost=0.00..0.02 rows=1 width=32) (actual time=0.000..0.000 rows=0.00 loops=1)
           Storage: Memory  Maximum Storage: 17kB
-  ->  Result  (cost=0.00..0.02 rows=1 width=702) (actual time=0.024..0.024 rows=1.00 loops=1)
+  ->  Result  (cost=0.00..0.02 rows=1 width=702) (actual time=0.437..0.437 rows=1.00 loops=1)
         Buffers: shared hit=12
 Planning:
   Buffers: shared hit=8
-Planning Time: 0.060 ms
-Trigger for constraint postings_source_id_fkey: time=0.072 calls=1
+Planning Time: 0.058 ms
+Trigger for constraint postings_source_id_fkey: time=0.079 calls=1
 Trigger for constraint postings_canonical_id_fkey: time=0.003 calls=1
-Execution Time: 0.333 ms
+Execution Time: 0.817 ms

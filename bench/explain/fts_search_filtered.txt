@@ -1,5 +1,5 @@
 # Key Query Plan: fts_search_filtered
-# Captured at (UTC): 2026-12-20T11:55:18.585363+00:00
+# Captured at (UTC): 2026-12-20T18:11:06.244304+00:00
 # Database: jobmatch (PostgreSQL 18.3 (Postgres.app), pgvector 0.8.1)
 # Data origin: made-up data (SYNTHETIC; sources.kind = 'synthetic')
 # Row counts: postings=500 rows, postings_active_canonical=481 rows, posting_embeddings_m1=500 rows, lexeme_df=600 rows, jobs=0 rows
@@ -15,26 +15,26 @@
 #           ORDER BY score DESC, p.id ASC
 #           LIMIT %(n)s
 #
-Limit  (cost=162.77..162.77 rows=1 width=12) (actual time=0.169..0.171 rows=33.00 loops=1)
+Limit  (cost=162.77..162.77 rows=1 width=12) (actual time=0.254..0.261 rows=33.00 loops=1)
   Buffers: shared hit=150
   CTE tq
-    ->  Aggregate  (cost=0.02..0.03 rows=1 width=32) (actual time=0.004..0.004 rows=1.00 loops=1)
+    ->  Aggregate  (cost=0.02..0.03 rows=1 width=32) (actual time=0.003..0.004 rows=1.00 loops=1)
           ->  Function Scan on unnest l  (cost=0.00..0.01 rows=1 width=32) (actual time=0.001..0.001 rows=1.00 loops=1)
-  ->  Sort  (cost=162.73..162.74 rows=1 width=12) (actual time=0.169..0.170 rows=33.00 loops=1)
+  ->  Sort  (cost=162.73..162.74 rows=1 width=12) (actual time=0.253..0.256 rows=33.00 loops=1)
         Sort Key: (ts_rank_cd(p.fts, tq.q)) DESC, p.id
         Sort Method: quicksort  Memory: 26kB
         Buffers: shared hit=150
-        ->  Nested Loop  (cost=0.00..162.72 rows=1 width=12) (actual time=0.012..0.166 rows=33.00 loops=1)
+        ->  Nested Loop  (cost=0.00..162.72 rows=1 width=12) (actual time=0.011..0.247 rows=33.00 loops=1)
               Join Filter: (p.fts @@ tq.q)
               Rows Removed by Join Filter: 96
               Buffers: shared hit=150
-              ->  CTE Scan on tq  (cost=0.00..0.02 rows=1 width=32) (actual time=0.004..0.004 rows=1.00 loops=1)
+              ->  CTE Scan on tq  (cost=0.00..0.02 rows=1 width=32) (actual time=0.004..0.005 rows=1.00 loops=1)
                     Storage: Memory  Maximum Storage: 17kB
-              ->  Seq Scan on postings p  (cost=0.00..161.88 rows=66 width=464) (actual time=0.006..0.122 rows=129.00 loops=1)
+              ->  Seq Scan on postings p  (cost=0.00..161.88 rows=66 width=464) (actual time=0.005..0.199 rows=129.00 loops=1)
                     Filter: ((canonical_id IS NULL) AND ((remote_type = ANY ('{remote}'::text[])) OR (remote_type IS NULL)) AND ((COALESCE(salary_max_inr, salary_min_inr) >= 1000000) OR ((salary_min_inr IS NULL) AND (salary_max_inr IS NULL))) AND (status = 'active'::text) AND ((countries && '{IN}'::text[]) OR (countries IS NULL) OR (cardinality(countries) = 0)))
                     Rows Removed by Filter: 371
                     Buffers: shared hit=150
 Planning:
   Buffers: shared hit=13
-Planning Time: 0.082 ms
-Execution Time: 0.186 ms
+Planning Time: 0.100 ms
+Execution Time: 0.283 ms

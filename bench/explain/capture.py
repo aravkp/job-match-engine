@@ -28,6 +28,10 @@ DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parent
 _SAMPLE_QUERY = "python postgresql backend engineer"
 
 
+class EmptyDatabaseError(RuntimeError):
+    """Raised when the target database has no sources or postings to explain."""
+
+
 class DatabaseSummary(BaseModel):
     """Sanitized database metadata and row counts recorded at the top of each plan file."""
 
@@ -119,6 +123,7 @@ def _explain_query(
     params: dict[str, object],
     *,
     hnsw_ef_search: int | None = None,
+    setup_sql: str | None = None,
 ) -> tuple[str, list[str]]:
     """Run EXPLAIN (ANALYZE, BUFFERS) inside a rolled-back transaction and return rendered SQL + plan lines."""
     conn.rollback()
@@ -126,6 +131,8 @@ def _explain_query(
         conn.execute("SET LOCAL TIME ZONE 'UTC'")
         if hnsw_ef_search is not None:
             set_hnsw_search_params(conn, ef_search=hnsw_ef_search, iterative_scan="strict_order")
+        if setup_sql is not None:
+            conn.execute(setup_sql)
         explain_stmt: sql.Composed
         if isinstance(query_sql, sql.Composed):
             rendered_sql = query_sql.as_string(conn)
@@ -186,15 +193,25 @@ def capture_key_query_plans(
     analyze_tables: bool = True,
 ) -> list[CapturedPlan]:
     """Run EXPLAIN (ANALYZE, BUFFERS) for all key queries and write one file per query."""
-    output_dir.mkdir(parents=True, exist_ok=True)
+    summary = collect_database_summary(conn)
+    source_row = conn.execute("SELECT id FROM sources ORDER BY id LIMIT 1").fetchone()
+    if source_row is None or summary.postings_total == 0:
+        source_state = "present" if source_row is not None else "none"
+        raise EmptyDatabaseError(
+            "Cannot capture query plans on an empty database "
+            f"(sources={source_state}, postings={summary.postings_total}). "
+            "Run ingestion or 'jobmatch dev seed' first."
+        )
+    sample_source_id = int(source_row[0])
+
     if analyze_tables:
         conn.rollback()
         for table in ("sources", "postings", "posting_embeddings", "lexeme_df", "jobs"):
             conn.execute(sql.SQL("ANALYZE {}").format(sql.Identifier(table)))
         conn.commit()
+        summary = collect_database_summary(conn)
 
     limits = load_limits()
-    summary = collect_database_summary(conn)
     captured_at = datetime.now(UTC)
 
     encoder, encoder_mode = select_seed_encoder(limits.embedding)
@@ -228,14 +245,38 @@ def capture_key_query_plans(
         exact=False,
     )
 
-    source_row = conn.execute("SELECT id FROM sources ORDER BY id LIMIT 1").fetchone()
-    sample_source_id = int(source_row[0]) if source_row is not None else 1
+    claimable_job_row = conn.execute(
+        """
+        SELECT 1 FROM jobs
+        WHERE kind = 'embed'
+          AND ((status = 'queued' AND run_after <= now())
+               OR (status = 'running' AND locked_at < now() - interval '15 minutes'))
+        LIMIT 1
+        """
+    ).fetchone()
+    claim_setup_sql: str | None = None
+    claim_notes = (
+        f"db/key_queries.sql claim_jobs (kind='embed', limit={limits.queue.batch_size}) "
+        "executed inside a rolled-back transaction."
+    )
+    if claimable_job_row is None:
+        claim_setup_sql = (
+            "INSERT INTO jobs (kind, dedupe_key, payload, status) "
+            "VALUES ('embed', 'explain-probe-job', '{}'::jsonb, 'queued') "
+            "ON CONFLICT DO NOTHING"
+        )
+        claim_notes = (
+            f"db/key_queries.sql claim_jobs (kind='embed', limit={limits.queue.batch_size}) "
+            "executed inside a rolled-back transaction (with 1 temporary queued probe job "
+            "inserted in-transaction so the FOR UPDATE SKIP LOCKED subquery executes)."
+        )
 
-    query_specs: list[tuple[str, str | sql.Composed, dict[str, object], int | None, str]] = [
+    query_specs: list[tuple[str, str | sql.Composed, dict[str, object], int | None, str | None, str]] = [
         (
             "fts_search",
             fts_sql,
             {**fts_params, "lexemes": pruned_lexemes, "n": limits.retrieval.candidates_per_retriever},
+            None,
             None,
             (
                 f"Unfiltered OR-joined FTS with lexeme_df pruning "
@@ -247,6 +288,7 @@ def capture_key_query_plans(
             fts_filtered_sql,
             {**fts_filtered_params, "lexemes": pruned_lexemes, "n": limits.retrieval.candidates_per_retriever},
             None,
+            None,
             (
                 "Filtered OR-joined FTS (remote_types=['remote'], countries=['IN'], "
                 f"min_salary_inr=1000000, include_unknown=True, limit={limits.retrieval.candidates_per_retriever})."
@@ -257,6 +299,7 @@ def capture_key_query_plans(
             vec_sql,
             {**vec_params, "qvec": qvec_literal, "n": limits.retrieval.candidates_per_retriever},
             limits.retrieval.ef_search,
+            None,
             (
                 f"Unfiltered HNSW halfvec(384) search (encoder={encoder_mode}, "
                 f"ef_search={limits.retrieval.ef_search}, iterative_scan=strict_order, "
@@ -268,6 +311,7 @@ def capture_key_query_plans(
             vec_filtered_sql,
             {**vec_filtered_params, "qvec": qvec_literal, "n": limits.retrieval.candidates_per_retriever},
             limits.retrieval.ef_search,
+            None,
             (
                 f"Filtered HNSW halfvec(384) search (encoder={encoder_mode}, "
                 "remote_types=['remote'], countries=['IN'], min_salary_inr=1000000, "
@@ -291,6 +335,7 @@ def capture_key_query_plans(
                 "content_hash": b"\x99" * 32,
             },
             None,
+            None,
             "db/key_queries.sql upsert_posting executed inside a rolled-back transaction.",
         ),
         (
@@ -300,6 +345,7 @@ def capture_key_query_plans(
                 "source_id": sample_source_id,
                 "run_started_at": captured_at,
             },
+            None,
             None,
             "db/key_queries.sql mark_missing executed inside a rolled-back transaction.",
         ),
@@ -312,16 +358,20 @@ def capture_key_query_plans(
                 "n": limits.queue.batch_size,
             },
             None,
-            (
-                f"db/key_queries.sql claim_jobs (kind='embed', limit={limits.queue.batch_size}) "
-                "executed inside a rolled-back transaction."
-            ),
+            claim_setup_sql,
+            claim_notes,
         ),
     ]
 
-    captured: list[CapturedPlan] = []
-    for name, stmt, params, ef_search, notes in query_specs:
-        rendered_sql, plan_lines = _explain_query(conn, stmt, params, hnsw_ef_search=ef_search)
+    rendered_plans: list[tuple[str, Path, str, int]] = []
+    for name, stmt, params, ef_search, setup_sql, notes in query_specs:
+        rendered_sql, plan_lines = _explain_query(
+            conn,
+            stmt,
+            params,
+            hnsw_ef_search=ef_search,
+            setup_sql=setup_sql,
+        )
         content = _format_plan_file(
             name=name,
             summary=summary,
@@ -331,8 +381,13 @@ def capture_key_query_plans(
             plan_lines=plan_lines,
         )
         out_path = output_dir / f"{name}.txt"
+        rendered_plans.append((name, out_path, content, len(plan_lines)))
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    captured: list[CapturedPlan] = []
+    for name, out_path, content, line_count in rendered_plans:
         out_path.write_text(content, encoding="utf-8")
-        captured.append(CapturedPlan(name=name, path=out_path, lines=len(plan_lines)))
+        captured.append(CapturedPlan(name=name, path=out_path, lines=line_count))
     return captured
 
 
@@ -367,12 +422,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("DATABASE_URL must be set or passed via --database-url", file=sys.stderr)
         return 2
 
-    with psycopg.connect(db_url, autocommit=False) as conn:
-        plans = capture_key_query_plans(
-            conn,
-            output_dir=args.out_dir,
-            analyze_tables=not args.no_analyze,
-        )
+    try:
+        with psycopg.connect(db_url, autocommit=False) as conn:
+            plans = capture_key_query_plans(
+                conn,
+                output_dir=args.out_dir,
+                analyze_tables=not args.no_analyze,
+            )
+    except EmptyDatabaseError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     for plan in plans:
         print(f"Captured {plan.name} -> {plan.path} ({plan.lines} plan lines)")
     return 0

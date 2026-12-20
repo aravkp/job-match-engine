@@ -1,9 +1,9 @@
 # Key Query Plan: claim_jobs
-# Captured at (UTC): 2026-12-20T11:55:18.585363+00:00
+# Captured at (UTC): 2026-12-20T18:11:06.244304+00:00
 # Database: jobmatch (PostgreSQL 18.3 (Postgres.app), pgvector 0.8.1)
 # Data origin: made-up data (SYNTHETIC; sources.kind = 'synthetic')
 # Row counts: postings=500 rows, postings_active_canonical=481 rows, posting_embeddings_m1=500 rows, lexeme_df=600 rows, jobs=0 rows
-# Notes: db/key_queries.sql claim_jobs (kind='embed', limit=10) executed inside a rolled-back transaction.
+# Notes: db/key_queries.sql claim_jobs (kind='embed', limit=10) executed inside a rolled-back transaction (with 1 temporary queued probe job inserted in-transaction so the FOR UPDATE SKIP LOCKED subquery executes).
 # SQL:
 #   UPDATE jobs SET status = 'running', locked_at = now(), locked_by = %(worker)s, attempts = attempts + 1
 #   WHERE id IN (
@@ -17,18 +17,30 @@
 #   )
 #   RETURNING id, payload, attempts;
 #
-Update on jobs  (cost=0.01..0.06 rows=1 width=112) (actual time=0.001..0.001 rows=0.00 loops=1)
-  ->  Nested Loop Semi Join  (cost=0.01..0.06 rows=1 width=112) (actual time=0.001..0.001 rows=0.00 loops=1)
-        Join Filter: ("ANY_subquery".id = jobs.id)
-        ->  Seq Scan on jobs  (cost=0.00..0.00 rows=1 width=16) (actual time=0.001..0.001 rows=0.00 loops=1)
-        ->  Subquery Scan on "ANY_subquery"  (cost=0.01..0.04 rows=1 width=40) (never executed)
-              ->  Limit  (cost=0.01..0.03 rows=1 width=22) (never executed)
-                    ->  LockRows  (cost=0.01..0.03 rows=1 width=22) (never executed)
-                          ->  Sort  (cost=0.01..0.02 rows=1 width=22) (never executed)
-                                Sort Key: jobs_1.run_after
-                                ->  Seq Scan on jobs jobs_1  (cost=0.00..0.00 rows=1 width=22) (never executed)
-                                      Filter: ((kind = 'embed'::text) AND (((status = 'queued'::text) AND (run_after <= now())) OR ((status = 'running'::text) AND (locked_at < (now() - '00:15:00'::interval)))))
+Update on jobs  (cost=2.01..3.43 rows=1 width=112) (actual time=0.031..0.032 rows=1.00 loops=1)
+  Buffers: shared hit=9
+  ->  Hash Semi Join  (cost=2.01..3.43 rows=1 width=112) (actual time=0.013..0.014 rows=1.00 loops=1)
+        Hash Cond: (jobs.id = "ANY_subquery".id)
+        Buffers: shared hit=3
+        ->  Seq Scan on jobs  (cost=0.00..1.32 rows=32 width=16) (actual time=0.002..0.002 rows=1.00 loops=1)
+              Buffers: shared hit=1
+        ->  Hash  (cost=1.99..1.99 rows=1 width=40) (actual time=0.009..0.009 rows=1.00 loops=1)
+              Buckets: 1024  Batches: 1  Memory Usage: 9kB
+              Buffers: shared hit=2
+              ->  Subquery Scan on "ANY_subquery"  (cost=1.97..1.99 rows=1 width=40) (actual time=0.008..0.008 rows=1.00 loops=1)
+                    Buffers: shared hit=2
+                    ->  Limit  (cost=1.97..1.98 rows=1 width=22) (actual time=0.005..0.005 rows=1.00 loops=1)
+                          Buffers: shared hit=2
+                          ->  LockRows  (cost=1.97..1.98 rows=1 width=22) (actual time=0.005..0.005 rows=1.00 loops=1)
+                                Buffers: shared hit=2
+                                ->  Sort  (cost=1.97..1.97 rows=1 width=22) (actual time=0.004..0.004 rows=1.00 loops=1)
+                                      Sort Key: jobs_1.run_after
+                                      Sort Method: quicksort  Memory: 25kB
+                                      Buffers: shared hit=1
+                                      ->  Seq Scan on jobs jobs_1  (cost=0.00..1.96 rows=1 width=22) (actual time=0.002..0.002 rows=1.00 loops=1)
+                                            Filter: ((kind = 'embed'::text) AND (((status = 'queued'::text) AND (run_after <= now())) OR ((status = 'running'::text) AND (locked_at < (now() - '00:15:00'::interval)))))
+                                            Buffers: shared hit=1
 Planning:
-  Buffers: shared hit=22
-Planning Time: 0.084 ms
-Execution Time: 0.015 ms
+  Buffers: shared hit=6
+Planning Time: 0.083 ms
+Execution Time: 0.049 ms
