@@ -360,3 +360,41 @@ Order: follow `docs/EVAL.md` strictly (1. write queries -> 2. freeze snapshot ->
   ```
 - **Risk:** Low for `make eval` (dev split only, no network, no LLM). Running `make eval-test` spends a milestone test-split check and appends a permanent audit line to `eval/results/test_runs.jsonl` (only run after round-1 labelling is complete).
 - **Rollback:** `rm -f eval/results/retrieval_dev.json eval/results/retrieval_test.json` (or `git checkout -- eval/results/`). Never erase prior entries from `eval/results/test_runs.jsonl` once committed.
+
+## Phase 4 (T19): Reranker model on the server, real-host rerank depth sweep, real-corpus HNSW recall sweep
+
+Order: after Phase 2's first deploy and Phase 3's frozen corpus. `jobmatch models fetch` now downloads the pinned cross-encoder (`cross-encoder/ms-marco-MiniLM-L6-v2` at revision `233902d25c44`, about 91 MB) next to the embedder, and the `Dockerfile` build stage already runs that command, so a rebuilt image carries both models.
+
+### 1. Rebuild and redeploy with the reranker, then confirm search is not degraded
+- **What:** Hybrid search now reranks the top `retrieval.rerank_depth` (40) candidates with a `retrieval.rerank_timeout_ms` (2500 ms) budget. If the model files are missing or wrong, search still works and reports `degraded: ["rerank_unavailable"]`; over budget it reports `["rerank_timeout"]`.
+- **Exact commands (on the VM, in the repo):**
+  ```sh
+  git pull
+  docker compose --profile prod up -d --build
+  # Search as a signed-in user (key from the sign-up page) and check the degraded list is empty:
+  curl -fsS -X POST "https://<your-domain>/v1/search" -H "Authorization: Bearer <your-api-key>" -H "Content-Type: application/json" -d '{"query": "python backend engineer"}' | python3 -c 'import json,sys; print(json.load(sys.stdin).get("degraded"))'
+  ```
+- **Risk:** Low. Expect `[]`. `["rerank_unavailable"]` means the image has no model files (rebuild); frequent `["rerank_timeout"]` means the VM is too slow at depth 40 (step 2).
+- **Rollback:** Set `retrieval.rerank_depth` lower in `config/limits.yaml` (mounted read-only into the containers) and `docker compose --profile prod restart api`, or redeploy the previous commit.
+
+### 2. Rerank depth sweep on the real host (PRD Phase 4: "Does reranking 40 candidates meet the latency target on 2 ARM cores?")
+- **What:** Run `bench/rerank_sweep.py` on the VM against the live database (it only reads) to get rerank and total latency at depths 10, 20 and 40 on the deployment hardware. The committed `bench/results/rerank_sweep-2026-12-20.*` is a local Mac on made-up data and says so; it is not the answer to the PRD question.
+- **Exact commands (on the VM, in the repo):**
+  ```sh
+  docker compose exec -T api python -m bench.rerank_sweep --out-dir /tmp/bench
+  docker compose cp api:/tmp/bench/. bench/results/
+  git add bench/results/rerank_sweep-*.json bench/results/rerank_sweep-*.md && git commit -m "Rerank depth sweep on the deployment VM"
+  ```
+- **Risk:** Low: read-only queries, about 3 x 20 x 3 searches. Run it outside the 01:17 UTC ingest. If depth 40 total p95 is over the 2.5 s target (PRD), lower `retrieval.rerank_depth` to 20 and record the choice in `docs/DECISIONS.md`.
+- **Rollback:** Delete the result files; nothing else changes.
+
+### 3. HNSW recall sweep on the real corpus
+- **What:** Run `bench/hnsw_recall.py` against the live database (it only reads, apart from `ANALYZE` on `postings` and `posting_embeddings`) for recall@100 of HNSW against exact search at `ef_search` 40, 100 and 200, with and without a filter near 25% of rows. On the made-up 1,376-row corpus `ef_search=100` gave mean recall 0.951 (minimum 0.74 for one query); `docs/DECISIONS.md` #6 says to revisit pgvector settings if recall is under 0.95.
+- **Exact commands (on the VM, in the repo):**
+  ```sh
+  docker compose exec -T api python -m bench.hnsw_recall --out-dir /tmp/bench
+  docker compose cp api:/tmp/bench/. bench/results/
+  git add bench/results/hnsw_recall-*.json bench/results/hnsw_recall-*.md && git commit -m "HNSW recall sweep on the real corpus"
+  ```
+- **Risk:** Low: about 20 x 2 exact scans plus 120 HNSW queries, and an `ANALYZE` (routine statistics refresh). If mean recall at `ef_search=100` is under 0.95, raise `retrieval.ef_search` (and check latency) or rebuild the index with higher `ef_construction`, and record the choice in `docs/DECISIONS.md`.
+- **Rollback:** Delete the result files; nothing else changes.

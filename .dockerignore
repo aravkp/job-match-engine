@@ -17,6 +17,9 @@ data/
 eval/
 bench/*
 !bench/__init__.py
+!bench/_common.py
+!bench/hnsw_recall.py
+!bench/rerank_sweep.py
 !bench/explain/
 bench/explain/*
 !bench/explain/__init__.py

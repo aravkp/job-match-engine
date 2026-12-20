@@ -21,6 +21,7 @@ COPY db ./db
 COPY bench/__init__.py ./bench/__init__.py
 COPY bench/explain/__init__.py ./bench/explain/__init__.py
 COPY bench/explain/capture.py ./bench/explain/capture.py
+COPY bench/_common.py bench/hnsw_recall.py bench/rerank_sweep.py ./bench/
 
 RUN uv sync --locked --no-dev \
     && /app/.venv/bin/jobmatch models fetch
