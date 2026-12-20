@@ -114,6 +114,14 @@ def test_make_eval_smoke_prints_synthetic_table_and_blocks_network(
     rerank_sys = next(sys for sys in payload["systems"] if sys["system"] == "hybrid_cross_encoder")
     assert rerank_sys["display_name"] == "Hybrid + cross-encoder"
 
+    # T23: the filter eval table (No filter, Rules filters, LLM filters) runs in make eval-smoke, marked SYNTHETIC.
+    assert "Hard-constraint filter eval" in full_out
+    for filter_label in ("No filter", "Rules filters", "LLM filters"):
+        filter_rows = [line for line in stdout_lines if filter_label in line and "|" in line]
+        assert filter_rows and all(line.startswith("[SYNTHETIC]") for line in filter_rows), proc.stdout
+    assert payload["filter_eval"] is not None
+    assert [s["system"] for s in payload["filter_eval"]["systems"]] == ["no_filter", "rules_filters", "llm_filters"]
+
 
 def test_make_eval_stops_when_queries_or_qrels_missing_and_never_reads_test_split(
     migrated_db_url: str,

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
+import json
 import os
 import socket
 import sys
@@ -16,9 +18,10 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import psycopg
 from psycopg import Connection
 from psycopg.rows import TupleRow
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 # Ensure ranx / ir_datasets / matplotlib write caches only to a writable temp directory.
 os.environ.setdefault("IR_DATASETS_HOME", str(Path(tempfile.gettempdir()) / "jobmatch-ir_datasets"))
@@ -48,6 +51,7 @@ from eval.snapshot import (  # noqa: E402
     DEFAULT_SNAPSHOT_MANIFEST_PATH,
     DEFAULT_SNAPSHOT_PARQUET_PATH,
     LoadedSnapshot,
+    SnapshotPosting,
     current_git_commit,
     load_snapshot,
     temporary_eval_database,
@@ -60,8 +64,19 @@ from eval.stats import (  # noqa: E402
     ComparisonStats,
     compare_systems,
 )
-from jobmatch.config import load_limits  # noqa: E402
+from jobmatch.config import FxConfig, LimitsConfig, LlmFieldsEnabled, load_fx, load_limits  # noqa: E402
+from jobmatch.db.sql import get_query  # noqa: E402
 from jobmatch.embed.onnx_encoder import TextEncoder  # noqa: E402
+from jobmatch.extraction.llm import (  # noqa: E402
+    PROMPT_VERSION,
+    LlmPostingExtraction,
+    verify_and_convert_extraction,
+)
+from jobmatch.extraction.merge import merge_fields  # noqa: E402
+from jobmatch.extraction.rules import extract_rules  # noqa: E402
+from jobmatch.models.extraction import ExtractedFields  # noqa: E402
+from jobmatch.models.posting import NormalizedPosting, SourceKind  # noqa: E402
+from jobmatch.models.search import Filters  # noqa: E402
 from jobmatch.search.rerank import NoopReranker, Reranker  # noqa: E402
 from jobmatch.search.service import SearchMode, SearchService  # noqa: E402
 
@@ -81,6 +96,26 @@ SYSTEM_DISPLAY_NAMES: dict[str, str] = {
     "hybrid": "Hybrid",
     "hybrid_cross_encoder": "Hybrid + cross-encoder",
 }
+
+FILTER_SYSTEM_DISPLAY_NAMES: dict[str, str] = {
+    "no_filter": "No filter",
+    "rules_filters": "Rules filters",
+    "llm_filters": "LLM filters",
+}
+
+_ALL_LLM_FIELDS_ENABLED = LlmFieldsEnabled(
+    title_norm=True,
+    role_family=True,
+    seniority=True,
+    min_years=True,
+    remote_type=True,
+    countries=True,
+    cities=True,
+    eligible_countries=True,
+    salary=True,
+    visa_sponsorship=True,
+    skills=True,
+)
 
 _FORBIDDEN_LLM_PREFIXES: tuple[str, ...] = (
     "jobmatch.llm",
@@ -134,6 +169,21 @@ class SystemEvalResult(BaseModel):
     unjudged_top10_ids: dict[str, list[int]] = Field(default_factory=dict)
 
 
+class FilterEvalResult(BaseModel):
+    """Hard-constraint filter comparison (no filter vs rules filters vs LLM filters)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    query_count: int = Field(ge=1)
+    query_ids: list[str]
+    base_system: str
+    llm_source: str
+    llm_cached_postings: int = Field(default=0, ge=0)
+    systems: list[SystemEvalResult]
+    comparisons: list[ComparisonStats]
+    note: str | None = None
+
+
 class RetrievalEvalResult(BaseModel):
     """Full structured output of a retrieval evaluation run."""
 
@@ -157,6 +207,7 @@ class RetrievalEvalResult(BaseModel):
     reranker_label: str | None = None
     systems: list[SystemEvalResult]
     comparisons: list[ComparisonStats]
+    filter_eval: FilterEvalResult | None = None
 
 
 TimedSystemRanker = Callable[[Connection[TupleRow], EvalQuery, int], tuple[list[int], dict[str, float]]]
@@ -403,6 +454,387 @@ def _summarize_stage_latencies(stage_samples: Sequence[Mapping[str, float]]) -> 
     return summaries
 
 
+class _RollbackFilterUpdate(Exception):
+    """Sentinel used to roll back temporary filter-column overrides inside a savepoint."""
+
+
+def extract_hard_filters(query: EvalQuery) -> Filters | None:
+    """Resolve explicit `Filters` or hard constraints from a persona `Profile` for filter eval."""
+    if query.filters is not None:
+        f = query.filters
+        has_active = any(
+            (
+                bool(f.remote_types),
+                bool(f.countries),
+                bool(f.cities),
+                bool(f.seniority),
+                f.min_salary_inr is not None,
+                f.apply_from is not None,
+                f.include_unknown is False,
+                f.include_unknown_remote_type is False,
+                f.include_unknown_countries is False,
+                f.include_unknown_cities is False,
+                f.include_unknown_seniority is False,
+                f.include_unknown_salary is False,
+                f.include_unknown_apply_from is False,
+            )
+        )
+        return f if has_active else None
+
+    if query.profile is None:
+        return None
+
+    prof = query.profile
+    seniority = list(prof.seniority) if prof.seniority else None
+    min_salary_inr = prof.min_salary_inr
+    apply_from = prof.apply_from
+    countries = list(prof.locations.countries) if (prof.locations.countries and not prof.locations.remote_ok) else None
+    cities = list(prof.locations.cities) if (prof.locations.cities and not prof.locations.remote_ok) else None
+    if not any((seniority, min_salary_inr is not None, apply_from is not None, countries, cities)):
+        return None
+    return Filters(
+        countries=countries,
+        cities=cities,
+        seniority=seniority,
+        min_salary_inr=min_salary_inr,
+        apply_from=apply_from,
+    )
+
+
+def _snapshot_posting_to_normalized(posting: SnapshotPosting) -> NormalizedPosting:
+    source_kind: SourceKind | None = (
+        posting.source_kind if posting.source_kind in {"greenhouse", "ashby", "lever", "hn"} else None  # type: ignore[assignment]
+    )
+    return NormalizedPosting(
+        external_id=posting.external_id,
+        url=posting.url,
+        apply_url=posting.apply_url,
+        title=posting.title,
+        company=posting.company,
+        company_norm=posting.company_norm,
+        location_raw=posting.location_raw,
+        description=posting.description,
+        pay=None,
+        posted_at=posting.posted_at,
+        source_kind=source_kind,
+        remote_type=posting.remote_type,
+        content_hash=posting.content_hash,
+    )
+
+
+def _llm_cache_key_for_posting(*, model: str, prompt_version: str, content_hash: bytes) -> bytes:
+    """Compute the `llm_cache.key` digest without importing `jobmatch.llm`."""
+    canonical_schema = json.dumps(LlmPostingExtraction.model_json_schema(), sort_keys=True, separators=(",", ":"))
+    envelope = json.dumps(
+        [model.strip(), prompt_version.strip(), canonical_schema, content_hash.hex()],
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(envelope.encode("utf-8")).digest()
+
+
+def load_cached_llm_fields_from_db(
+    database_url: str,
+    postings: Sequence[SnapshotPosting],
+    *,
+    fx: FxConfig | None = None,
+    limits: LimitsConfig | None = None,
+    prompt_version: str = PROMPT_VERSION,
+) -> dict[int, ExtractedFields]:
+    """Read cached `LlmPostingExtraction` rows from `llm_cache` without importing `jobmatch.llm`."""
+    if not postings:
+        return {}
+    active_limits = load_limits() if limits is None else limits
+    active_fx = load_fx() if fx is None else fx
+    model = active_limits.llm.default_model
+
+    posting_by_key: dict[bytes, SnapshotPosting] = {}
+    for posting in postings:
+        key = _llm_cache_key_for_posting(
+            model=model,
+            prompt_version=prompt_version,
+            content_hash=posting.content_hash,
+        )
+        posting_by_key[key] = posting
+
+    try:
+        with psycopg.connect(database_url) as conn:
+            rows = conn.execute(
+                "SELECT key, response FROM llm_cache WHERE key = ANY(%(keys)s)",
+                {"keys": list(posting_by_key.keys())},
+            ).fetchall()
+    except psycopg.Error:
+        return {}
+
+    extracted: dict[int, ExtractedFields] = {}
+    for raw_key, raw_response in rows:
+        snap_posting = posting_by_key.get(bytes(raw_key))
+        if snap_posting is None:
+            continue
+        try:
+            parsed = (
+                LlmPostingExtraction.model_validate_json(raw_response)
+                if isinstance(raw_response, str)
+                else LlmPostingExtraction.model_validate(raw_response)
+            )
+        except (ValidationError, ValueError):
+            continue
+        extracted[snap_posting.posting_id] = verify_and_convert_extraction(
+            parsed,
+            _snapshot_posting_to_normalized(snap_posting),
+            fx=active_fx,
+            extraction_config=active_limits.extraction,
+        )
+    return extracted
+
+
+def _apply_filter_columns_in_tx(
+    conn: Connection[TupleRow],
+    fields_by_posting_id: Mapping[int, ExtractedFields],
+) -> None:
+    update_sql = get_query("update_posting_filter_columns", "extraction.sql")
+    for posting_id, fields in fields_by_posting_id.items():
+        conn.execute(
+            update_sql,
+            {
+                "posting_id": posting_id,
+                "title_norm": fields.title_norm,
+                "role_family": fields.role_family,
+                "seniority": fields.seniority,
+                "min_years": fields.min_years,
+                "remote_type": fields.remote_type,
+                "countries": fields.countries,
+                "cities": fields.cities,
+                "eligible_countries": fields.eligible_countries,
+                "salary_min_inr": fields.salary_min_inr,
+                "salary_max_inr": fields.salary_max_inr,
+                "visa_sponsorship": fields.visa_sponsorship,
+                "skills": fields.skills,
+            },
+        )
+
+
+def _score_filter_system(
+    conn: Connection[TupleRow],
+    *,
+    service: SearchService,
+    hard_queries: Sequence[tuple[EvalQuery, Filters]],
+    apply_filters: bool,
+    system_name: str,
+    qrels_map: Mapping[str, Mapping[str, int]],
+    judged_pairs: set[tuple[str, int]],
+) -> SystemEvalResult:
+    query_ids = [q.id for q, _ in hard_queries]
+    ranked_by_query: dict[str, list[int]] = {}
+    stage_samples: list[dict[str, float]] = []
+    judged_per_query: dict[str, float] = {}
+    unjudged_top10_ids: dict[str, list[int]] = {}
+    total_top10 = 0
+    total_judged_top10 = 0
+
+    for query, hard_filters in hard_queries:
+        resp = service.search(
+            conn,
+            query=query.query,
+            profile=query.profile,
+            filters=hard_filters if apply_filters else None,
+            k=RECALL_K,
+            exact_vector=True,
+            mode="hybrid",
+        )
+        ranked_ids = [r.posting_id for r in resp.results]
+        ranked_by_query[query.id] = ranked_ids
+        stage_samples.append(dict(resp.stage_ms))
+
+        top10 = ranked_ids[:TOP_K]
+        missing_ids = [pid for pid in top10 if (query.id, pid) not in judged_pairs]
+        judged_count = len(top10) - len(missing_ids)
+        total_top10 += len(top10)
+        total_judged_top10 += judged_count
+        judged_per_query[query.id] = (judged_count / len(top10)) if top10 else 0.0
+        if missing_ids:
+            unjudged_top10_ids[query.id] = missing_ids
+
+    metric_scores = evaluate_ranx_metrics(qrels_map, ranked_by_query, query_ids=query_ids)
+    ndcg_scores = metric_scores["ndcg_burges@10"]
+    mrr_scores = metric_scores["mrr@10-l2"]
+    p_scores = metric_scores["precision@10-l2"]
+    recall_scores = metric_scores["recall@100-l2"]
+
+    return SystemEvalResult(
+        system=system_name,
+        display_name=FILTER_SYSTEM_DISPLAY_NAMES.get(system_name, system_name),
+        ndcg_at_10=float(np.mean([ndcg_scores[qid] for qid in query_ids])),
+        mrr_at_10=float(np.mean([mrr_scores[qid] for qid in query_ids])),
+        p_at_10=float(np.mean([p_scores[qid] for qid in query_ids])),
+        recall_at_100=float(np.mean([recall_scores[qid] for qid in query_ids])),
+        judged_at_10=float(np.mean([judged_per_query[qid] for qid in query_ids])),
+        total_top10=total_top10,
+        total_judged_top10=total_judged_top10,
+        stage_latencies=_summarize_stage_latencies(stage_samples),
+        per_query_ndcg_at_10=ndcg_scores,
+        per_query_mrr_at_10=mrr_scores,
+        per_query_p_at_10=p_scores,
+        per_query_recall_at_100=recall_scores,
+        per_query_judged_at_10=judged_per_query,
+        unjudged_top10_ids=unjudged_top10_ids,
+    )
+
+
+def evaluate_filter_systems(
+    conn: Connection[TupleRow],
+    *,
+    snapshot: LoadedSnapshot,
+    queries: Sequence[EvalQuery],
+    qrels: Sequence[QrelEntry],
+    service: SearchService,
+    base_system: str,
+    llm_fields_by_posting_id: Mapping[int, ExtractedFields] | None = None,
+    fx: FxConfig | None = None,
+    n_resamples: int = DEFAULT_N_RESAMPLES,
+    alpha: float = DEFAULT_ALPHA,
+    stats_seed: int = DEFAULT_STATS_SEED,
+) -> FilterEvalResult | None:
+    """Compare no filter, rules filters, and LLM filters on queries with hard constraints."""
+    hard_queries: list[tuple[EvalQuery, Filters]] = []
+    for query in queries:
+        hard_filters = extract_hard_filters(query)
+        if hard_filters is not None:
+            hard_queries.append((query, hard_filters))
+    if not hard_queries:
+        return None
+
+    query_ids = [q.id for q, _ in hard_queries]
+    qrels_map = build_qrels_map(qrels, query_ids=query_ids)
+    judged_pairs = judged_pairs_from_qrels(qrels)
+    active_fx = load_fx() if fx is None else fx
+
+    # 1. No filter
+    no_filter_res = _score_filter_system(
+        conn,
+        service=service,
+        hard_queries=hard_queries,
+        apply_filters=False,
+        system_name="no_filter",
+        qrels_map=qrels_map,
+        judged_pairs=judged_pairs,
+    )
+
+    # 2. Rules-based filters (applied inside a rolled-back savepoint)
+    rules_by_id: dict[int, ExtractedFields] = {
+        p.posting_id: extract_rules(
+            title=p.title,
+            description=p.description,
+            location_raw=p.location_raw,
+            pay=None,
+            fx=active_fx,
+        )
+        for p in snapshot.postings
+    }
+    rules_res: SystemEvalResult | None = None
+    try:
+        with conn.transaction():
+            _apply_filter_columns_in_tx(conn, rules_by_id)
+            rules_res = _score_filter_system(
+                conn,
+                service=service,
+                hard_queries=hard_queries,
+                apply_filters=True,
+                system_name="rules_filters",
+                qrels_map=qrels_map,
+                judged_pairs=judged_pairs,
+            )
+            raise _RollbackFilterUpdate()
+    except _RollbackFilterUpdate:
+        pass
+    if rules_res is None:
+        raise RuntimeError("Rules filter evaluation did not produce a result")
+
+    system_results: list[SystemEvalResult] = [no_filter_res, rules_res]
+
+    # 3. LLM-extracted filters (from cached LLM outputs, or synthetic snapshot columns on smoke corpus)
+    llm_source = "none"
+    llm_cached_postings = len(llm_fields_by_posting_id) if llm_fields_by_posting_id else 0
+    note: str | None = None
+
+    if llm_fields_by_posting_id:
+        llm_source = "llm_cache"
+        merged_by_id: dict[int, ExtractedFields] = {}
+        for p in snapshot.postings:
+            rules_fields = rules_by_id[p.posting_id]
+            llm_fields = llm_fields_by_posting_id.get(p.posting_id)
+            merged_by_id[p.posting_id] = merge_fields(
+                source=None,
+                llm=llm_fields,
+                rules=rules_fields,
+                llm_fields_enabled=_ALL_LLM_FIELDS_ENABLED,
+            ).fields
+        llm_res: SystemEvalResult | None = None
+        try:
+            with conn.transaction():
+                _apply_filter_columns_in_tx(conn, merged_by_id)
+                llm_res = _score_filter_system(
+                    conn,
+                    service=service,
+                    hard_queries=hard_queries,
+                    apply_filters=True,
+                    system_name="llm_filters",
+                    qrels_map=qrels_map,
+                    judged_pairs=judged_pairs,
+                )
+                raise _RollbackFilterUpdate()
+        except _RollbackFilterUpdate:
+            pass
+        if llm_res is None:
+            raise RuntimeError("LLM filter evaluation did not produce a result")
+        system_results.append(llm_res)
+    elif snapshot.manifest.is_synthetic:
+        llm_source = "synthetic_snapshot"
+        llm_cached_postings = len(snapshot.postings)
+        note = (
+            "SYNTHETIC smoke corpus: LLM filters row uses the synthetic snapshot's constructed fields (no LLM calls)."
+        )
+        llm_res_syn = _score_filter_system(
+            conn,
+            service=service,
+            hard_queries=hard_queries,
+            apply_filters=True,
+            system_name="llm_filters",
+            qrels_map=qrels_map,
+            judged_pairs=judged_pairs,
+        )
+        system_results.append(llm_res_syn)
+    else:
+        note = "LLM filters not evaluated: no cached LLM extraction output found in llm_cache."
+
+    ndcg_by_sys = {s.system: s.per_query_ndcg_at_10 for s in system_results}
+    exploratory: list[tuple[str, str]] = [("no_filter", "rules_filters")]
+    if "llm_filters" in ndcg_by_sys:
+        exploratory.append(("no_filter", "llm_filters"))
+        exploratory.append(("rules_filters", "llm_filters"))
+
+    comparisons = compare_systems(
+        ndcg_by_sys,
+        query_ids=query_ids,
+        planned_comparisons=(),
+        exploratory_comparisons=exploratory,
+        metric="nDCG@10",
+        n_resamples=n_resamples,
+        alpha=alpha,
+        seed=stats_seed,
+    )
+
+    return FilterEvalResult(
+        query_count=len(hard_queries),
+        query_ids=query_ids,
+        base_system=base_system,
+        llm_source=llm_source,
+        llm_cached_postings=llm_cached_postings,
+        systems=system_results,
+        comparisons=comparisons,
+        note=note,
+    )
+
+
 def evaluate_on_snapshot_db(
     conn: Connection[TupleRow],
     *,
@@ -414,6 +846,8 @@ def evaluate_on_snapshot_db(
     extra_systems: Mapping[str, TimedSystemRanker] | None = None,
     encoder: TextEncoder | None = None,
     reranker: Reranker | None = None,
+    llm_fields_by_posting_id: Mapping[int, ExtractedFields] | None = None,
+    include_filter_eval: bool = True,
     n_resamples: int = DEFAULT_N_RESAMPLES,
     alpha: float = DEFAULT_ALPHA,
     stats_seed: int = DEFAULT_STATS_SEED,
@@ -541,6 +975,23 @@ def evaluate_on_snapshot_db(
         seed=stats_seed,
     )
 
+    filter_eval: FilterEvalResult | None = None
+    if include_filter_eval:
+        filter_service = rerank_service if rerank_service is not None else service
+        filter_base_system = "hybrid_cross_encoder" if rerank_service is not None else "hybrid"
+        filter_eval = evaluate_filter_systems(
+            conn,
+            snapshot=snapshot,
+            queries=filtered_queries,
+            qrels=qrels,
+            service=filter_service,
+            base_system=filter_base_system,
+            llm_fields_by_posting_id=llm_fields_by_posting_id,
+            n_resamples=n_resamples,
+            alpha=alpha,
+            stats_seed=stats_seed,
+        )
+
     if enforce_no_llm:
         assert_no_llm_imported()
     return RetrievalEvalResult(
@@ -560,6 +1011,7 @@ def evaluate_on_snapshot_db(
         reranker_label=reranker_label,
         systems=system_results,
         comparisons=comparisons,
+        filter_eval=filter_eval,
     )
 
 
@@ -575,6 +1027,8 @@ def run_retrieval_eval(
     extra_systems: Mapping[str, TimedSystemRanker] | None = None,
     encoder: TextEncoder | None = None,
     reranker: Reranker | None = None,
+    llm_fields_by_posting_id: Mapping[int, ExtractedFields] | None = None,
+    include_filter_eval: bool = True,
     n_resamples: int = DEFAULT_N_RESAMPLES,
     alpha: float = DEFAULT_ALPHA,
     stats_seed: int = DEFAULT_STATS_SEED,
@@ -588,6 +1042,10 @@ def run_retrieval_eval(
     queries = load_queries(queries_path, split=split)
     qrels = load_qrels(qrels_path)
     snapshot = load_snapshot(parquet_path=parquet_path, manifest_path=manifest_path)
+
+    resolved_llm_fields = llm_fields_by_posting_id
+    if include_filter_eval and resolved_llm_fields is None and not snapshot.manifest.is_synthetic:
+        resolved_llm_fields = load_cached_llm_fields_from_db(server_database_url, snapshot.postings)
 
     if block_network:
         with (
@@ -605,6 +1063,8 @@ def run_retrieval_eval(
                 extra_systems=extra_systems,
                 encoder=encoder,
                 reranker=reranker,
+                llm_fields_by_posting_id=resolved_llm_fields,
+                include_filter_eval=include_filter_eval,
                 n_resamples=n_resamples,
                 alpha=alpha,
                 stats_seed=stats_seed,
@@ -623,6 +1083,8 @@ def run_retrieval_eval(
             extra_systems=extra_systems,
             encoder=encoder,
             reranker=reranker,
+            llm_fields_by_posting_id=resolved_llm_fields,
+            include_filter_eval=include_filter_eval,
             n_resamples=n_resamples,
             alpha=alpha,
             stats_seed=stats_seed,

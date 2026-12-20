@@ -151,6 +151,46 @@ def format_ablation_report(result: RetrievalEvalResult) -> str:
             )
         lines.extend(_format_table(comp_headers, comp_rows, right_align={3, 4}))
 
+    if result.filter_eval is not None:
+        fe = result.filter_eval
+        lines.append(
+            f"Hard-constraint filter eval | queries={fe.query_count} ({', '.join(fe.query_ids)}) | "
+            f"base={fe.base_system} | llm_source={fe.llm_source}"
+        )
+        fe_headers = [
+            "Filter mode",
+            "nDCG@10",
+            "Delta nDCG@10 (95% CI)",
+            "MRR@10",
+            "P@10",
+            "Recall@100*",
+            "Judged@10",
+            "Total p50/p95 ms",
+        ]
+        fe_rows: list[list[str]] = []
+        for sys_res in fe.systems:
+            if sys_res.system == "no_filter":
+                delta_str = "baseline"
+            else:
+                comp = _find_comparison(fe.comparisons, baseline="no_filter", system=sys_res.system)
+                delta_str = f"{comp.diff:+.4f} [{comp.ci_low:+.4f}, {comp.ci_high:+.4f}]" if comp is not None else "n/a"
+            lat_tuples = [(s.stage, s.p50_ms, s.p95_ms) for s in sys_res.stage_latencies]
+            fe_rows.append(
+                [
+                    sys_res.display_name,
+                    f"{sys_res.ndcg_at_10:.4f}",
+                    delta_str,
+                    f"{sys_res.mrr_at_10:.4f}",
+                    f"{sys_res.p_at_10:.4f}",
+                    f"{sys_res.recall_at_100:.4f}",
+                    f"{sys_res.judged_at_10:.4f}",
+                    _total_latency_cell(lat_tuples),
+                ]
+            )
+        lines.extend(_format_table(fe_headers, fe_rows, right_align={1, 3, 4, 5, 6, 7}))
+        if fe.note:
+            lines.append(f"Filter eval note: {fe.note}")
+
     lines.append(f"* {result.recall_note or RECALL_TABLE_NOTE}")
     if result.reranker_label:
         lines.append(f"Hybrid + cross-encoder row uses: {result.reranker_label}.")
