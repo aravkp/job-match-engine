@@ -149,7 +149,7 @@ Order: complete steps 1–6 locally against your Postgres database after Phase 0
 
 ## Phase 2 (T15): Multi-arch image build, Oracle VM provisioning, DNS/HTTPS, first deploy, daily schedule, uptime check, and backup/restore
 
-Order: complete steps 1–7 in order once Phase 1 ingestion is verified locally. If Oracle Always Free A1 capacity is unavailable in your home region after 3 days of trying, use the Render free web service + Neon Free fallback documented in [docs/DEPLOY.md](file:///Users/aravkapoor/job-match-engine-autopilot/docs/DEPLOY.md) (with int8 ONNX weights).
+Order: complete steps 1–6 in order once Phase 1 ingestion is verified locally. If Oracle Always Free A1 capacity is unavailable in your home region after 3 days of trying, use the Render free web service + Neon Free fallback documented in [docs/DEPLOY.md](file:///Users/aravkapoor/job-match-engine-autopilot/docs/DEPLOY.md) (with int8 ONNX weights).
 
 ### 1. Multi-arch container image build (`linux/amd64` and `linux/arm64`)
 - **What:** Verify `Dockerfile` builds cleanly for both `linux/amd64` and `linux/arm64` (fetching SHA-256 pinned `bge-small-en-v1.5` weights with `onnxruntime`, zero PyTorch, and non-root `jobmatch` user) and runs `docker compose` locally.
@@ -174,16 +174,24 @@ Order: complete steps 1–7 in order once Phase 1 ingestion is verified locally.
   1. **Home region & tenancy limit (Oracle Cloud Console):** Pick your home region carefully (immutable after creation). Create **one** Ampere A1 (`VM.Standard.A1.Flex`, `linux/arm64`) instance with **exactly 2 OCPU and 12 GB RAM** (the total Always Free A1 cap since June 2026; never exceed 2 OCPU / 12 GB even during free trial, or all A1 instances are disabled and deleted after 30 days). Use key-only SSH (`~/.ssh/id_ed25519.pub`).
   2. **Oracle Cloud firewall (VCN -> Security List / NSG):** Add ingress rules only for TCP `80` (`0.0.0.0/0`), TCP `443` (`0.0.0.0/0`), and TCP `22` (restricted to your own IP CIDR where possible). Never open port `5432`.
   3. **VM OS firewall & SSH hardening (on the VM):**
+     **Do not use `ufw` on an Oracle Ubuntu image.** Oracle warns that enabling UFW can stop the instance from booting, because UFW can drop the preinstalled iptables rules the boot volume needs (Oracle Compute known issues: "Ubuntu instance fails to reboot after enabling Uncomplicated Firewall (UFW)"). Oracle's Ubuntu images already run iptables from `/etc/iptables/rules.v4`, which allows SSH and ends `INPUT` with a `REJECT`. Add 80 and 443 there, and leave every other line (link-local, iSCSI, SSH) as it is:
      ```sh
-     # Ubuntu VM example (use firewall-cmd on Oracle Linux):
-     sudo ufw default deny incoming
-     sudo ufw default allow outgoing
-     sudo ufw allow 22/tcp
-     sudo ufw allow 80/tcp
-     sudo ufw allow 443/tcp
-     sudo ufw --force enable
+     # Ubuntu (Oracle image). Keep a copy for rollback first:
+     sudo cp /etc/iptables/rules.v4 /etc/iptables/rules.v4.bak
+     sudo grep -n 'dport 22' /etc/iptables/rules.v4   # the SSH ACCEPT line in the INPUT chain
+     sudo nano /etc/iptables/rules.v4
+     #   Directly below that SSH line, and above the final "-A INPUT -j REJECT ..." line, add:
+     #   -A INPUT -p tcp -m state --state NEW -m tcp --dport 80 -j ACCEPT
+     #   -A INPUT -p tcp -m state --state NEW -m tcp --dport 443 -j ACCEPT
+     sudo iptables-restore < /etc/iptables/rules.v4
+     sudo iptables -L INPUT -n --line-numbers         # 80 and 443 must appear above the REJECT line
+
+     # Oracle Linux instead (firewalld):
+     # sudo firewall-cmd --permanent --add-service=http --add-service=https && sudo firewall-cmd --reload
+
      # Confirm PasswordAuthentication no in /etc/ssh/sshd_config and reload sshd
      ```
+     Rollback for this sub-step: `sudo cp /etc/iptables/rules.v4.bak /etc/iptables/rules.v4 && sudo iptables-restore < /etc/iptables/rules.v4`. Keep your current SSH session open until a second SSH login works.
   4. **Docker + log rotation (on the VM):** Install Docker Engine + Compose v2 plugin, and configure `/etc/docker/daemon.json` so container logs never fill the disk:
      ```json
      {
@@ -240,7 +248,7 @@ Order: complete steps 1–7 in order once Phase 1 ingestion is verified locally.
   # From anywhere (replace <admin-key> and <your-domain> with your values): inspect source_runs status over 3 days
   curl -fsS -H "X-Admin-Key: <admin-key>" "https://<your-domain>/admin/runs?limit=50"
   ```
-- **Risk:** Low. If `worker` crashes or `boards.yaml` has a broken token, `/readyz` flips to `503` once the latest successful ingest exceeds `readyz_max_ingest_age_hours` (`48.0` h).
+- **Risk:** Low. `/readyz` only catches a total stop: it flips to `503` when no board at all has had a successful run within `readyz_max_ingest_age_hours` (`48.0` h), for example when `worker` is down. It takes the latest successful run across every source, so one working board keeps it at `200`. A single broken token in `boards.yaml` never shows on `/readyz`; spot failing boards in `/admin/runs` each day.
 - **Rollback:** Fix `config/boards.yaml` and run `curl -X POST -H "X-Admin-Key: <admin-key>" "https://<your-domain>/admin/ingest"` (or `docker compose --profile prod restart worker`).
 
 ### 5. External uptime check on `/readyz`
@@ -252,7 +260,10 @@ Order: complete steps 1–7 in order once Phase 1 ingestion is verified locally.
 ### 6. Off-machine encrypted backup target, nightly schedule, and first restore drill
 - **What:** Provision S3-compatible off-machine object storage (e.g., Cloudflare R2 free tier, Backblaze B2, or OCI Object Storage S3-compatible bucket — never GitHub, since backups can contain user keys/profiles), set `BACKUP_STORAGE_URI`, `BACKUP_ENCRYPTION_KEY`, and S3 credentials on the VM, schedule nightly `scripts/backup.sh`, and run a **first restore drill** with `scripts/restore.sh` into a throwaway Postgres database/container.
 - **Exact commands (on the VM):**
+  Run every command in this step in a root shell, because `/root/.jobmatch-backup.env` is readable only by root (as the `ubuntu` user, `. /root/...` is denied):
   ```sh
+  sudo -i
+  cd /home/ubuntu/job-match-engine   # wherever you cloned the repo in step 3
   # 1. Install awscli + postgresql-client-17 on the VM (matching pgvector/pgvector:1.0.0-pg17;
   #    add the PostgreSQL PGDG apt repo on Ubuntu/Debian if postgresql-client-17 is not in the default repo)
   # 2. Add backup environment variables to /root/.jobmatch-backup.env (chmod 600):
