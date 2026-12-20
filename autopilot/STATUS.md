@@ -1,6 +1,6 @@
 # Autopilot status
 
-Updated 21/12/2026, 12:40:55 am. 16 of 31 done, 2 blocked.
+Updated 21/12/2026, 12:51:42 am. 16 of 31 done, 2 blocked.
 
 | Task | Phase | What | Status | Notes |
 |---|---|---|---|---|
@@ -18,7 +18,7 @@ Updated 21/12/2026, 12:40:55 am. 16 of 31 done, 2 blocked.
 | T12 | 2 Search | Search core: full-text and vector retrieval, filters, RRF fusion, the search service and reasons | done | Ran verify.sh myself: ruff, mypy (103 files), migrations up/down/up, 654 passed. Ran each tests/test_search_*.py file against a throwaway Postgres. Read the diff. fulltext: OR-joined norm_tech lexemes through quote_literal::tsquery, lexeme_df pruning that falls back to the rarest term. vector: SET L |
 | T13 | 2 Search | API service: keys, auth, errors, health, search and admin | done | Final check. verify.sh passed on 6844670 (ruff, mypy, migrations up/down/up, 665 tests). I read the diff: the api/ modules, api.sql, the new api: keys in limits.yaml (existing values unchanged), DECISIONS #37 and tests/test_api_service.py. Each acceptance line has a real test on the throwaway DB. (1 |
 | T14 | 2 Search | Web pages: sign-up, search, job card and job page | done | All 6 acceptance lines met. verify.sh: 676 tests. Live check at 360/1280, JS off and on: sign-up, key once (gone on reload), HttpOnly+Lax cookie, plain POST / with JS off, HTMX with JS on, min_salary 1220001 submits, hostile title/company/location/skill/description ran no script, javascript: URLs dr |
-| T15 | 2 Search | Dockerfile, Caddy, backup and restore, query plans, and Phase 2 report | blocked | Final check. The three earlier problems are fixed; fix all of these, then look for the same kind of problem in the rest of the release queue and evidence.  1. (serious) autopilot/RELEASE-QUEUE.md Phase 2 step 2.3 tells the author to set up the VM firewall with 'sudo ufw ...' and 'sudo ufw --force en |
+| T15 | 2 Search | Dockerfile, Caddy, backup and restore, query plans, and Phase 2 report | blocked | Only two text fixes are needed; the code and all five acceptance lines checked out.  1. autopilot/evidence/phase-2.md, interview question 3, last sentence: it says recovery is proven by 'automating round-trip restore tests between two independent Postgres clusters (plus a scheduled restore drill in  |
 | T16 | 3 Eval v0 | Corpus snapshot, synthetic smoke corpus, and pooling for blind labelling | done | Final check (Claude). verify.sh run myself on c791bc1: ALL CHECKS PASSED, 694 tests. Read the diff from 12887c9: eval/snapshot.py, eval/pool.py, eval.sql, cli.py, the service.py mode param, the generator and the tests. Acceptance: (1) snapshot test exports to eval/private by default with the manifes |
 | T17 | 3 Eval v0 | Streamlit labelling app | blocked | You said this task was blocked: Blocked on acceptance line 4 (rendered screenshot of Streamlit app on smoke data on localhost:8501). All code, tests, and checks are complete and verified on autopilot/build (acc9267; autopilot/verify.sh passed: ruff, mypy 129 files + eval/label_app.py, migrations, 70 |
 | T18 | 3 Eval v0 | Metrics, statistics, systems, make eval, and Phase 3 report | review |  |
