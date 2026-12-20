@@ -16,13 +16,13 @@ ingest:
 	uv run jobmatch ingest
 
 test:
-	uv run pytest
+	uv run --group label pytest
 
 check:
 	uv run ruff check .
 	uv run ruff format --check .
-	uv run mypy src tests
-	uv run pytest
+	uv run --group label mypy src tests
+	uv run --group label pytest
 
 eval eval-test eval-llm bench:
 	@echo "not built yet (see autopilot/tasks.json)"

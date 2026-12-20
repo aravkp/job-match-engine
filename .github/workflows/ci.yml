@@ -43,7 +43,7 @@ jobs:
           enable-cache: true
 
       - name: Install locked dependencies
-        run: uv sync --locked
+        run: uv sync --locked --group label
 
       - name: Run database migrations
         run: make migrate
