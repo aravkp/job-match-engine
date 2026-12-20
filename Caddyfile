@@ -1,0 +1,5 @@
+{$JOBMATCH_HOSTNAME:localhost} {
+	encode gzip zstd
+
+	reverse_proxy api:8000
+}
