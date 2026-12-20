@@ -1,6 +1,6 @@
 # Autopilot status
 
-Updated 21/12/2026, 12:51:42 am. 16 of 31 done, 2 blocked.
+Updated 21/12/2026, 1:08:49 am. 17 of 31 done, 2 blocked.
 
 | Task | Phase | What | Status | Notes |
 |---|---|---|---|---|
@@ -21,7 +21,7 @@ Updated 21/12/2026, 12:51:42 am. 16 of 31 done, 2 blocked.
 | T15 | 2 Search | Dockerfile, Caddy, backup and restore, query plans, and Phase 2 report | blocked | Only two text fixes are needed; the code and all five acceptance lines checked out.  1. autopilot/evidence/phase-2.md, interview question 3, last sentence: it says recovery is proven by 'automating round-trip restore tests between two independent Postgres clusters (plus a scheduled restore drill in  |
 | T16 | 3 Eval v0 | Corpus snapshot, synthetic smoke corpus, and pooling for blind labelling | done | Final check (Claude). verify.sh run myself on c791bc1: ALL CHECKS PASSED, 694 tests. Read the diff from 12887c9: eval/snapshot.py, eval/pool.py, eval.sql, cli.py, the service.py mode param, the generator and the tests. Acceptance: (1) snapshot test exports to eval/private by default with the manifes |
 | T17 | 3 Eval v0 | Streamlit labelling app | blocked | You said this task was blocked: Blocked on acceptance line 4 (rendered screenshot of Streamlit app on smoke data on localhost:8501). All code, tests, and checks are complete and verified on autopilot/build (acc9267; autopilot/verify.sh passed: ruff, mypy 129 files + eval/label_app.py, migrations, 70 |
-| T18 | 3 Eval v0 | Metrics, statistics, systems, make eval, and Phase 3 report | review |  |
+| T18 | 3 Eval v0 | Metrics, statistics, systems, make eval, and Phase 3 report | done | Final check at 8c315c3. verify.sh passed (ruff, mypy, alembic up/down/up, 716 tests, eval smoke). (1) test_hand_computed_metrics_match_ranx_for_one_query computes nDCG@10 by hand with 2^g-1 gains (0/1/3/7), and MRR@10, P@10 and Recall@100 at grade>=2, over grades 0-3 plus unjudged and unretrieved do |
 | T19 | 4 Rerank and gate | Cross-encoder reranking with a time budget, and the HNSW recall sweep | todo |  |
 | T20 | 4 Rerank and gate | CI eval gate, and Phase 4 report | todo |  |
 | T21 | 5 LLM extraction | LLM client, shared quota, cache and call log | done | Read the diff 181285f..HEAD (llm/base, gemini, fake, quota, cache, call_log, llm.sql, config, tests). verify.sh: 410 passed, ruff/mypy/migrations clean. Checked the google-genai 3.9.0 citations in .venv: response_json_schema and thinking_config are fields on GenerateContentConfig, AFC defaults on un |
