@@ -7,6 +7,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 from datasketch import MinHash, MinHashLSH
@@ -17,9 +18,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from jobmatch.config import DedupConfig, load_limits
 from jobmatch.db.sql import get_query
-from jobmatch.queue.jobs import ClaimedJob
 
-DedupHandler = Callable[[Connection[TupleRow], ClaimedJob], None]
+if TYPE_CHECKING:
+    from jobmatch.queue.jobs import ClaimedJob
+
+DedupHandler = Callable[[Connection[TupleRow], "ClaimedJob"], None]
 
 _TOKEN_RE = re.compile(r"[^\W_]+(?:[+#][^\W_+#]*)*")
 _EXACT_MINHASH_PAIRWISE_LIMIT = 500

@@ -7,6 +7,7 @@ import json
 import math
 import threading
 from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING
 
 import numpy as np
 from numpy.typing import NDArray
@@ -18,9 +19,11 @@ from jobmatch.config import EmbeddingConfig
 from jobmatch.db.sql import get_query
 from jobmatch.embed.onnx_encoder import OnnxEncoder, TextEncoder
 from jobmatch.embed.templates import format_document_text
-from jobmatch.queue.jobs import ClaimedJob
 
-EmbedHandler = Callable[[Connection[TupleRow], ClaimedJob], None]
+if TYPE_CHECKING:
+    from jobmatch.queue.jobs import ClaimedJob
+
+EmbedHandler = Callable[[Connection[TupleRow], "ClaimedJob"], None]
 
 
 class EmbedPostingResult(BaseModel):

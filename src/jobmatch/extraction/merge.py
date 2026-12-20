@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from psycopg import Connection
 from psycopg.rows import TupleRow
@@ -14,11 +15,13 @@ from jobmatch.db.sql import get_query
 from jobmatch.extraction.rules import extract_rules_from_posting, extract_salary
 from jobmatch.models.extraction import ExtractedFields, ExtractionOrigin, MergeResult
 from jobmatch.models.posting import NormalizedPosting, RawPosting, RemoteType, SourceKind
-from jobmatch.queue.jobs import ClaimedJob
+
+if TYPE_CHECKING:
+    from jobmatch.queue.jobs import ClaimedJob
 
 RULES_EXTRACTOR_NAME = "rules-v1"
 SOURCE_EXTRACTOR_NAME = "source"
-ExtractHandler = Callable[[Connection[TupleRow], ClaimedJob], None]
+ExtractHandler = Callable[[Connection[TupleRow], "ClaimedJob"], None]
 
 _SCALAR_OR_LIST_FIELDS: tuple[str, ...] = (
     "title_norm",
