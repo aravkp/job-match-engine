@@ -357,7 +357,8 @@
       ],
       "model": "sonnet",
       "verifier": "sonnet",
-      "builder": "agy"
+      "builder": "agy",
+      "precheck": false
     },
     {
       "id": "T18",
@@ -504,9 +505,11 @@
         "Profile page screenshots at 360 and 1280 wide, looked at",
         "A test lists every table holding a user_id or reachable from one, creates data in each, calls DELETE /v1/me and finds none left for that user; export returns all of it (test)",
         "The inactivity purge works with an injected clock and days from config (test)",
-        "/privacy screenshot, looked at; text matches docs/PRIVACY.md"
+        "/privacy screenshot, looked at; text matches docs/PRIVACY.md",
+        "The profile and resume forms send their values by POST, never in a URL, and no GET route reads them; the years and salary floor fields accept any non-negative whole number, not only round ones (tests)"
       ],
-      "builder": "agy"
+      "builder": "agy",
+      "precheck": false
     },
     {
       "id": "T25",
@@ -566,9 +569,11 @@
         "Chat refuses without the opt-in; the opt-in text matches docs/PRIVACY.md (tests)",
         "Chat text is redacted before storage and before the fake model sees it; turn and length limits from config (tests)",
         "No key: chat answers with search results and the resting message (test, and a screenshot from the preview, which has no key)",
-        "Chat page screenshot with cited jobs linked"
+        "Chat page screenshot with cited jobs linked",
+        "The chat form sends the message by POST, never in a URL, and no GET route reads chat text; a refused, rate-limited or resting chat shows a readable message with and without JavaScript (tests)"
       ],
-      "builder": "agy"
+      "builder": "agy",
+      "precheck": false
     },
     {
       "id": "T28",
@@ -629,7 +634,8 @@
       ],
       "model": "sonnet",
       "verifier": "sonnet",
-      "builder": "agy"
+      "builder": "agy",
+      "precheck": false
     },
     {
       "id": "T31",

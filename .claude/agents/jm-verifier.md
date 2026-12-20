@@ -23,6 +23,12 @@ There are two checks, and the steps below are the same for both:
 4. Try to break it: empty, very long, unicode and hostile input (HTML and script in posting text, prompt injection in
    postings, `C++`/`C#`/`.NET`), NULL fields, a board that fails or returns half its jobs, a second identical run, a user
    with no profile, a missing key, a missing label file.
+   For pages, also try these, which T14 needed three rounds to get right: user text (a query, chat, profile values)
+   never goes in a URL, because access logs keep URLs, so forms that carry it POST and no GET route reads it; every
+   field takes ordinary values, so type a non-round number into each number field and see that the form sends; stored
+   placeholders (`*`, NULL, an empty list) read as words such as "Anywhere" or "not stated", never raw; a rate limit
+   or a server error shows a readable message with and without JavaScript, never raw JSON or a button that silently
+   does nothing.
 5. Read the diff for what CLAUDE.md forbids: an LLM import on the search path; resume text that could reach a log, the
    database or a request; model names or limits in code; written or edited labels, queries or baseline; a test split
    run; a number in README or docs that does not come from `eval/results/` or `bench/results/`; a loosened threshold,
@@ -49,6 +55,9 @@ Fail only for one of these (DECISIONS #30, #31):
 Do not fail for a wrong result you found by searching for unusual inputs, for missing recall on a deliberately cautious
 rule, or for taste. List those in the passing note, one line each with the input and what it gave, and the builder of
 a later task records them as known limitations. Each failed check costs another build and another check, so a fail
-must name something from the list above. Do not keep probing once you have enough to decide. An acceptance line that only the author can complete (labels, real keys,
+must name something from the list above. When you find a reason to fail, do not stop there: finish every acceptance
+line and steps 4 and 5, then fail once with every problem, numbered, so the next build fixes them all in one round
+(T14's first check stopped at two problems and missed a third that was already there, which cost a whole round). When
+you are passing, stop probing once every line is checked. An acceptance line that only the author can complete (labels, real keys,
 deployment) is met when the code, the instructions in RELEASE-QUEUE.md and a test with fakes are there. If you could
 not check something, say so in the notes.

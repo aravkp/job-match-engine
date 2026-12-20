@@ -8,7 +8,8 @@
 //   - builds: tasks marked "builder": "agy" are built by agy on every attempt, and a task agy cannot finish is parked
 //     for a person instead of rebuilt on Claude (CLAUDE_REBUILD=1 gives Claude Opus the last attempt, as before);
 //   - pre-check: a submitted task is first checked by agy; only work it passes reaches the Claude verifier, which still
-//     decides every pass (NO_AGY_PRECHECK=1 skips this step);
+//     decides every pass (NO_AGY_PRECHECK=1 skips this step for every task; "precheck": false in tasks.json skips it for
+//     one task, which page tasks use: DECISIONS #40);
 //   - the runner itself reruns verify.sh before any check, so a broken tree never costs a session;
 //   - when agy is out of quota, builds and pre-checks wait for it, with no limit on waits (AGY_FALLBACK=claude switches
 //     to Claude instead; MAX_AGY_WAITS caps the waits);
@@ -180,7 +181,7 @@ async function main() {
         const g = gate();
         if (!g.ok) { const b = bounce(task.id, `autopilot/verify.sh fails on the submitted tree:\n${g.tail ?? 'the tree changed after verify.sh passed'}`); log(`${task.id} gate failed before checking -> ${b.status}`); n--; continue; }
       }
-      const wantsPrecheck = agyInstalled() && !process.env.NO_AGY_PRECHECK && st.prechecked !== headTree() && st.precheckTried !== headTree();
+      const wantsPrecheck = agyInstalled() && !process.env.NO_AGY_PRECHECK && task.precheck !== false && st.prechecked !== headTree() && st.precheckTried !== headTree();
       if (wantsPrecheck && !agyUp() && AGY_FALLBACK === 'wait' && agyWaits < MAX_AGY_WAITS) {
         agyWaits++;
         log(`agy is resting until ${new Date(agyOffUntil).toLocaleTimeString('en-IN')}; waiting for its pre-check of ${task.id} instead of checking on Claude`);

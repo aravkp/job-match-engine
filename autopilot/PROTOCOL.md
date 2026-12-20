@@ -4,7 +4,9 @@ Nobody is watching and nobody will answer. Never end by asking a question.
 
 Read first: your task (`node autopilot/task.mjs show <ID>`), the defaults in `AUTOPILOT.md`, `CLAUDE.md`, and the docs
 your task names. Read `.claude/skills/run-jobmatch/SKILL.md` if you will look at pages. If the task has earlier notes, a
-previous attempt failed its check: start from those notes and `git log`.
+previous attempt failed its check: start from those notes and `git log`. Fix every numbered problem in them, then look
+for the same kind of problem in the rest of your change (one number field that rejects ordinary values means checking
+every field), because the next check starts again from scratch.
 
 CLAUDE.md applies in full, with one change: in this run **the task in `tasks.json` is the approved plan**. Do not wait
 for approval. Put your short plan at the top of your evidence file instead.
@@ -22,7 +24,9 @@ for approval. Put your short plan at the top of your evidence file instead.
    URL it prints, and `autopilot/db.sh down` the same dir when you finish.
 5. Look at your pages when the task has any. `autopilot/web.sh start` serves http://localhost:8010 with made-up
    postings; sign in as the skill says; Playwright saves screenshots in `.playwright-mcp/`. Open each screenshot and look
-   at it. Then `autopilot/web.sh stop`.
+   at it. Before you submit, try the page checks in `.claude/agents/jm-verifier.md` step 4 yourself: user text never
+   in a URL, every field takes ordinary values, placeholders read as words, errors readable with and without
+   JavaScript. Then `autopilot/web.sh stop`.
 6. When something breaks in an interesting way, add it to `docs/WHAT_BROKE.md` (symptom, cause, fix, how it is now
    prevented).
 7. Commit in small steps on `autopilot/build`, one concern each, short imperative messages.
