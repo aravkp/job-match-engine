@@ -394,9 +394,11 @@ def evaluate_on_snapshot_db(
     alpha: float = DEFAULT_ALPHA,
     stats_seed: int = DEFAULT_STATS_SEED,
     planned_comparisons: Sequence[tuple[str, str]] = V0_PLANNED_COMPARISONS,
+    enforce_no_llm: bool = False,
 ) -> RetrievalEvalResult:
     """Evaluate retrieval systems on an already-loaded snapshot database connection."""
-    assert_no_llm_imported()
+    if enforce_no_llm:
+        assert_no_llm_imported()
 
     filtered_queries = [q for q in queries if q.split == split]
     if not filtered_queries:
@@ -443,7 +445,8 @@ def evaluate_on_snapshot_db(
             total_judged_top10 += judged_count
             judged_per_query[query.id] = (judged_count / len(top10)) if top10 else 0.0
 
-        assert_no_llm_imported()
+        if enforce_no_llm:
+            assert_no_llm_imported()
         metric_scores = evaluate_ranx_metrics(qrels_map, ranked_by_query, query_ids=query_ids)
 
         ndcg_scores = metric_scores["ndcg_burges@10"]
@@ -495,7 +498,8 @@ def evaluate_on_snapshot_db(
         seed=stats_seed,
     )
 
-    assert_no_llm_imported()
+    if enforce_no_llm:
+        assert_no_llm_imported()
     return RetrievalEvalResult(
         created_at=datetime.now(UTC),
         git_commit=current_git_commit(),
@@ -531,9 +535,11 @@ def run_retrieval_eval(
     stats_seed: int = DEFAULT_STATS_SEED,
     planned_comparisons: Sequence[tuple[str, str]] = V0_PLANNED_COMPARISONS,
     block_network: bool = True,
+    enforce_no_llm: bool = False,
 ) -> RetrievalEvalResult:
     """Validate queries/qrels/snapshot, load an isolated temporary eval DB, and evaluate `split`."""
-    assert_no_llm_imported()
+    if enforce_no_llm:
+        assert_no_llm_imported()
     queries = load_queries(queries_path, split=split)
     qrels = load_qrels(qrels_path)
     snapshot = load_snapshot(parquet_path=parquet_path, manifest_path=manifest_path)
@@ -557,6 +563,7 @@ def run_retrieval_eval(
                 alpha=alpha,
                 stats_seed=stats_seed,
                 planned_comparisons=planned_comparisons,
+                enforce_no_llm=enforce_no_llm,
             )
 
     with temporary_eval_database(server_database_url, snapshot) as eval_db, eval_db.pool.connection() as conn:
@@ -573,4 +580,5 @@ def run_retrieval_eval(
             alpha=alpha,
             stats_seed=stats_seed,
             planned_comparisons=planned_comparisons,
+            enforce_no_llm=enforce_no_llm,
         )

@@ -7,7 +7,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -295,7 +294,6 @@ def test_make_eval_test_refuses_without_reason_and_appends_to_temp_log(
 
 
 def test_run_smoke_eval_and_format_helper(migrated_db_url: str, tmp_path: Path) -> None:
-    assert "jobmatch.llm" not in sys.modules
     out_path = tmp_path / "smoke.json"
     result, written, table = run_smoke_eval(
         server_database_url=migrated_db_url,

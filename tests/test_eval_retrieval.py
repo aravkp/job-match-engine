@@ -91,6 +91,7 @@ def test_hand_computed_metrics_match_ranx_for_one_query() -> None:
 
 def test_retrieval_eval_blocks_nonlocal_sockets_and_rejects_llm_imports(monkeypatch: pytest.MonkeyPatch) -> None:
     import socket
+    import subprocess
 
     with block_nonlocal_sockets(), pytest.raises(EvalNetworkBlockedError):
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -98,6 +99,19 @@ def test_retrieval_eval_blocks_nonlocal_sockets_and_rejects_llm_imports(monkeypa
             sock.connect(("93.184.216.34", 80))
         finally:
             sock.close()
+
+    # In a clean subprocess, importing the eval modules must never import LLM/agent modules.
+    proc = subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            "-c",
+            "import eval.retrieval, eval.stats, eval.report; eval.retrieval.assert_no_llm_imported()",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
 
     monkeypatch.setitem(sys.modules, "jobmatch.llm.fake", object())
     with pytest.raises(LlmImportForbiddenError):

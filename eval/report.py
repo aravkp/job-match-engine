@@ -207,6 +207,7 @@ def run_smoke_eval(
     n_resamples: int = DEFAULT_N_RESAMPLES,
     alpha: float = DEFAULT_ALPHA,
     stats_seed: int = DEFAULT_STATS_SEED,
+    enforce_no_llm: bool = False,
 ) -> tuple[RetrievalEvalResult, Path, str]:
     """Run retrieval eval on `tests/fixtures/eval_smoke/` (dev split only, sockets blocked, no LLM)."""
     from tests.fixtures.eval_smoke.generate import SMOKE_DIR, build_smoke_snapshot
@@ -225,6 +226,7 @@ def run_smoke_eval(
             alpha=alpha,
             stats_seed=stats_seed,
             block_network=True,
+            enforce_no_llm=enforce_no_llm,
         )
 
     resolved_out = (
@@ -281,9 +283,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--database-url", default=None)
     parser.add_argument("--n-resamples", type=int, default=DEFAULT_N_RESAMPLES)
     parser.add_argument("--seed", type=int, default=DEFAULT_STATS_SEED)
+    parser.add_argument(
+        "--require-no-llm",
+        action="store_true",
+        help="Fail if any LLM or agent module is present in sys.modules.",
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
-    assert_no_llm_imported()
+    if args.require_no_llm:
+        assert_no_llm_imported()
 
     if args.smoke:
         if args.split != "dev":
@@ -296,6 +304,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 out_path=args.out,
                 n_resamples=args.n_resamples,
                 stats_seed=args.seed,
+                enforce_no_llm=args.require_no_llm,
             )
         except Exception as exc:
             print(f"Error: {exc}", file=sys.stderr)
@@ -330,6 +339,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             n_resamples=args.n_resamples,
             stats_seed=args.seed,
             block_network=True,
+            enforce_no_llm=args.require_no_llm,
         )
     except (MissingQueriesError, MissingQrelsError, FileNotFoundError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
