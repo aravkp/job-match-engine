@@ -1,6 +1,6 @@
 # Autopilot status
 
-Updated 21/12/2026, 4:55:50 am. 23 of 31 done, 0 blocked.
+Updated 21/12/2026, 5:11:12 am. 24 of 31 done, 0 blocked.
 
 | Task | Phase | What | Status | Notes |
 |---|---|---|---|---|
@@ -25,7 +25,7 @@ Updated 21/12/2026, 4:55:50 am. 23 of 31 done, 0 blocked.
 | T19 | 4 Rerank and gate | Cross-encoder reranking with a time budget, and the HNSW recall sweep | done | verify.sh passes (733 tests, smoke eval has SYNTHETIC 'Hybrid + cross-encoder' row with latency and a fake-reranker note). Checked: rerank.py (timeout returns fused order + rerank_timeout; exception -> rerank_unavailable, logs only error type), model files pinned by SHA-256 in config/limits.yaml wit |
 | T20 | 4 Rerank and gate | CI eval gate, and Phase 4 report | done | verify.sh passed on b12388c (825 tests, ruff, mypy, migrations). Read the diff from 44940bb. Checked: (1) tests/test_eval_gate.py really runs the smoke gate on real Postgres. A reranker that reverses the order fails nDCG@10 (and the CLI exits 1). A broken hybrid first stage fails Recall@100. Droppin |
 | T21 | 5 LLM extraction | LLM client, shared quota, cache and call log | done | Read the diff 181285f..HEAD (llm/base, gemini, fake, quota, cache, call_log, llm.sql, config, tests). verify.sh: 410 passed, ruff/mypy/migrations clean. Checked the google-genai 3.9.0 citations in .venv: response_json_schema and thinking_config are fields on GenerateContentConfig, AFC defaults on un |
-| T22 | 5 LLM extraction | LLM extractor in batches of 8, and the Hacker News adapter | todo |  |
+| T22 | 5 LLM extraction | LLM extractor in batches of 8, and the Hacker News adapter | done | verify.sh passes (839 tests). Read the diff for hn.py, registry (one file, one line), llm.py evidence-quote check, and config (all 11 llm_fields_enabled still false, no limits changed). Tests cover batching by item id, single-item retry, split of unparsable batch, quote drop, 0 requests on rerun, bu |
 | T23 | 5 LLM extraction | Extraction eval and filter eval, and Phase 5 report | todo |  |
 | T24 | 6 Profiles | Profiles, local resume parsing that stores nothing, erasure, export and the privacy page | done | Checked: verify.sh passes on ea0d4eb (817 tests, ruff, mypy, migrations up/down/up, eval smoke). Read the diff: resume_parse, resume_upload, profile and web_profile routes, accounts.sql/py, profile_view, the middleware change, schedule, and the tests. Acceptance: (1) GET/PUT /v1/profile tried live,  |
 | T25 | 6 Profiles | Feedback, feedback shift, recommendations and cold start | todo |  |
