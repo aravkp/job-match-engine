@@ -288,7 +288,7 @@ def evaluate_ranx_metrics(
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        raw_scores: dict[str, Any] = ranx.evaluate(
+        ranx.evaluate(
             qrels_obj,
             run_obj,
             list(RANX_METRICS),
@@ -296,10 +296,12 @@ def evaluate_ranx_metrics(
             make_comparable=True,
         )
 
+    # ranx.Qrels and ranx.Run sort query IDs lexicographically internally, so raw array
+    # positions follow run_obj.get_query_ids() rather than the caller's query_ids order.
     out: dict[str, dict[str, float]] = {}
     for metric in RANX_METRICS:
-        arr = np.asarray(raw_scores[metric], dtype=np.float64)
-        out[metric] = {qid: float(arr[idx]) for idx, qid in enumerate(query_ids)}
+        scores_by_qid = run_obj.scores[metric]
+        out[metric] = {qid: float(scores_by_qid[qid]) for qid in query_ids}
     return out
 
 

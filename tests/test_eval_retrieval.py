@@ -89,6 +89,42 @@ def test_hand_computed_metrics_match_ranx_for_one_query() -> None:
     assert ranx_scores["recall@100-l2"]["q1"] == pytest.approx(expected_recall, abs=1e-9)
 
 
+def test_evaluate_ranx_metrics_preserves_unsorted_query_ids_mapping() -> None:
+    # q_z is a perfect hit; q_p has one marginal/relevant mix; q_a misses completely; q_b is empty.
+    # Input order is deliberately non-lexicographic (mirrors smoke queries.yaml where sq_p01 precedes sq_a01).
+    qrels_map = {
+        "q_z": {"1": 3},
+        "q_p": {"10": 2, "11": 3},
+        "q_a": {"2": 3},
+        "q_b": {"3": 3},
+    }
+    ranked_by_query = {
+        "q_z": [1],
+        "q_p": [99, 10],
+        "q_a": [999],
+        "q_b": [],
+    }
+    scores = evaluate_ranx_metrics(
+        qrels_map,
+        ranked_by_query,
+        query_ids=["q_z", "q_p", "q_a", "q_b"],
+    )
+
+    assert list(scores["ndcg_burges@10"].keys()) == ["q_z", "q_p", "q_a", "q_b"]
+    assert scores["ndcg_burges@10"]["q_z"] == pytest.approx(1.0, abs=1e-9)
+    assert scores["mrr@10-l2"]["q_z"] == pytest.approx(1.0, abs=1e-9)
+    assert scores["precision@10-l2"]["q_z"] == pytest.approx(0.1, abs=1e-9)
+    assert scores["recall@100-l2"]["q_z"] == pytest.approx(1.0, abs=1e-9)
+
+    assert scores["mrr@10-l2"]["q_p"] == pytest.approx(0.5, abs=1e-9)
+    assert scores["precision@10-l2"]["q_p"] == pytest.approx(0.1, abs=1e-9)
+    assert scores["recall@100-l2"]["q_p"] == pytest.approx(0.5, abs=1e-9)
+
+    for qid in ("q_a", "q_b"):
+        for metric in scores:
+            assert scores[metric][qid] == 0.0
+
+
 def test_retrieval_eval_blocks_nonlocal_sockets_and_rejects_llm_imports(monkeypatch: pytest.MonkeyPatch) -> None:
     import socket
     import subprocess
