@@ -573,6 +573,7 @@ def _run_alembic_upgrade(target_url: str) -> None:
     cfg = AlembicConfig()
     cfg.set_main_option("script_location", str(PROJECT_ROOT / "src" / "jobmatch" / "db" / "migrations"))
     cfg.set_main_option("prepend_sys_path", str(PROJECT_ROOT))
+    cfg.set_main_option("path_separator", "os")
     cfg.attributes["database_url"] = target_url
     alembic_command.upgrade(cfg, "head")
 
