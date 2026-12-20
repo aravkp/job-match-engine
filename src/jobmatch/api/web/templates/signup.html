@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+
+{% block title %}Sign up — Job Match Engine{% endblock %}
+
+{% block content %}
+<section class="panel" aria-labelledby="signup-heading">
+  <h1 id="signup-heading">Create an account</h1>
+
+  <div class="alert alert-info">
+    <p>{{ privacy_text }}</p>
+    <p><strong>{{ no_recovery_text }}</strong></p>
+  </div>
+
+  {% if error_message %}
+  <div class="alert alert-error" role="alert">
+    {{ error_message }}
+  </div>
+  {% endif %}
+
+  <form method="post" action="/signup" class="form-grid">
+    <label class="checkbox-item" for="is_adult">
+      <input type="checkbox" id="is_adult" name="is_adult" value="true" required {% if is_adult_checked %}checked{% endif %}>
+      <span>I am 18 or older</span>
+    </label>
+
+    <label class="checkbox-item" for="consent">
+      <input type="checkbox" id="consent" name="consent" value="true" required {% if consent_checked %}checked{% endif %}>
+      <span>I have read the notice above and consent to storing my profile, searches, and feedback.</span>
+    </label>
+
+    <div class="actions-row">
+      <button type="submit">Create account</button>
+      <a class="button-secondary" href="/signin">Already have a key? Sign in</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+
+{% block title %}{{ job.title }} — {{ job.company }} — Job Match Engine{% endblock %}
+
+{% block content %}
+<p><a href="/">Back to search</a></p>
+
+<article class="panel" aria-labelledby="job-heading">
+  <h1 id="job-heading">{{ job.title }}</h1>
+  <p class="job-card-meta">
+    <strong>{{ job.company }}</strong>
+    ·
+    <span class="{% if job.location_display == 'not stated' %}not-stated{% endif %}">{{ job.location_display }}</span>
+    {% if job.status != "active" %}
+    · <span class="tag">{{ job.status }}</span>
+    {% endif %}
+  </p>
+
+  <div class="card-links">
+    {% if job.apply_url %}
+    <a class="button" href="{{ job.apply_url }}" target="_blank" rel="noopener noreferrer">Apply</a>
+    {% endif %}
+    {% if job.source_url %}
+    <a class="button-secondary" href="{{ job.source_url }}" target="_blank" rel="noopener noreferrer">Source posting</a>
+    {% endif %}
+  </div>
+
+  <h2>Details</h2>
+  <dl class="detail-dl">
+    <div>
+      <dt>Workplace</dt>
+      <dd class="{% if job.remote_display == 'not stated' %}not-stated{% endif %}">{{ job.remote_display }}</dd>
+    </div>
+    <div>
+      <dt>Seniority</dt>
+      <dd class="{% if job.seniority_display == 'not stated' %}not-stated{% endif %}">{{ job.seniority_display }}</dd>
+    </div>
+    <div>
+      <dt>Minimum experience</dt>
+      <dd class="{% if job.min_years_display == 'not stated' %}not-stated{% endif %}">{{ job.min_years_display }}</dd>
+    </div>
+    <div>
+      <dt>Salary (annual INR)</dt>
+      <dd class="{% if job.salary_display == 'not stated' %}not-stated{% endif %}">{{ job.salary_display }}</dd>
+    </div>
+    <div>
+      <dt>Countries</dt>
+      <dd class="{% if job.countries_display == 'not stated' %}not-stated{% endif %}">{{ job.countries_display }}</dd>
+    </div>
+    <div>
+      <dt>Cities</dt>
+      <dd class="{% if job.cities_display == 'not stated' %}not-stated{% endif %}">{{ job.cities_display }}</dd>
+    </div>
+    <div>
+      <dt>Apply from (eligible countries)</dt>
+      <dd class="{% if job.eligible_display == 'not stated' %}not-stated{% endif %}">{{ job.eligible_display }}</dd>
+    </div>
+    <div>
+      <dt>Visa sponsorship</dt>
+      <dd class="{% if job.visa_display == 'not stated' %}not-stated{% endif %}">{{ job.visa_display }}</dd>
+    </div>
+    <div>
+      <dt>Posted at</dt>
+      <dd class="{% if job.posted_display == 'not stated' %}not-stated{% endif %}">{{ job.posted_display }}</dd>
+    </div>
+    <div>
+      <dt>Source</dt>
+      <dd>{{ job.source_name }} ({{ job.source_kind }})</dd>
+    </div>
+    <div>
+      <dt>First seen / Last seen</dt>
+      <dd>{{ job.first_seen_display }} / {{ job.last_seen_display }}</dd>
+    </div>
+  </dl>
+
+  {% if job.not_stated_labels %}
+  <p class="field-hint">Not stated in posting: {{ job.not_stated_labels | join(", ") }}</p>
+  {% endif %}
+
+  <h2>Skills</h2>
+  {% if job.skills %}
+  <ul class="tag-list" aria-label="Extracted skills">
+    {% for skill in job.skills %}
+    <li class="tag">{{ skill }}</li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="not-stated">not stated</p>
+  {% endif %}
+
+  <h2>Description</h2>
+  <p class="job-description">{{ job.description }}</p>
+</article>
+{% endblock %}

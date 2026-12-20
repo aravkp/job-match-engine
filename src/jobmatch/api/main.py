@@ -8,19 +8,21 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 from psycopg import Connection
 from psycopg.rows import TupleRow
 from psycopg_pool import ConnectionPool
 
 from jobmatch.api.errors import register_exception_handlers
 from jobmatch.api.limits import InProcessRateLimiter, RequestIdMiddleware
-from jobmatch.api.routes import admin, health, jobs, search, users
+from jobmatch.api.routes import admin, health, jobs, search, users, web
 from jobmatch.api.runtime import (
     AppRuntime,
     IngestRunner,
     default_encoder_factory,
     utc_now,
 )
+from jobmatch.api.web.view import WEB_STATIC_DIR
 from jobmatch.config import AppConfig, load_config
 from jobmatch.db.pool import create_pool
 from jobmatch.embed.onnx_encoder import TextEncoder
@@ -109,11 +111,14 @@ def create_app(
     application.add_middleware(RequestIdMiddleware)
     register_exception_handlers(application)
 
+    application.mount("/static", StaticFiles(directory=str(WEB_STATIC_DIR)), name="static")
+
     application.include_router(health.router)
     application.include_router(users.router)
     application.include_router(search.router)
     application.include_router(jobs.router)
     application.include_router(admin.router)
+    application.include_router(web.router)
     return application
 
 

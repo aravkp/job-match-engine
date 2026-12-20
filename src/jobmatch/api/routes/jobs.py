@@ -137,14 +137,11 @@ def _row_to_job_detail(row: tuple[object, ...]) -> JobDetail:
     )
 
 
-@router.get("/{job_id}", response_model=JobDetail)
-def get_job(
-    job_id: Annotated[int, Path(gt=0)],
-    user: Annotated[AuthenticatedUser, Depends(require_authenticated_user)],
-    pool: Annotated[ConnectionPool[Connection[TupleRow]], Depends(get_pool)],
+def fetch_job_detail(
+    pool: ConnectionPool[Connection[TupleRow]],
+    job_id: int,
 ) -> JobDetail:
-    """Fetch stored fields and description for a single job posting."""
-    del user
+    """Fetch stored fields and description for a single job posting or raise 404 ApiError."""
     with pool.connection() as conn:
         row = conn.execute(
             get_query("get_job_detail", "api.sql"),
@@ -157,6 +154,17 @@ def get_job(
             message=f"Job {job_id} not found.",
         )
     return _row_to_job_detail(row)
+
+
+@router.get("/{job_id}", response_model=JobDetail)
+def get_job(
+    job_id: Annotated[int, Path(gt=0)],
+    user: Annotated[AuthenticatedUser, Depends(require_authenticated_user)],
+    pool: Annotated[ConnectionPool[Connection[TupleRow]], Depends(get_pool)],
+) -> JobDetail:
+    """Fetch stored fields and description for a single job posting."""
+    del user
+    return fetch_job_detail(pool, job_id)
 
 
 @router.post("/compare", response_model=CompareJobsResponse)

@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="htmx-config" content='{"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"422","swap":true},{"code":"[45]..","swap":false,"error":true}]}'>
+  <title>{% block title %}Job Match Engine{% endblock %}</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/htmx-2.0.4.min.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  {% if has_synthetic_data %}
+  <div class="banner" role="status">
+    <div class="container">
+      <strong>Made-up data notice:</strong> This database contains synthetic, made-up job postings for local testing and preview, not real openings.
+    </div>
+  </div>
+  {% endif %}
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/">Job Match Engine</a>
+      <nav class="primary-nav" aria-label="Primary">
+        <a href="/">Search</a>
+        {% if signed_in %}
+        <form class="inline-form" method="post" action="/signout">
+          <button type="submit" class="button-secondary">Sign out</button>
+        </form>
+        {% else %}
+        <a href="/signup">Sign up</a>
+        <a href="/signin">Sign in</a>
+        {% endif %}
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-content" class="container">
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <p>
+        Companies: to request removal of your job postings, contact us at
+        {% if contact_url %}
+        <a href="{{ contact_url }}" rel="noopener noreferrer">{{ contact_url }}</a>.
+        {% else %}
+        the project repository.
+        {% endif %}
+      </p>
+      <p>Accounts use a random key with no email or name.</p>
+    </div>
+  </footer>
+</body>
+</html>

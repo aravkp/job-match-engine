@@ -1,0 +1,522 @@
+"""Server-rendered Jinja + HTMX web pages (/, /signup, /signup/key, /signin, /signout, /jobs/{id})."""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+import psycopg
+from fastapi import APIRouter, Depends, Form, Path, Request, Response, status
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
+from psycopg_pool import PoolTimeout
+from starlette.datastructures import FormData
+
+from jobmatch.api.auth import (
+    SESSION_COOKIE_NAME,
+    authenticate_key_token,
+    set_auth_cookie,
+    should_use_secure_cookie,
+    try_authenticated_user,
+)
+from jobmatch.api.errors import ApiError
+from jobmatch.api.routes.jobs import fetch_job_detail
+from jobmatch.api.routes.search import execute_user_search
+from jobmatch.api.routes.users import create_account
+from jobmatch.api.runtime import AppRuntime, get_pool, get_runtime
+from jobmatch.api.web.view import (
+    K_OPTIONS,
+    REMOTE_TYPE_OPTIONS,
+    SENIORITY_OPTIONS,
+    SIGNUP_NO_RECOVERY_TEXT,
+    SIGNUP_PRIVACY_TEXT,
+    WEB_CONSENT_VERSION,
+    WEB_TEMPLATES_DIR,
+    SearchFormState,
+    parse_search_form,
+    to_job_card_view,
+    to_job_page_view,
+)
+from jobmatch.db.pool import DatabaseUnavailableError
+from jobmatch.ingest.maintenance import database_has_synthetic_data
+
+router = APIRouter(tags=["web"], include_in_schema=False)
+
+SIGNUP_ONCE_COOKIE_NAME = "jm_signup_once"
+templates = Jinja2Templates(directory=str(WEB_TEMPLATES_DIR))
+
+
+def _is_truthy_form_flag(value: str | None) -> bool:
+    if value is None:
+        return False
+    return value.strip().lower() in {"true", "1", "on", "yes"}
+
+
+def _form_str(form: FormData, key: str) -> str:
+    raw = form.get(key)
+    return raw if isinstance(raw, str) else ""
+
+
+def _form_str_opt(form: FormData, key: str) -> str | None:
+    raw = form.get(key)
+    return raw if isinstance(raw, str) else None
+
+
+def _form_str_list(form: FormData, key: str) -> list[str]:
+    return [item for item in form.getlist(key) if isinstance(item, str)]
+
+
+def _has_synthetic_data(runtime: AppRuntime) -> bool:
+    if runtime.pool is None:
+        return False
+    try:
+        with runtime.pool.connection() as conn:
+            return database_has_synthetic_data(conn)
+    except (DatabaseUnavailableError, PoolTimeout, psycopg.Error, OSError):
+        return False
+
+
+def _base_context(runtime: AppRuntime, *, signed_in: bool) -> dict[str, object]:
+    return {
+        "has_synthetic_data": _has_synthetic_data(runtime),
+        "contact_url": runtime.config.limits.ingest.user_agent_contact,
+        "signed_in": signed_in,
+    }
+
+
+def _rate_limit_headers(response: Response) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    for key in ("X-RateLimit-Limit", "X-RateLimit-Remaining"):
+        val = response.headers.get(key)
+        if val is not None:
+            headers[key] = val
+    return headers
+
+
+@router.get("/signup", response_class=HTMLResponse)
+def signup_page(
+    request: Request,
+    response: Response,
+    runtime: Annotated[AppRuntime, Depends(get_runtime)],
+) -> HTMLResponse:
+    """Render the 18+ and privacy consent sign-up page."""
+    signed_in = try_authenticated_user(request, response, runtime, enforce_rate_limit=False) is not None
+    context = {
+        **_base_context(runtime, signed_in=signed_in),
+        "privacy_text": SIGNUP_PRIVACY_TEXT,
+        "no_recovery_text": SIGNUP_NO_RECOVERY_TEXT,
+        "is_adult_checked": False,
+        "consent_checked": False,
+        "error_message": None,
+    }
+    return templates.TemplateResponse(request, "signup.html", context=context)
+
+
+@router.post("/signup", response_model=None)
+def signup_submit(
+    request: Request,
+    response: Response,
+    runtime: Annotated[AppRuntime, Depends(get_runtime)],
+    is_adult: Annotated[str | None, Form()] = None,
+    consent: Annotated[str | None, Form()] = None,
+) -> Response:
+    """Create a pseudonymous account, set the session cookie, and redirect to the one-time key page."""
+    adult_ok = _is_truthy_form_flag(is_adult)
+    consent_ok = _is_truthy_form_flag(consent)
+
+    if not adult_ok or not consent_ok:
+        signed_in = try_authenticated_user(request, response, runtime, enforce_rate_limit=False) is not None
+        missing_msg = (
+            "Confirm both that you are 18 or older and that you consent to the terms above."
+            if not adult_ok and not consent_ok
+            else (
+                "You must confirm that you are 18 or older to sign up."
+                if not adult_ok
+                else "You must accept the privacy notice to create an account."
+            )
+        )
+        context = {
+            **_base_context(runtime, signed_in=signed_in),
+            "privacy_text": SIGNUP_PRIVACY_TEXT,
+            "no_recovery_text": SIGNUP_NO_RECOVERY_TEXT,
+            "is_adult_checked": adult_ok,
+            "consent_checked": consent_ok,
+            "error_message": missing_msg,
+        }
+        return templates.TemplateResponse(
+            request,
+            "signup.html",
+            context=context,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
+
+    pool = get_pool(runtime)
+    created = create_account(
+        pool,
+        consent_version=WEB_CONSENT_VERSION,
+        consent_at=runtime.clock(),
+    )
+    flash_token = runtime.issue_one_time_key(created.api_key)
+
+    redirect_resp = RedirectResponse(url="/signup/key", status_code=status.HTTP_303_SEE_OTHER)
+    set_auth_cookie(redirect_resp, request, created.api_key)
+    redirect_resp.set_cookie(
+        key=SIGNUP_ONCE_COOKIE_NAME,
+        value=flash_token,
+        httponly=True,
+        samesite="lax",
+        secure=should_use_secure_cookie(request),
+        path="/signup/key",
+    )
+    return redirect_resp
+
+
+@router.get("/signup/key", response_class=HTMLResponse)
+def signup_key_page(
+    request: Request,
+    response: Response,
+    runtime: Annotated[AppRuntime, Depends(get_runtime)],
+) -> HTMLResponse:
+    """Display the newly created key at most once; subsequent reloads never show it again."""
+    flash_token = request.cookies.get(SIGNUP_ONCE_COOKIE_NAME)
+    api_key = runtime.consume_one_time_key(flash_token)
+    signed_in = try_authenticated_user(request, response, runtime, enforce_rate_limit=False) is not None
+
+    context = {
+        **_base_context(runtime, signed_in=signed_in),
+        "api_key": api_key,
+    }
+    rendered = templates.TemplateResponse(
+        request,
+        "key.html",
+        context=context,
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Pragma": "no-cache",
+        },
+    )
+    rendered.delete_cookie(
+        key=SIGNUP_ONCE_COOKIE_NAME,
+        path="/signup/key",
+        httponly=True,
+        samesite="lax",
+        secure=should_use_secure_cookie(request),
+    )
+    return rendered
+
+
+@router.get("/signin", response_class=HTMLResponse)
+def signin_page(
+    request: Request,
+    response: Response,
+    runtime: Annotated[AppRuntime, Depends(get_runtime)],
+) -> HTMLResponse:
+    """Render the key sign-in form."""
+    signed_in = try_authenticated_user(request, response, runtime, enforce_rate_limit=False) is not None
+    context = {
+        **_base_context(runtime, signed_in=signed_in),
+        "error_message": None,
+    }
+    return templates.TemplateResponse(request, "signin.html", context=context)
+
+
+@router.post("/signin", response_model=None)
+def signin_submit(
+    request: Request,
+    response: Response,
+    runtime: Annotated[AppRuntime, Depends(get_runtime)],
+    api_key: Annotated[str, Form()] = "",
+) -> Response:
+    """Verify the submitted API key, set the HttpOnly session cookie, and redirect to /."""
+    cleaned_key = api_key.strip()
+    if not cleaned_key:
+        signed_in = try_authenticated_user(request, response, runtime, enforce_rate_limit=False) is not None
+        return templates.TemplateResponse(
+            request,
+            "signin.html",
+            context={
+                **_base_context(runtime, signed_in=signed_in),
+                "error_message": "Enter your account key.",
+            },
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
+
+    pool = get_pool(runtime)
+    user = authenticate_key_token(pool, cleaned_key, now=runtime.clock())
+    if user is None:
+        return templates.TemplateResponse(
+            request,
+            "signin.html",
+            context={
+                **_base_context(runtime, signed_in=False),
+                "error_message": "Key not recognized. Check that you pasted the full key or create a new account.",
+            },
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        )
+
+    redirect_resp = RedirectResponse(url="/", status_code=status.HTTP_303_SEE_OTHER)
+    set_auth_cookie(redirect_resp, request, cleaned_key)
+    return redirect_resp
+
+
+@router.post("/signout", response_class=RedirectResponse)
+def signout_submit(request: Request) -> RedirectResponse:
+    """Clear the session cookie and redirect to /signin."""
+    redirect_resp = RedirectResponse(url="/signin", status_code=status.HTTP_303_SEE_OTHER)
+    redirect_resp.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=should_use_secure_cookie(request),
+    )
+    return redirect_resp
+
+
+def _render_search_view(
+    request: Request,
+    *,
+    runtime: AppRuntime,
+    signed_in: bool,
+    form_state: SearchFormState,
+    cards: list[object],
+    degraded: list[str],
+    has_searched: bool,
+    error_message: str | None,
+    is_htmx: bool,
+    status_code: int = 200,
+    headers: dict[str, str] | None = None,
+) -> HTMLResponse:
+    context = {
+        **_base_context(runtime, signed_in=signed_in),
+        "form_state": form_state,
+        "cards": cards,
+        "degraded": degraded,
+        "has_searched": has_searched,
+        "error_message": error_message,
+        "remote_options": REMOTE_TYPE_OPTIONS,
+        "seniority_options": SENIORITY_OPTIONS,
+        "k_options": K_OPTIONS,
+    }
+    template_name = "partials/results.html" if is_htmx else "search.html"
+    return templates.TemplateResponse(
+        request,
+        template_name,
+        context=context,
+        status_code=status_code,
+        headers=headers,
+    )
+
+
+@router.get("/", response_class=HTMLResponse)
+def search_page(
+    request: Request,
+    response: Response,
+    runtime: Annotated[AppRuntime, Depends(get_runtime)],
+) -> HTMLResponse:
+    """Render the job search page (and optional GET query results if signed in)."""
+    user = try_authenticated_user(request, response, runtime, enforce_rate_limit=False)
+    signed_in = user is not None
+    raw_query = request.query_params.get("query", "").strip()
+
+    if user is None or not raw_query:
+        return _render_search_view(
+            request,
+            runtime=runtime,
+            signed_in=signed_in,
+            form_state=SearchFormState(query=raw_query),
+            cards=[],
+            degraded=[],
+            has_searched=False,
+            error_message=None,
+            is_htmx=False,
+        )
+
+    user = try_authenticated_user(request, response, runtime, enforce_rate_limit=True)
+    if user is None:
+        return _render_search_view(
+            request,
+            runtime=runtime,
+            signed_in=False,
+            form_state=SearchFormState(query=raw_query),
+            cards=[],
+            degraded=[],
+            has_searched=False,
+            error_message=None,
+            is_htmx=False,
+        )
+
+    qp = request.query_params
+    form_state, search_req, parse_error = parse_search_form(
+        query=raw_query,
+        remote_types=qp.getlist("remote_types"),
+        seniority=qp.getlist("seniority"),
+        countries_text=qp.get("countries", ""),
+        cities_text=qp.get("cities", ""),
+        apply_from=qp.get("apply_from", ""),
+        min_salary_inr_text=qp.get("min_salary_inr", ""),
+        exclude_unknown_raw=qp.get("exclude_unknown"),
+        include_unknown_raw=qp.get("include_unknown"),
+        k_raw=qp.get("k", "10"),
+    )
+    if parse_error is not None or search_req is None:
+        return _render_search_view(
+            request,
+            runtime=runtime,
+            signed_in=True,
+            form_state=form_state,
+            cards=[],
+            degraded=[],
+            has_searched=False,
+            error_message=parse_error,
+            is_htmx=False,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            headers=_rate_limit_headers(response),
+        )
+
+    search_resp = execute_user_search(
+        body=search_req,
+        user_id=user.user_id,
+        runtime=runtime,
+        pool=get_pool(runtime),
+    )
+    cards: list[object] = [to_job_card_view(item) for item in search_resp.results]
+    return _render_search_view(
+        request,
+        runtime=runtime,
+        signed_in=True,
+        form_state=form_state,
+        cards=cards,
+        degraded=search_resp.degraded,
+        has_searched=True,
+        error_message=None,
+        is_htmx=False,
+        headers=_rate_limit_headers(response),
+    )
+
+
+@router.post("/", response_class=HTMLResponse)
+async def search_submit(
+    request: Request,
+    response: Response,
+    runtime: Annotated[AppRuntime, Depends(get_runtime)],
+) -> HTMLResponse:
+    """Handle search form submissions for both plain POST (no JS) and HTMX partial swaps."""
+    is_htmx = request.headers.get("hx-request", "").strip().lower() == "true"
+    user = try_authenticated_user(request, response, runtime, enforce_rate_limit=True)
+    if user is None:
+        if is_htmx:
+            return HTMLResponse(
+                content='<div class="alert alert-error" role="alert">Sign in required.</div>',
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                headers={"HX-Redirect": "/signin"},
+            )
+        return templates.TemplateResponse(
+            request,
+            "error.html",
+            context={
+                **_base_context(runtime, signed_in=False),
+                "error_title": "Sign in required",
+                "error_message": "Sign in with your account key or create an account to search jobs.",
+                "show_auth_links": True,
+            },
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        )
+
+    form = await request.form()
+    form_state, search_req, parse_error = parse_search_form(
+        query=_form_str(form, "query"),
+        remote_types=_form_str_list(form, "remote_types"),
+        seniority=_form_str_list(form, "seniority"),
+        countries_text=_form_str(form, "countries"),
+        cities_text=_form_str(form, "cities"),
+        apply_from=_form_str(form, "apply_from"),
+        min_salary_inr_text=_form_str(form, "min_salary_inr"),
+        exclude_unknown_raw=_form_str_opt(form, "exclude_unknown"),
+        include_unknown_raw=_form_str_opt(form, "include_unknown"),
+        k_raw=_form_str(form, "k") or "10",
+    )
+
+    headers = _rate_limit_headers(response)
+    if parse_error is not None or search_req is None:
+        return _render_search_view(
+            request,
+            runtime=runtime,
+            signed_in=True,
+            form_state=form_state,
+            cards=[],
+            degraded=[],
+            has_searched=False,
+            error_message=parse_error,
+            is_htmx=is_htmx,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            headers=headers,
+        )
+
+    search_resp = execute_user_search(
+        body=search_req,
+        user_id=user.user_id,
+        runtime=runtime,
+        pool=get_pool(runtime),
+    )
+    cards: list[object] = [to_job_card_view(item) for item in search_resp.results]
+    return _render_search_view(
+        request,
+        runtime=runtime,
+        signed_in=True,
+        form_state=form_state,
+        cards=cards,
+        degraded=search_resp.degraded,
+        has_searched=True,
+        error_message=None,
+        is_htmx=is_htmx,
+        headers=headers,
+    )
+
+
+@router.get("/jobs/{job_id}", response_class=HTMLResponse)
+def job_page(
+    job_id: Annotated[int, Path(gt=0)],
+    request: Request,
+    response: Response,
+    runtime: Annotated[AppRuntime, Depends(get_runtime)],
+) -> HTMLResponse:
+    """Render the full detail page for a single job posting."""
+    user = try_authenticated_user(request, response, runtime, enforce_rate_limit=True)
+    if user is None:
+        return templates.TemplateResponse(
+            request,
+            "error.html",
+            context={
+                **_base_context(runtime, signed_in=False),
+                "error_title": "Sign in required",
+                "error_message": "Sign in with your account key or create an account to view this job posting.",
+                "show_auth_links": True,
+            },
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        )
+
+    try:
+        detail = fetch_job_detail(get_pool(runtime), job_id)
+    except ApiError as exc:
+        return templates.TemplateResponse(
+            request,
+            "error.html",
+            context={
+                **_base_context(runtime, signed_in=True),
+                "error_title": "Job not found",
+                "error_message": exc.message,
+                "show_auth_links": False,
+            },
+            status_code=exc.status_code,
+            headers=_rate_limit_headers(response),
+        )
+
+    return templates.TemplateResponse(
+        request,
+        "job.html",
+        context={
+            **_base_context(runtime, signed_in=True),
+            "job": to_job_page_view(detail),
+        },
+        headers=_rate_limit_headers(response),
+    )

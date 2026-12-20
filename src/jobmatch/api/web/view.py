@@ -1,0 +1,373 @@
+"""Formatting helpers, safe URL checks, and view models for the web UI."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from pydantic import ValidationError
+
+from jobmatch.api.schemas import JobDetail, SearchRequest
+from jobmatch.models.extraction import Seniority
+from jobmatch.models.posting import RemoteType
+from jobmatch.models.search import Filters, SearchResult
+
+WEB_DIR = Path(__file__).resolve().parent
+WEB_TEMPLATES_DIR = WEB_DIR / "templates"
+WEB_STATIC_DIR = WEB_DIR / "static"
+
+WEB_CONSENT_VERSION = "v1"
+
+# Exact sign-up notice from docs/PRIVACY.md ("Text for the app").
+SIGNUP_PRIVACY_TEXT = (
+    "We store the skills and preferences you enter, your searches, and the jobs you save or dismiss, "
+    "to rank jobs for you. We do not ask for your name or email. If you upload a resume, it is read on "
+    "our server to pre-fill the form and is then discarded. You can export or delete everything at any time. "
+    "You must be 18 or older."
+)
+SIGNUP_NO_RECOVERY_TEXT = "There is no email or name, so a lost key cannot be recovered."
+
+REMOTE_TYPE_OPTIONS: tuple[tuple[RemoteType, str], ...] = (
+    ("remote", "Remote"),
+    ("hybrid", "Hybrid"),
+    ("onsite", "On-site"),
+)
+
+SENIORITY_OPTIONS: tuple[tuple[Seniority, str], ...] = (
+    ("intern", "Intern"),
+    ("entry", "Entry"),
+    ("mid", "Mid"),
+    ("senior", "Senior"),
+    ("staff_plus", "Staff+"),
+    ("manager", "Manager"),
+)
+
+K_OPTIONS: tuple[int, ...] = (10, 20, 50)
+
+_NOT_STATED_LABELS: dict[str, str] = {
+    "remote_type": "workplace",
+    "countries": "country",
+    "cities": "city",
+    "seniority": "seniority",
+    "min_years": "min years",
+    "salary": "salary",
+    "eligible_countries": "eligibility",
+}
+
+_REMOTE_LABELS: dict[str, str] = {
+    "remote": "Remote",
+    "hybrid": "Hybrid",
+    "onsite": "On-site",
+}
+
+_SENIORITY_LABELS: dict[str, str] = {
+    "intern": "Intern",
+    "entry": "Entry",
+    "mid": "Mid",
+    "senior": "Senior",
+    "staff_plus": "Staff+",
+    "manager": "Manager",
+}
+
+
+def sanitize_external_url(raw_url: str | None) -> str | None:
+    """Allow only http/https external URLs in href attributes so untrusted posting data cannot inject scripts."""
+    if raw_url is None:
+        return None
+    cleaned = raw_url.strip()
+    if not cleaned:
+        return None
+    try:
+        parsed = urlsplit(cleaned)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        return None
+    return cleaned
+
+
+def format_inr_digits(amount: int) -> str:
+    """Format an integer INR amount with Indian digit grouping."""
+    if amount < 0:
+        return f"-{format_inr_digits(-amount)}"
+    digits = str(amount)
+    if len(digits) <= 3:
+        return f"₹{digits}"
+    last_three = digits[-3:]
+    rest = digits[:-3]
+    groups: list[str] = []
+    while len(rest) > 2:
+        groups.append(rest[-2:])
+        rest = rest[:-2]
+    if rest:
+        groups.append(rest)
+    grouped = ",".join(reversed(groups))
+    return f"₹{grouped},{last_three}"
+
+
+def format_salary_range(min_inr: int | None, max_inr: int | None) -> str:
+    """Format annual INR salary bounds, returning 'not stated' when both are unknown."""
+    if min_inr is None and max_inr is None:
+        return "not stated"
+    if min_inr is not None and max_inr is not None:
+        if min_inr == max_inr:
+            return f"{format_inr_digits(min_inr)} / yr"
+        return f"{format_inr_digits(min_inr)} – {format_inr_digits(max_inr)} / yr"
+    if min_inr is not None:
+        return f"From {format_inr_digits(min_inr)} / yr"
+    if max_inr is not None:
+        return f"Up to {format_inr_digits(max_inr)} / yr"
+    return "not stated"
+
+
+def format_min_years(min_years: int | None) -> str:
+    """Format minimum years of experience or 'not stated'."""
+    if min_years is None:
+        return "not stated"
+    unit = "year" if min_years == 1 else "years"
+    return f"{min_years}+ {unit}"
+
+
+def format_utc_date(dt: datetime | None) -> str:
+    """Format a UTC timestamp for display or 'not stated' when absent."""
+    if dt is None:
+        return "not stated"
+    utc_dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    return utc_dt.strftime("%Y-%m-%d %H:%M UTC")
+
+
+def format_not_stated_list(fields: Sequence[str]) -> list[str]:
+    """Map internal not_stated field keys to human-readable labels."""
+    return [_NOT_STATED_LABELS.get(item, item.replace("_", " ")) for item in fields]
+
+
+@dataclass(frozen=True)
+class JobCardView:
+    """Display model for one search result card."""
+
+    posting_id: int
+    title: str
+    company: str
+    location_display: str
+    remote_display: str
+    seniority_display: str
+    min_years_display: str
+    salary_display: str
+    posted_display: str
+    reasons: list[str]
+    not_stated_labels: list[str]
+    skills: list[str]
+    source_url: str | None
+    apply_url: str | None
+
+
+@dataclass(frozen=True)
+class JobPageView:
+    """Display model for the full job detail page."""
+
+    posting_id: int
+    title: str
+    company: str
+    status: str
+    location_display: str
+    remote_display: str
+    seniority_display: str
+    min_years_display: str
+    salary_display: str
+    countries_display: str
+    cities_display: str
+    eligible_display: str
+    visa_display: str
+    posted_display: str
+    first_seen_display: str
+    last_seen_display: str
+    source_name: str
+    source_kind: str
+    skills: list[str]
+    description: str
+    source_url: str | None
+    apply_url: str | None
+    not_stated_labels: list[str]
+
+
+def to_job_card_view(result: SearchResult) -> JobCardView:
+    """Build an autoescape-ready JobCardView from a SearchResult."""
+    return JobCardView(
+        posting_id=result.posting_id,
+        title=result.title,
+        company=result.company,
+        location_display=result.location if result.location else "not stated",
+        remote_display=_REMOTE_LABELS[result.remote_type] if result.remote_type else "not stated",
+        seniority_display=_SENIORITY_LABELS[result.seniority] if result.seniority else "not stated",
+        min_years_display=format_min_years(result.min_years),
+        salary_display=format_salary_range(result.salary_min_inr, result.salary_max_inr),
+        posted_display=format_utc_date(result.posted_at),
+        reasons=list(result.reasons),
+        not_stated_labels=format_not_stated_list(result.not_stated),
+        skills=list(result.skills),
+        source_url=sanitize_external_url(result.source_url),
+        apply_url=sanitize_external_url(result.apply_url),
+    )
+
+
+def to_job_page_view(detail: JobDetail) -> JobPageView:
+    """Build an autoescape-ready JobPageView from a JobDetail."""
+    missing: list[str] = []
+    if detail.remote_type is None:
+        missing.append("remote_type")
+    if not detail.countries:
+        missing.append("countries")
+    if not detail.cities:
+        missing.append("cities")
+    if detail.seniority is None:
+        missing.append("seniority")
+    if detail.min_years is None:
+        missing.append("min_years")
+    if detail.salary_min_inr is None and detail.salary_max_inr is None:
+        missing.append("salary")
+    if not detail.eligible_countries:
+        missing.append("eligible_countries")
+    if detail.visa_sponsorship is None:
+        missing.append("visa_sponsorship")
+
+    return JobPageView(
+        posting_id=detail.posting_id,
+        title=detail.title,
+        company=detail.company,
+        status=detail.status,
+        location_display=detail.location if detail.location else "not stated",
+        remote_display=_REMOTE_LABELS[detail.remote_type] if detail.remote_type else "not stated",
+        seniority_display=_SENIORITY_LABELS[detail.seniority] if detail.seniority else "not stated",
+        min_years_display=format_min_years(detail.min_years),
+        salary_display=format_salary_range(detail.salary_min_inr, detail.salary_max_inr),
+        countries_display=", ".join(detail.countries) if detail.countries else "not stated",
+        cities_display=", ".join(detail.cities) if detail.cities else "not stated",
+        eligible_display=", ".join(detail.eligible_countries) if detail.eligible_countries else "not stated",
+        visa_display=detail.visa_sponsorship if detail.visa_sponsorship else "not stated",
+        posted_display=format_utc_date(detail.posted_at),
+        first_seen_display=format_utc_date(detail.first_seen_at),
+        last_seen_display=format_utc_date(detail.last_seen_at),
+        source_name=detail.source_name,
+        source_kind=detail.source_kind,
+        skills=list(detail.skills),
+        description=detail.description,
+        source_url=sanitize_external_url(detail.source_url),
+        apply_url=sanitize_external_url(detail.apply_url),
+        not_stated_labels=format_not_stated_list(missing),
+    )
+
+
+@dataclass(frozen=True)
+class SearchFormState:
+    """Preserved HTML form values for rendering the search form."""
+
+    query: str = ""
+    remote_types: tuple[str, ...] = field(default_factory=tuple)
+    seniority: tuple[str, ...] = field(default_factory=tuple)
+    countries_text: str = ""
+    cities_text: str = ""
+    apply_from: str = ""
+    min_salary_inr_text: str = ""
+    exclude_unknown: bool = False
+    k: int = 10
+
+
+def _split_csv_values(raw: str) -> list[str] | None:
+    parts = [part.strip() for part in raw.split(",")]
+    cleaned = [part for part in parts if part]
+    return cleaned or None
+
+
+def _parse_bool_flag(raw: str | None) -> bool | None:
+    if raw is None:
+        return None
+    lowered = raw.strip().lower()
+    if lowered in {"true", "1", "on", "yes"}:
+        return True
+    if lowered in {"false", "0", "off", "no"}:
+        return False
+    return None
+
+
+def _format_validation_error(exc: ValidationError) -> str:
+    messages: list[str] = []
+    for err in exc.errors():
+        loc = ".".join(str(part) for part in err.get("loc", ()))
+        msg = str(err.get("msg", "Invalid value"))
+        messages.append(f"{loc}: {msg}" if loc else msg)
+    return "; ".join(messages) if messages else "Invalid search filter values."
+
+
+def parse_search_form(
+    *,
+    query: str = "",
+    remote_types: Sequence[str] = (),
+    seniority: Sequence[str] = (),
+    countries_text: str = "",
+    cities_text: str = "",
+    apply_from: str = "",
+    min_salary_inr_text: str = "",
+    exclude_unknown_raw: str | None = None,
+    include_unknown_raw: str | None = None,
+    k_raw: str = "10",
+) -> tuple[SearchFormState, SearchRequest | None, str | None]:
+    """Parse HTML form inputs into SearchFormState and a validated SearchRequest."""
+    exclude_flag = _parse_bool_flag(exclude_unknown_raw)
+    include_flag = _parse_bool_flag(include_unknown_raw)
+    exclude_unknown = exclude_flag is True or include_flag is False
+
+    try:
+        parsed_k = int(k_raw)
+    except ValueError:
+        parsed_k = 10
+    parsed_k = max(1, min(50, parsed_k))
+
+    state = SearchFormState(
+        query=query.strip(),
+        remote_types=tuple(item.strip() for item in remote_types if item.strip()),
+        seniority=tuple(item.strip() for item in seniority if item.strip()),
+        countries_text=countries_text.strip(),
+        cities_text=cities_text.strip(),
+        apply_from=apply_from.strip(),
+        min_salary_inr_text=min_salary_inr_text.strip(),
+        exclude_unknown=exclude_unknown,
+        k=parsed_k,
+    )
+
+    min_salary_inr: int | None = None
+    if state.min_salary_inr_text:
+        normalized_salary = state.min_salary_inr_text.replace(",", "").replace(" ", "")
+        try:
+            min_salary_inr = int(normalized_salary)
+        except ValueError:
+            return state, None, "Minimum annual salary (INR) must be a whole number."
+
+    try:
+        filters = Filters.model_validate(
+            {
+                "remote_types": list(state.remote_types) or None,
+                "seniority": list(state.seniority) or None,
+                "countries": _split_csv_values(state.countries_text),
+                "cities": _split_csv_values(state.cities_text),
+                "apply_from": state.apply_from or None,
+                "min_salary_inr": min_salary_inr,
+                "include_unknown": not state.exclude_unknown,
+            }
+        )
+        search_req = SearchRequest(
+            query=state.query or None,
+            use_profile=False,
+            filters=filters,
+            k=state.k,
+            debug=False,
+        )
+    except ValidationError as exc:
+        return state, None, _format_validation_error(exc)
+
+    if search_req.query is None:
+        return state, None, "Enter a search query (for example: python backend engineer)."
+
+    return state, search_req, None

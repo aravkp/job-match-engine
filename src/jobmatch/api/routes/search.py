@@ -66,14 +66,14 @@ def _resolve_search_encoder(runtime: AppRuntime) -> TextEncoder:
         return _UnavailableEncoder(runtime.config.limits.embedding)
 
 
-@router.post("/search", response_model=SearchApiResponse)
-def search_jobs(
+def execute_user_search(
+    *,
     body: SearchRequest,
-    user: Annotated[AuthenticatedUser, Depends(require_authenticated_user)],
-    runtime: Annotated[AppRuntime, Depends(get_runtime)],
-    pool: Annotated[ConnectionPool[Connection[TupleRow]], Depends(get_pool)],
+    user_id: UUID,
+    runtime: AppRuntime,
+    pool: ConnectionPool[Connection[TupleRow]],
 ) -> SearchApiResponse:
-    """Execute hybrid search, log metadata to search_logs, and return ranked results."""
+    """Execute hybrid search for `user_id`, log metadata to search_logs, and return ranked results."""
     encoder = _resolve_search_encoder(runtime)
     service = SearchService(
         encoder=encoder,
@@ -87,7 +87,7 @@ def search_jobs(
         if body.use_profile:
             profile_row = conn.execute(
                 get_query("get_user_profile", "api.sql"),
-                {"user_id": user.user_id},
+                {"user_id": user_id},
             ).fetchone()
             if profile_row is not None and profile_row[0] is not None:
                 profile = Profile.model_validate(profile_row[0])
@@ -113,7 +113,7 @@ def search_jobs(
         log_row = conn.execute(
             get_query("insert_search_log", "api.sql"),
             {
-                "user_id": user.user_id,
+                "user_id": user_id,
                 "surface": "search",
                 "query_text": body.query,
                 "filters": json.dumps(filters_payload, separators=(",", ":")),
@@ -142,4 +142,20 @@ def search_jobs(
         results=search_response.results,
         degraded=search_response.degraded,
         stage_ms=search_response.stage_ms,
+    )
+
+
+@router.post("/search", response_model=SearchApiResponse)
+def search_jobs(
+    body: SearchRequest,
+    user: Annotated[AuthenticatedUser, Depends(require_authenticated_user)],
+    runtime: Annotated[AppRuntime, Depends(get_runtime)],
+    pool: Annotated[ConnectionPool[Connection[TupleRow]], Depends(get_pool)],
+) -> SearchApiResponse:
+    """Execute hybrid search, log metadata to search_logs, and return ranked results."""
+    return execute_user_search(
+        body=body,
+        user_id=user.user_id,
+        runtime=runtime,
+        pool=pool,
     )

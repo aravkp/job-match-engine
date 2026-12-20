@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+
+{% block title %}Your account key — Job Match Engine{% endblock %}
+
+{% block content %}
+<section class="panel" aria-labelledby="key-heading">
+  <h1 id="key-heading">Your account key</h1>
+
+  {% if api_key %}
+  <div class="alert alert-warn" role="status">
+    <strong>Save this key now.</strong> It is shown once and cannot be recovered if lost. There is no email or password reset.
+  </div>
+
+  <p id="key-label">Account key (copy and store it somewhere safe):</p>
+  <code class="key-box" aria-labelledby="key-label">{{ api_key }}</code>
+
+  <p>Your browser cookie is already set, so you are signed in now.</p>
+  <div class="actions-row">
+    <a class="button" href="/">Start searching jobs</a>
+  </div>
+  {% else %}
+  <div class="alert alert-info" role="status">
+    This key was already shown once and is no longer displayed for security.
+  </div>
+
+  {% if signed_in %}
+  <p>You are currently signed in via your browser session cookie.</p>
+  <div class="actions-row">
+    <a class="button" href="/">Go to job search</a>
+  </div>
+  {% else %}
+  <p>Sign in with your saved key or create a new account.</p>
+  <div class="actions-row">
+    <a class="button" href="/signin">Sign in with a key</a>
+    <a class="button-secondary" href="/signup">Create a new account</a>
+  </div>
+  {% endif %}
+  {% endif %}
+</section>
+{% endblock %}

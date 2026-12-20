@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import secrets
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 from fastapi import Depends, Request
@@ -21,6 +22,10 @@ from jobmatch.queue.schedule import IngestTriggerResult
 from jobmatch.search.rerank import Reranker
 
 IngestRunner = Callable[[ConnectionPool[Connection[TupleRow]]], IngestTriggerResult]
+
+
+_ONE_TIME_KEY_TTL = timedelta(minutes=5)
+_ONE_TIME_KEY_MAX_ITEMS = 1000
 
 
 def utc_now() -> datetime:
@@ -42,6 +47,8 @@ class AppRuntime:
     reranker: Reranker | None = None
     clock: Callable[[], datetime] = utc_now
     _encoder_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+    _one_time_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+    _one_time_keys: dict[str, tuple[str, datetime]] = field(default_factory=dict, init=False, repr=False)
 
     def resolve_encoder(self) -> TextEncoder:
         """Return the cached TextEncoder or construct it via encoder_factory."""
@@ -51,6 +58,35 @@ class AppRuntime:
             if self.encoder is None:
                 self.encoder = self.encoder_factory()
             return self.encoder
+
+    def issue_one_time_key(self, api_key: str) -> str:
+        """Store a newly created API key under a single-use token so it can be shown once."""
+        token = secrets.token_urlsafe(24)
+        now = self.clock()
+        expires_at = now + _ONE_TIME_KEY_TTL
+        with self._one_time_lock:
+            expired = [key for key, (_, exp) in self._one_time_keys.items() if exp <= now]
+            for key in expired:
+                del self._one_time_keys[key]
+            while len(self._one_time_keys) >= _ONE_TIME_KEY_MAX_ITEMS:
+                oldest_key = next(iter(self._one_time_keys))
+                del self._one_time_keys[oldest_key]
+            self._one_time_keys[token] = (api_key, expires_at)
+        return token
+
+    def consume_one_time_key(self, token: str | None) -> str | None:
+        """Pop and return the API key for `token` at most once, or None if missing/expired."""
+        if not token:
+            return None
+        now = self.clock()
+        with self._one_time_lock:
+            entry = self._one_time_keys.pop(token, None)
+        if entry is None:
+            return None
+        api_key, expires_at = entry
+        if expires_at <= now:
+            return None
+        return api_key
 
 
 def default_encoder_factory(config: AppConfig) -> Callable[[], TextEncoder]:

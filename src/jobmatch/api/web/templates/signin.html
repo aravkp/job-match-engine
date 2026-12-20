@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+
+{% block title %}Sign in — Job Match Engine{% endblock %}
+
+{% block content %}
+<section class="panel" aria-labelledby="signin-heading">
+  <h1 id="signin-heading">Sign in with your key</h1>
+  <p class="field-hint">Enter the random account key you saved when signing up.</p>
+
+  {% if error_message %}
+  <div class="alert alert-error" role="alert">
+    {{ error_message }}
+  </div>
+  {% endif %}
+
+  <form method="post" action="/signin" class="form-grid">
+    <div class="field">
+      <label for="api_key">Account key</label>
+      <input type="password" id="api_key" name="api_key" autocomplete="current-password" required placeholder="jm_...">
+    </div>
+
+    <div class="actions-row">
+      <button type="submit">Sign in</button>
+      <a class="button-secondary" href="/signup">Need an account? Sign up</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

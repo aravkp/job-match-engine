@@ -151,29 +151,30 @@ def _authenticate_key_hash(conn: Connection[TupleRow], key_hash: bytes) -> Authe
     )
 
 
-def require_authenticated_user(
-    request: Request,
-    response: Response,
-    runtime: Annotated[AppRuntime, Depends(get_runtime)],
-    pool: Annotated[ConnectionPool[Connection[TupleRow]], Depends(get_pool)],
-) -> AuthenticatedUser:
-    """Authenticate the caller via Bearer token or cookie and enforce per-key rate limits."""
-    token = extract_user_token(request)
-    key_hash = hash_api_key(token)
-
+def authenticate_key_token(
+    pool: ConnectionPool[Connection[TupleRow]],
+    api_key: str,
+    *,
+    now: datetime,
+) -> AuthenticatedUser | None:
+    """Validate `api_key` against users.key_hash and touch last_active_at if valid."""
+    key_hash = hash_api_key(api_key)
     with pool.connection() as conn, conn.transaction():
         user = _authenticate_key_hash(conn, key_hash)
         if user is None:
-            raise ApiError(
-                status_code=401,
-                code="invalid_api_key",
-                message="Invalid API key.",
-            )
+            return None
         conn.execute(
             get_query("touch_user_last_active", "api.sql"),
-            {"user_id": user.user_id, "now": runtime.clock()},
+            {"user_id": user.user_id, "now": now},
         )
+    return user
 
+
+def _enforce_rate_limit(
+    response: Response,
+    runtime: AppRuntime,
+    user: AuthenticatedUser,
+) -> None:
     decision = runtime.rate_limiter.check_and_record(f"user:{user.user_id}")
     if not decision.allowed:
         raise ApiError(
@@ -189,6 +190,46 @@ def require_authenticated_user(
 
     response.headers["X-RateLimit-Limit"] = str(decision.limit)
     response.headers["X-RateLimit-Remaining"] = str(decision.remaining)
+
+
+def require_authenticated_user(
+    request: Request,
+    response: Response,
+    runtime: Annotated[AppRuntime, Depends(get_runtime)],
+    pool: Annotated[ConnectionPool[Connection[TupleRow]], Depends(get_pool)],
+) -> AuthenticatedUser:
+    """Authenticate the caller via Bearer token or cookie and enforce per-key rate limits."""
+    token = extract_user_token(request)
+    user = authenticate_key_token(pool, token, now=runtime.clock())
+    if user is None:
+        raise ApiError(
+            status_code=401,
+            code="invalid_api_key",
+            message="Invalid API key.",
+        )
+    _enforce_rate_limit(response, runtime, user)
+    return user
+
+
+def try_authenticated_user(
+    request: Request,
+    response: Response,
+    runtime: AppRuntime,
+    *,
+    enforce_rate_limit: bool = True,
+) -> AuthenticatedUser | None:
+    """Best-effort authentication for web pages; returns None when missing, invalid, or DB absent."""
+    if runtime.pool is None:
+        return None
+    try:
+        token = extract_user_token(request)
+    except ApiError:
+        return None
+    user = authenticate_key_token(runtime.pool, token, now=runtime.clock())
+    if user is None:
+        return None
+    if enforce_rate_limit:
+        _enforce_rate_limit(response, runtime, user)
     return user
 
 
