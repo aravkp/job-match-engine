@@ -4,25 +4,48 @@ from __future__ import annotations
 
 import csv
 import json
+import sys
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+import yaml
 from streamlit.testing.v1 import AppTest
 
 from eval.label_app import (
     QRELS_FIELDNAMES,
     PostingView,
     append_qrel_row,
+    default_regrade_sample_path,
     default_session_log_path,
     order_query_pool,
     resolve_app_config,
+    resolve_regrade_queue,
     sample_regrade_pairs,
 )
 from eval.pool import DEFAULT_QRELS_PATH, PoolEntry, load_qrels, load_queries, write_pool_file
 from tests.fixtures.eval_smoke.generate import SMOKE_DIR, build_smoke_snapshot
 
 APP_PATH = Path(__file__).resolve().parent.parent / "eval" / "label_app.py"
+
+
+def _file_fingerprint(path: Path) -> tuple[bool, bytes | None, int | None]:
+    if not path.exists():
+        return (False, None, None)
+    return (True, path.read_bytes(), path.stat().st_mtime_ns)
+
+
+@pytest.fixture(autouse=True)
+def _ensure_default_qrels_unchanged() -> Iterator[None]:
+    """Ensure no test creates, modifies, or deletes eval/qrels.csv or private eval logs."""
+    qrels_before = _file_fingerprint(DEFAULT_QRELS_PATH)
+    sessions_before = _file_fingerprint(default_session_log_path(DEFAULT_QRELS_PATH))
+    regrade_before = _file_fingerprint(default_regrade_sample_path(DEFAULT_QRELS_PATH))
+    yield
+    assert _file_fingerprint(DEFAULT_QRELS_PATH) == qrels_before
+    assert _file_fingerprint(default_session_log_path(DEFAULT_QRELS_PATH)) == sessions_before
+    assert _file_fingerprint(default_regrade_sample_path(DEFAULT_QRELS_PATH)) == regrade_before
 
 
 def _make_smoke_pool(tmp_path: Path, *, query_ids: tuple[str, ...] = ("sq_p01", "sq_a01"), per_query: int = 5) -> Path:
@@ -150,10 +173,9 @@ def test_apptest_grading_appends_six_columns_and_hides_extracted_system_rank_sco
     assert int(row["round"]) == 1
     assert row["grader"] == "smoke-grader"
 
-    # Verify load_qrels parses the file cleanly and DEFAULT_QRELS_PATH was untouched.
+    # Verify load_qrels parses the file cleanly.
     parsed = load_qrels(qrels_path)
     assert len(parsed) == 1
-    assert not DEFAULT_QRELS_PATH.exists()
 
 
 def test_apptest_random_order_per_session_recorded_seed_and_resume(tmp_path: Path) -> None:
@@ -289,7 +311,6 @@ def test_apptest_regrade_mode_samples_ten_percent_blind_and_writes_round_2(tmp_p
     assert [(r.query_id, r.posting_id) for r in round2_rows] == sampled_pairs
     assert [r.grade for r in round2_rows] == [2, 0]
     assert all(r.grader == "regrader" for r in round2_rows)
-    assert not DEFAULT_QRELS_PATH.exists()
 
 
 def test_apptest_handles_hostile_text_null_location_empty_grader_and_missing_files(tmp_path: Path) -> None:
@@ -364,7 +385,6 @@ def test_posting_view_forbids_extracted_fields_and_adhoc_intent_fallback() -> No
     adhoc = next(q for q in smoke_queries if q.id == "sq_a01")
     assert adhoc.intent is None
     assert adhoc.query == "python spark kafka data engineer"
-    assert not DEFAULT_QRELS_PATH.exists()
 
 
 def test_cli_config_session_log_path_dedup_and_regrade_resume(tmp_path: Path) -> None:
@@ -435,4 +455,165 @@ def test_cli_config_session_log_path_dedup_and_regrade_resume(tmp_path: Path) ->
     assert "Regrade item 2 of 2" in rendered_resumed
     resumed.button(key="grade_btn_1").click().run()
     assert "Blind 10% regrade complete (2 / 2 pairs graded in round 2)." in _collect_rendered_text(resumed)
-    assert not DEFAULT_QRELS_PATH.exists()
+
+
+def test_apptest_regrade_without_seed_keeps_fixed_ten_percent_across_sessions(tmp_path: Path) -> None:
+    qrels_path = tmp_path / "qrels.csv"
+    session_log_path = tmp_path / "sessions.jsonl"
+    regrade_sample_path = tmp_path / "regrade_sample.json"
+    smoke_qrels = load_qrels(SMOKE_DIR / "qrels.csv")[:100]
+    assert len(smoke_qrels) == 100
+
+    for entry in smoke_qrels:
+        append_qrel_row(
+            qrels_path,
+            query_id=entry.query_id,
+            posting_id=entry.posting_id,
+            grade=entry.grade,
+            round_num=1,
+            grader="initial-grader",
+            labelled_at=datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC),
+        )
+
+    common_no_seed: dict[str, object] = {
+        "queries_path": SMOKE_DIR / "queries.yaml",
+        "postings_path": SMOKE_DIR / "postings.jsonl",
+        "qrels_path": qrels_path,
+        "session_log_path": session_log_path,
+        "regrade_sample_path": regrade_sample_path,
+        "mode": "regrade",
+        "grader": "regrader",
+    }
+
+    # Session 1 (no --seed): draws a fixed 10% sample (10 pairs) and grades 4 of them.
+    s1 = _run_app_with_overrides(dict(common_no_seed))
+    assert not s1.exception
+    assert "Regrade progress: 0 / 10" in _collect_rendered_text(s1)
+    for _ in range(4):
+        s1.button(key="grade_btn_2").click().run()
+        assert not s1.exception
+    assert "Regrade progress: 4 / 10" in _collect_rendered_text(s1)
+
+    # Session 2 (brand new session, no --seed): resumes at 4 / 10 and finishes the remaining 6.
+    s2 = _run_app_with_overrides(dict(common_no_seed))
+    assert not s2.exception
+    s2_text = _collect_rendered_text(s2)
+    assert "Regrade progress: 4 / 10" in s2_text
+    assert "Regrade item 5 of 10" in s2_text
+    for _ in range(6):
+        s2.button(key="grade_btn_1").click().run()
+        assert not s2.exception
+    assert "Blind 10% regrade complete (10 / 10 pairs graded in round 2)." in _collect_rendered_text(s2)
+
+    # Session 3 (another reload/restart, no --seed): stays complete at 10 / 10 with no extra pairs sampled.
+    s3 = _run_app_with_overrides(dict(common_no_seed))
+    assert not s3.exception
+    s3_text = _collect_rendered_text(s3)
+    assert "Regrade progress: 10 / 10" in s3_text
+    assert "Blind 10% regrade complete (10 / 10 pairs graded in round 2)." in s3_text
+
+    round2_rows = [row for row in load_qrels(qrels_path) if row.round == 2]
+    assert len(round2_rows) == 10
+    assert len({(r.query_id, r.posting_id) for r in round2_rows}) == 10
+
+    # Unit check: resolve_regrade_queue with two different session seeds yields the exact same 10-pair set.
+    q1, t1, d1 = resolve_regrade_queue(
+        qrels=smoke_qrels,
+        regrade_sample_path=regrade_sample_path,
+        session_seed=101,
+    )
+    q2, t2, d2 = resolve_regrade_queue(
+        qrels=smoke_qrels,
+        regrade_sample_path=regrade_sample_path,
+        session_seed=202,
+    )
+    assert t1 == 10 and d1 == 0 and t2 == 10 and d2 == 0
+    assert {(p.query_id, p.posting_id) for p in q1} == {(p.query_id, p.posting_id) for p in q2}
+    assert [(p.query_id, p.posting_id) for p in q1] != [(p.query_id, p.posting_id) for p in q2]
+
+
+def test_apptest_displays_query_filters_and_invalid_cli_args_show_clean_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw_queries = yaml.safe_load((SMOKE_DIR / "queries.yaml").read_text(encoding="utf-8"))
+    assert isinstance(raw_queries, list)
+    filtered_query = dict(raw_queries[0])
+    filtered_query["id"] = "sq_filtered"
+    filtered_query["filters"] = {
+        "remote_types": ["remote"],
+        "countries": ["IN"],
+        "cities": ["Bengaluru"],
+        "seniority": ["mid"],
+        "min_salary_inr": 1200000,
+        "apply_from": "IN",
+        "include_unknown": False,
+        "include_unknown_salary": True,
+    }
+    queries_path = tmp_path / "queries.yaml"
+    queries_path.write_text(yaml.safe_dump([filtered_query], sort_keys=False), encoding="utf-8")
+
+    pool_path = _make_smoke_pool(tmp_path, query_ids=("sq_filtered",), per_query=2)
+    qrels_path = tmp_path / "qrels.csv"
+
+    at = _run_app_with_overrides(
+        {
+            "queries_path": queries_path,
+            "pool_path": pool_path,
+            "postings_path": SMOKE_DIR / "postings.jsonl",
+            "qrels_path": qrels_path,
+            "session_log_path": tmp_path / "sessions.jsonl",
+            "seed": 5,
+            "grader": "author",
+        }
+    )
+    assert not at.exception
+    rendered = _collect_rendered_text(at)
+    assert "Remote types: remote" in rendered
+    assert "Countries: IN" in rendered
+    assert "Cities: Bengaluru" in rendered
+    assert "Seniority: mid" in rendered
+    assert "Minimum annual salary (INR): 1,200,000" in rendered
+    assert "Applying from: IN" in rendered
+    assert "Unknown handling: unknown fields excluded by default; include unknown salary" in rendered
+
+    # Invalid CLI arguments show a clean st.error instead of a Pydantic/argparse traceback.
+    with pytest.raises(ValueError):
+        resolve_app_config(["--regrade-fraction", "2"])
+    with pytest.raises(ValueError):
+        resolve_app_config(["--mode", "invalid"])
+    with pytest.raises(ValueError):
+        resolve_app_config(["--seed", "0"])
+
+    monkeypatch.setattr(sys, "argv", ["label_app.py", "--regrade-fraction", "2"])
+    bad_at = AppTest.from_file(str(APP_PATH), default_timeout=10)
+    bad_at.run()
+    assert not bad_at.exception
+    assert any("Invalid labelling app configuration" in e.value for e in bad_at.error)
+
+
+def test_fingerprint_guard_handles_existing_default_qrels_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    existing_default = tmp_path / "eval_qrels.csv"
+    existing_default.write_text("query_id,posting_id,grade,labelled_at,round,grader\n", encoding="utf-8")
+    monkeypatch.setattr("eval.label_app.DEFAULT_QRELS_PATH", existing_default)
+
+    before = _file_fingerprint(existing_default)
+    temp_qrels = tmp_path / "temp_qrels.csv"
+    at = _run_app_with_overrides(
+        {
+            "queries_path": SMOKE_DIR / "queries.yaml",
+            "pool_path": _make_smoke_pool(tmp_path, query_ids=("sq_p01",), per_query=1),
+            "postings_path": SMOKE_DIR / "postings.jsonl",
+            "qrels_path": temp_qrels,
+            "session_log_path": tmp_path / "sessions.jsonl",
+            "seed": 3,
+            "grader": "author",
+        }
+    )
+    assert not at.exception
+    at.button(key="grade_btn_2").click().run()
+    assert not at.exception
+    assert _file_fingerprint(existing_default) == before

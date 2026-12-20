@@ -15,7 +15,7 @@ from typing import Any, Literal
 
 import numpy as np
 import streamlit as st
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
@@ -42,6 +42,7 @@ from eval.snapshot import (  # noqa: E402
 )
 from jobmatch.config import PROJECT_ROOT  # noqa: E402
 from jobmatch.models.profile import Profile  # noqa: E402
+from jobmatch.models.search import Filters  # noqa: E402
 
 QRELS_FIELDNAMES: tuple[str, ...] = ("query_id", "posting_id", "grade", "labelled_at", "round", "grader")
 DEFAULT_REGRADE_FRACTION = 0.10
@@ -70,8 +71,9 @@ class AppConfig(BaseModel):
     postings_path: Path | None = None
     qrels_path: Path = DEFAULT_QRELS_PATH
     session_log_path: Path | None = None
+    regrade_sample_path: Path | None = None
     grader: str = DEFAULT_GRADER
-    seed: int | None = None
+    seed: int | None = Field(default=None, ge=1)
     mode: LabelMode = "label"
     regrade_fraction: float = Field(default=DEFAULT_REGRADE_FRACTION, gt=0.0, le=1.0)
 
@@ -111,6 +113,17 @@ class SessionRecord(BaseModel):
     qrels_path: str
 
 
+class RegradeSample(BaseModel):
+    """Persisted fixed 10% round-2 sample so browser reloads and restarts resume cleanly."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    created_at: str
+    seed: int = Field(ge=1)
+    fraction: float = Field(gt=0.0, le=1.0)
+    pairs: list[LabelPair]
+
+
 def _deterministic_rng(namespace: str, seed: int) -> np.random.Generator:
     digest = hashlib.sha256(f"{namespace}:{seed}".encode()).digest()
     return np.random.default_rng(int.from_bytes(digest, "big"))
@@ -126,6 +139,13 @@ def default_session_log_path(qrels_path: Path) -> Path:
     if qrels_path.resolve() == DEFAULT_QRELS_PATH.resolve():
         return PROJECT_ROOT / "eval" / "private" / "label_sessions.jsonl"
     return qrels_path.parent / f"{qrels_path.stem}_sessions.jsonl"
+
+
+def default_regrade_sample_path(qrels_path: Path) -> Path:
+    """Choose a persisted regrade-sample path that keeps eval/ clean in git."""
+    if qrels_path.resolve() == DEFAULT_QRELS_PATH.resolve():
+        return PROJECT_ROOT / "eval" / "private" / "regrade_sample.json"
+    return qrels_path.parent / f"{qrels_path.stem}_regrade.json"
 
 
 def record_session_seed(
@@ -158,7 +178,7 @@ def resolve_app_config(
     overrides: dict[str, Any] | None = None,
 ) -> AppConfig:
     """Parse known CLI options and overlay optional programmatic overrides."""
-    parser = argparse.ArgumentParser(add_help=False)
+    parser = argparse.ArgumentParser(add_help=False, exit_on_error=False)
     parser.add_argument("--queries", type=Path, default=None)
     parser.add_argument("--pool", type=Path, default=None)
     parser.add_argument("--snapshot", type=Path, default=None)
@@ -166,13 +186,17 @@ def resolve_app_config(
     parser.add_argument("--postings", type=Path, default=None)
     parser.add_argument("--qrels", type=Path, default=None)
     parser.add_argument("--session-log", type=Path, default=None)
+    parser.add_argument("--regrade-sample", type=Path, default=None)
     parser.add_argument("--grader", type=str, default=None)
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--mode", choices=["label", "regrade"], default=None)
     parser.add_argument("--regrade-fraction", type=float, default=None)
 
     raw_argv = list(sys.argv[1:]) if argv is None else list(argv)
-    known, _ = parser.parse_known_args(raw_argv)
+    try:
+        known, _ = parser.parse_known_args(raw_argv)
+    except argparse.ArgumentError as exc:
+        raise ValueError(str(exc)) from exc
 
     data: dict[str, Any] = {}
     if known.queries is not None:
@@ -189,6 +213,8 @@ def resolve_app_config(
         data["qrels_path"] = known.qrels
     if known.session_log is not None:
         data["session_log_path"] = known.session_log
+    if known.regrade_sample is not None:
+        data["regrade_sample_path"] = known.regrade_sample
     if known.grader is not None:
         data["grader"] = known.grader
     if known.seed is not None:
@@ -348,15 +374,15 @@ def select_initial_query_id(
     return queries[0].id
 
 
-def sample_regrade_pairs(
+def _draw_regrade_sample(
     *,
     qrels: Sequence[QrelEntry],
     seed: int,
     fraction: float = DEFAULT_REGRADE_FRACTION,
     available_query_ids: set[str] | None = None,
     available_posting_ids: set[int] | None = None,
-) -> tuple[list[LabelPair], int, int]:
-    """Sample a blind random subset (~10%) of round-1 judged pairs, resuming round-2 progress."""
+) -> list[LabelPair]:
+    """Draw a deterministic blind subset of round-1 judged pairs for regrading."""
     if fraction <= 0.0 or fraction > 1.0:
         raise ValueError("fraction must be in (0, 1]")
 
@@ -370,17 +396,87 @@ def sample_regrade_pairs(
         }
     )
     if not round1_keys:
-        return [], 0, 0
+        return []
 
     sample_size = min(len(round1_keys), max(1, round(len(round1_keys) * fraction)))
     rng = _deterministic_rng("regrade", seed)
     sampled_indices = [int(idx) for idx in rng.choice(len(round1_keys), size=sample_size, replace=False)]
-    sampled_keys = [round1_keys[idx] for idx in sampled_indices]
+    return [LabelPair(query_id=round1_keys[idx][0], posting_id=round1_keys[idx][1]) for idx in sampled_indices]
+
+
+def sample_regrade_pairs(
+    *,
+    qrels: Sequence[QrelEntry],
+    seed: int,
+    fraction: float = DEFAULT_REGRADE_FRACTION,
+    available_query_ids: set[str] | None = None,
+    available_posting_ids: set[int] | None = None,
+) -> tuple[list[LabelPair], int, int]:
+    """Sample a blind random subset (~10%) of round-1 judged pairs, resuming round-2 progress."""
+    sampled = _draw_regrade_sample(
+        qrels=qrels,
+        seed=seed,
+        fraction=fraction,
+        available_query_ids=available_query_ids,
+        available_posting_ids=available_posting_ids,
+    )
+    if not sampled:
+        return [], 0, 0
 
     round2_done = {(entry.query_id, entry.posting_id) for entry in qrels if entry.round == 2}
-    remaining = [LabelPair(query_id=qid, posting_id=pid) for qid, pid in sampled_keys if (qid, pid) not in round2_done]
-    done_count = len(sampled_keys) - len(remaining)
-    return remaining, len(sampled_keys), done_count
+    remaining = [pair for pair in sampled if (pair.query_id, pair.posting_id) not in round2_done]
+    done_count = len(sampled) - len(remaining)
+    return remaining, len(sampled), done_count
+
+
+def resolve_regrade_queue(
+    *,
+    qrels: Sequence[QrelEntry],
+    regrade_sample_path: Path,
+    session_seed: int,
+    sample_seed: int | None = None,
+    fraction: float = DEFAULT_REGRADE_FRACTION,
+    available_query_ids: set[str] | None = None,
+    available_posting_ids: set[int] | None = None,
+    created_at: datetime | None = None,
+) -> tuple[list[LabelPair], int, int]:
+    """Load or persist one fixed round-2 sample for `regrade_sample_path`, ordered per session."""
+    if regrade_sample_path.is_file() and regrade_sample_path.stat().st_size > 0:
+        persisted = RegradeSample.model_validate_json(regrade_sample_path.read_text(encoding="utf-8"))
+        sampled = [
+            pair
+            for pair in persisted.pairs
+            if (available_query_ids is None or pair.query_id in available_query_ids)
+            and (available_posting_ids is None or pair.posting_id in available_posting_ids)
+        ]
+    else:
+        effective_seed = sample_seed if sample_seed is not None else session_seed
+        sampled = _draw_regrade_sample(
+            qrels=qrels,
+            seed=effective_seed,
+            fraction=fraction,
+            available_query_ids=available_query_ids,
+            available_posting_ids=available_posting_ids,
+        )
+        if not sampled:
+            return [], 0, 0
+        ts = (created_at or datetime.now(UTC)).astimezone(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        record = RegradeSample(created_at=ts, seed=effective_seed, fraction=fraction, pairs=sampled)
+        regrade_sample_path.parent.mkdir(parents=True, exist_ok=True)
+        regrade_sample_path.write_text(record.model_dump_json(indent=2) + "\n", encoding="utf-8")
+
+    if not sampled:
+        return [], 0, 0
+
+    # Shuffle the fixed sample using the session seed so display order varies per session while the subset stays fixed.
+    rng = _deterministic_rng("regrade-order", session_seed)
+    perm = rng.permutation(len(sampled))
+    ordered_pairs = [sampled[int(idx)] for idx in perm]
+
+    round2_done = {(entry.query_id, entry.posting_id) for entry in qrels if entry.round == 2}
+    remaining = [pair for pair in ordered_pairs if (pair.query_id, pair.posting_id) not in round2_done]
+    done_count = len(ordered_pairs) - len(remaining)
+    return remaining, len(ordered_pairs), done_count
 
 
 def format_query_intent(query: EvalQuery) -> str:
@@ -418,6 +514,45 @@ def format_persona_constraints(profile: Profile) -> list[str]:
         lines.append(f"Minimum annual salary (INR): {profile.min_salary_inr:,}")
     if profile.skills:
         lines.append("Candidate stack: " + ", ".join(profile.skills))
+    return lines
+
+
+def format_query_filters(filters: Filters) -> list[str]:
+    """Format hard query filters as plain human-readable lines."""
+    lines: list[str] = []
+    if filters.remote_types:
+        lines.append("Remote types: " + ", ".join(str(rt) for rt in filters.remote_types))
+    if filters.countries:
+        lines.append("Countries: " + ", ".join(filters.countries))
+    if filters.cities:
+        lines.append("Cities: " + ", ".join(filters.cities))
+    if filters.seniority:
+        lines.append("Seniority: " + ", ".join(str(s) for s in filters.seniority))
+    if filters.min_salary_inr is not None:
+        lines.append(f"Minimum annual salary (INR): {filters.min_salary_inr:,}")
+    if filters.apply_from:
+        lines.append(f"Applying from: {filters.apply_from}")
+
+    unknown_notes: list[str] = []
+    if not filters.include_unknown:
+        unknown_notes.append("unknown fields excluded by default")
+    for label, override in (
+        ("remote type", filters.include_unknown_remote_type),
+        ("countries", filters.include_unknown_countries),
+        ("cities", filters.include_unknown_cities),
+        ("seniority", filters.include_unknown_seniority),
+        ("salary", filters.include_unknown_salary),
+        ("apply_from", filters.include_unknown_apply_from),
+    ):
+        if override is False:
+            unknown_notes.append(f"exclude unknown {label}")
+        elif override is True and not filters.include_unknown:
+            unknown_notes.append(f"include unknown {label}")
+    if unknown_notes:
+        lines.append("Unknown handling: " + "; ".join(unknown_notes))
+
+    if not lines:
+        lines.append("None")
     return lines
 
 
@@ -477,7 +612,8 @@ def _render_grade_buttons(
 
 
 def _render_query_and_posting(query: EvalQuery, posting: PostingView, *, progress_caption: str) -> None:
-    with st.container(border=True):
+    query_col, posting_col = st.columns([2, 3], gap="medium")
+    with query_col, st.container(border=True):
         st.subheader(f"Query {query.id} ({query.kind})")
         st.markdown("**Intent**")
         st.text(format_query_intent(query), width="stretch")
@@ -487,8 +623,12 @@ def _render_query_and_posting(query: EvalQuery, posting: PostingView, *, progres
             with st.expander("Seeker profile (query constraints)", expanded=True):
                 for line in format_persona_constraints(query.profile):
                     st.text(line, width="stretch")
+        if query.filters is not None:
+            with st.expander("Query filters", expanded=True):
+                for line in format_query_filters(query.filters):
+                    st.text(line, width="stretch")
 
-    with st.container(border=True):
+    with posting_col, st.container(border=True):
         st.caption(progress_caption)
         st.markdown("**Original posting**")
         st.text(f"Title: {posting.title}", width="stretch")
@@ -523,11 +663,16 @@ def _ensure_session_seed(config: AppConfig, *, grader: str, mode: LabelMode) -> 
 def main() -> None:
     """Render the Streamlit blind relevance-labelling application."""
     st.set_page_config(page_title="JobMatch Blind Labelling", layout="wide")
+    st.title("JobMatch Blind Labelling")
+
     overrides_raw = st.session_state.get(_CONFIG_OVERRIDE_KEY)
     overrides = overrides_raw if isinstance(overrides_raw, dict) else None
-    config = resolve_app_config(overrides=overrides)
-
-    st.title("JobMatch Blind Labelling")
+    try:
+        config = resolve_app_config(overrides=overrides)
+    except (ValidationError, ValueError) as exc:
+        st.error(f"Invalid labelling app configuration: {exc}")
+        st.stop()
+        return
 
     try:
         queries = load_queries(config.queries_path, split="all")
@@ -600,13 +745,21 @@ def main() -> None:
         st.toast(str(st.session_state["last_saved_notice"]))
 
     if mode == "regrade":
-        remaining_pairs, total_sampled, done_count = sample_regrade_pairs(
-            qrels=qrels,
-            seed=seed,
-            fraction=config.regrade_fraction,
-            available_query_ids=set(queries_by_id.keys()),
-            available_posting_ids=set(postings_by_id.keys()),
-        )
+        regrade_sample_path = config.regrade_sample_path or default_regrade_sample_path(config.qrels_path)
+        try:
+            remaining_pairs, total_sampled, done_count = resolve_regrade_queue(
+                qrels=qrels,
+                regrade_sample_path=regrade_sample_path,
+                session_seed=seed,
+                sample_seed=config.seed,
+                fraction=config.regrade_fraction,
+                available_query_ids=set(queries_by_id.keys()),
+                available_posting_ids=set(postings_by_id.keys()),
+            )
+        except (ValueError, json.JSONDecodeError) as exc:
+            st.error(f"Could not load regrade sample {regrade_sample_path}: {exc}")
+            st.stop()
+            return
         with st.sidebar:
             st.divider()
             st.metric("Regrade progress", f"{done_count} / {total_sampled}")
