@@ -570,7 +570,9 @@ def _replace_database_name(database_url: str, db_name: str) -> str:
 
 
 def _run_alembic_upgrade(target_url: str) -> None:
-    cfg = AlembicConfig(str(PROJECT_ROOT / "alembic.ini"))
+    cfg = AlembicConfig()
+    cfg.set_main_option("script_location", str(PROJECT_ROOT / "src" / "jobmatch" / "db" / "migrations"))
+    cfg.set_main_option("prepend_sys_path", str(PROJECT_ROOT))
     cfg.attributes["database_url"] = target_url
     alembic_command.upgrade(cfg, "head")
 
