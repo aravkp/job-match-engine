@@ -314,3 +314,16 @@ Order: follow `docs/EVAL.md` strictly (1. write queries -> 2. freeze snapshot ->
   ```
 - **Risk:** Low. Creates and drops a temporary database `jm_eval_*`; fails safely if `eval/queries.yaml` is missing or the Parquet SHA-256 differs from `eval/snapshot_manifest.json`.
 - **Rollback:** `rm -f eval/private/pool.jsonl`.
+
+### 4. Label blind pairs and run the 10-day blind 10% regrade (T17)
+- **What:** Run the Streamlit labelling app locally on port 8501 against your frozen snapshot and blind pool to grade pairs (keys `0`–`3`) into `eval/qrels.csv`, then after at least 10 days switch to Regrade mode (`--mode regrade`) to blindly regrade a random 10% as round 2 (`docs/LABELLING.md`). Also preview on smoke data locally (`port 8501`) if desired, since unattended Playwright navigation to `localhost:8501` was blocked by tool permissions.
+- **Exact commands:**
+  ```sh
+  # Round 1 labelling (defaults: eval/queries.yaml, eval/private/pool.jsonl, eval/private/corpus.parquet, eval/qrels.csv)
+  uv run streamlit run eval/label_app.py --server.port 8501
+
+  # Round 2 blind 10% regrade (after >= 10 days)
+  uv run streamlit run eval/label_app.py --server.port 8501 -- --mode regrade
+  ```
+- **Risk:** Low. Appends rows to `eval/qrels.csv` and session metadata to `eval/private/label_sessions.jsonl`; resumes interrupted queries automatically.
+- **Rollback:** `git checkout -- eval/qrels.csv` (or remove uncommitted lines from `eval/qrels.csv`).
