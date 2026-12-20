@@ -867,3 +867,68 @@ def eval_gate(
     code = gate_main(argv)
     if code != 0:
         raise typer.Exit(code=code)
+
+
+@eval_app.command("extraction")
+def eval_extraction(
+    labels: Annotated[
+        Path | None,
+        typer.Option(
+            "--labels",
+            help="Path to hand-labelled extraction JSONL (defaults to eval/labels/extraction.jsonl).",
+        ),
+    ] = None,
+    snapshot: Annotated[
+        Path | None,
+        typer.Option("--snapshot", help="Path to snapshot Parquet (defaults to eval/private/corpus.parquet)."),
+    ] = None,
+    manifest: Annotated[
+        Path | None,
+        typer.Option("--manifest", help="Path to snapshot manifest (defaults to eval/snapshot_manifest.json)."),
+    ] = None,
+    postings: Annotated[
+        Path | None,
+        typer.Option("--postings", help="Optional JSONL postings file instead of corpus snapshot."),
+    ] = None,
+    out: Annotated[
+        Path | None,
+        typer.Option("--out", help="Output JSON path (defaults to eval/results/extraction.json)."),
+    ] = None,
+    database_url: Annotated[
+        str | None,
+        typer.Option("--database-url", help="Postgres URL hosting llm_cache."),
+    ] = None,
+    model: Annotated[
+        str | None,
+        typer.Option("--model", help="Override LLM model name from config/limits.yaml."),
+    ] = None,
+    cache_only: Annotated[
+        bool,
+        typer.Option("--cache-only", help="Require all LLM results to come from cached output."),
+    ] = False,
+) -> None:
+    """Run extraction eval comparing rules, LLM (1/req), and LLM (8/req)."""
+    _ensure_project_root_on_path()
+    from eval.extraction import main as extraction_main
+
+    argv: list[str] = []
+    if labels is not None:
+        argv.extend(["--labels", str(labels)])
+    if snapshot is not None:
+        argv.extend(["--snapshot", str(snapshot)])
+    if manifest is not None:
+        argv.extend(["--manifest", str(manifest)])
+    if postings is not None:
+        argv.extend(["--postings", str(postings)])
+    if out is not None:
+        argv.extend(["--out", str(out)])
+    if database_url is not None:
+        argv.extend(["--database-url", database_url])
+    if model is not None:
+        argv.extend(["--model", model])
+    if cache_only:
+        argv.append("--cache-only")
+
+    code = extraction_main(argv)
+    if code != 0:
+        raise typer.Exit(code=code)

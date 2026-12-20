@@ -7,6 +7,8 @@ MANIFEST ?= eval/snapshot_manifest.json
 EVAL_OUT ?= eval/results/retrieval_dev.json
 EVAL_TEST_OUT ?= eval/results/retrieval_test.json
 TEST_RUNS_LOG ?= eval/results/test_runs.jsonl
+EXTRACTION_LABELS ?= eval/labels/extraction.jsonl
+EXTRACTION_OUT ?= eval/results/extraction.json
 
 up:
 	docker compose up -d db
@@ -51,6 +53,9 @@ eval-test:
 	fi
 	uv run --group label python -m eval.report --require-no-llm --split test --reason "$(REASON)" --queries "$(QUERIES)" --qrels "$(QRELS)" --snapshot "$(SNAPSHOT)" --manifest "$(MANIFEST)" --out "$(EVAL_TEST_OUT)" --test-runs-log "$(TEST_RUNS_LOG)"
 
-eval-llm bench:
+eval-llm:
+	uv run --group label python -m eval.extraction --labels "$(EXTRACTION_LABELS)" --snapshot "$(SNAPSHOT)" --manifest "$(MANIFEST)" --out "$(EXTRACTION_OUT)" $(if $(CACHE_ONLY),--cache-only,)
+
+bench:
 	@echo "not built yet (see autopilot/tasks.json)"
 	@exit 2
