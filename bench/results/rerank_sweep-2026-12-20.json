@@ -1,0 +1,56 @@
+{
+  "benchmark": "rerank_sweep",
+  "data_origin": "made-up data (SYNTHETIC)",
+  "host": {
+    "os": "Darwin 27.0.0",
+    "machine": "arm64",
+    "processor": "arm",
+    "cpu_count": 8,
+    "python": "3.12.16",
+    "label": "local Darwin arm64, 8 logical cores"
+  },
+  "database": {
+    "name": "jobmatch",
+    "server_version": "PostgreSQL 18.3 (Postgres.app)",
+    "pgvector_version": "0.8.1",
+    "postings_active_canonical": 1376
+  },
+  "reranker": "ms-marco-MiniLM-L6-v2 (ONNX, pinned revision 233902d25c44)",
+  "encoder": "OnnxEncoder",
+  "rerank_doc_tokens": 256,
+  "rerank_timeout_ms": 2500,
+  "query_count": 20,
+  "repeats": 3,
+  "results": [
+    {
+      "depth": 10,
+      "searches": 60,
+      "rerank_p50_ms": 90.57,
+      "rerank_p95_ms": 100.81,
+      "total_p50_ms": 110.53,
+      "total_p95_ms": 121.25,
+      "rerank_mean_ms": 91.04,
+      "timeouts": 0
+    },
+    {
+      "depth": 20,
+      "searches": 60,
+      "rerank_p50_ms": 199.33,
+      "rerank_p95_ms": 223.76,
+      "total_p50_ms": 220.35,
+      "total_p95_ms": 244.87,
+      "rerank_mean_ms": 199.51,
+      "timeouts": 0
+    },
+    {
+      "depth": 40,
+      "searches": 60,
+      "rerank_p50_ms": 447.85,
+      "rerank_p95_ms": 501.16,
+      "total_p50_ms": 471.56,
+      "total_p95_ms": 524.7,
+      "rerank_mean_ms": 446.98,
+      "timeouts": 0
+    }
+  ]
+}

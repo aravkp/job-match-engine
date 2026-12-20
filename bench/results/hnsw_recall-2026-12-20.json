@@ -1,0 +1,74 @@
+{
+  "benchmark": "hnsw_recall",
+  "data_origin": "made-up data (SYNTHETIC)",
+  "database": {
+    "name": "jobmatch",
+    "server_version": "PostgreSQL 18.3 (Postgres.app)",
+    "pgvector_version": "0.8.1",
+    "postings_total": 2000,
+    "rows_searched": 1376
+  },
+  "host": {
+    "os": "Darwin 27.0.0",
+    "machine": "arm64",
+    "processor": "arm",
+    "cpu_count": 8,
+    "python": "3.12.16",
+    "label": "local Darwin arm64, 8 logical cores"
+  },
+  "embedding_model_id": 1,
+  "encoder": "OnnxEncoder",
+  "k": 100,
+  "iterative_scan": "strict_order",
+  "approximate_side": "production vector query with posting_embeddings_m1_hnsw forced (enable_seqscan, enable_sort = off); every plan checked for the index",
+  "exact_baseline": "ORDER BY distance + 0.0 (no HNSW index can serve it; checked by EXPLAIN in tests)",
+  "filter": {
+    "label": "remote_types=[onsite], include_unknown=False",
+    "fraction_of_rows": 0.2703
+  },
+  "query_count": 20,
+  "results": [
+    {
+      "ef_search": 40,
+      "filter": "none",
+      "mean_recall_at_100": 0.86,
+      "min_recall_at_100": 0.0,
+      "queries": 20
+    },
+    {
+      "ef_search": 100,
+      "filter": "none",
+      "mean_recall_at_100": 0.951,
+      "min_recall_at_100": 0.74,
+      "queries": 20
+    },
+    {
+      "ef_search": 200,
+      "filter": "none",
+      "mean_recall_at_100": 0.9805,
+      "min_recall_at_100": 0.84,
+      "queries": 20
+    },
+    {
+      "ef_search": 40,
+      "filter": "~25%",
+      "mean_recall_at_100": 0.89,
+      "min_recall_at_100": 0.26,
+      "queries": 20
+    },
+    {
+      "ef_search": 100,
+      "filter": "~25%",
+      "mean_recall_at_100": 0.958,
+      "min_recall_at_100": 0.78,
+      "queries": 20
+    },
+    {
+      "ef_search": 200,
+      "filter": "~25%",
+      "mean_recall_at_100": 0.976,
+      "min_recall_at_100": 0.8,
+      "queries": 20
+    }
+  ]
+}
