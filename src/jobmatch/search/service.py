@@ -123,7 +123,7 @@ def _resolve_effective_query(
     raise ValueError("At least one of query, profile, or profile_text must be non-empty")
 
 
-def _load_postings_map(conn: Connection[TupleRow], posting_ids: Sequence[int]) -> dict[int, PostingRecord]:
+def load_postings_map(conn: Connection[TupleRow], posting_ids: Sequence[int]) -> dict[int, PostingRecord]:
     if not posting_ids:
         return {}
     rows = conn.execute(
@@ -382,7 +382,7 @@ class SearchService:
         # Stage 4: Hydrate top-k and compute deterministic features & reasons
         t_feat = time.perf_counter()
         top_candidates = reranked[:k]
-        postings_by_id = _load_postings_map(conn, [c.posting_id for c, _, _ in top_candidates])
+        postings_by_id = load_postings_map(conn, [c.posting_id for c, _, _ in top_candidates])
         query_skills = extract_skills(effective_query)
 
         results: list[SearchResult] = []

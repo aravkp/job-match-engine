@@ -247,6 +247,13 @@ class AgentConfig(BaseModel):
     history_turns: int = Field(ge=0)
     max_turns_per_user_per_day: int = Field(gt=0)
     max_user_message_chars: int = Field(gt=0)
+    turn_timeout_seconds: float = Field(default=45.0, gt=0)
+    search_max_k: int = Field(default=10, gt=0)
+    snippet_chars: int = Field(default=300, gt=0)
+    job_text_chars: int = Field(default=3000, gt=0)
+    compare_min_jobs: int = Field(default=2, ge=2)
+    compare_max_jobs: int = Field(default=4, ge=2)
+    min_evidence_chars: int = Field(default=3, gt=0)
 
 
 class IngestConfig(BaseModel):

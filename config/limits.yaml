@@ -58,6 +58,13 @@ agent:
   history_turns: 8
   max_turns_per_user_per_day: 10
   max_user_message_chars: 1000
+  turn_timeout_seconds: 45.0        # whole turn: model calls and tools; then the templated fallback
+  search_max_k: 10                  # search_jobs returns at most this many jobs
+  snippet_chars: 300                # posting text in search_jobs and compare_jobs results
+  job_text_chars: 3000              # posting text in get_job results
+  compare_min_jobs: 2
+  compare_max_jobs: 4
+  min_evidence_chars: 3             # update_preferences evidence must quote at least this much of the user message
 
 ingest:
   daily_cron_utc: "17 1 * * *"
