@@ -330,3 +330,19 @@ Order: follow `docs/EVAL.md` strictly (1. write queries -> 2. freeze snapshot ->
   ```
 - **Risk:** Low. Appends rows to `eval/qrels.csv`, session metadata to `eval/private/label_sessions.jsonl`, and the fixed round-2 sample manifest to `eval/private/regrade_sample.json`; resumes both interrupted round-1 queries and round-2 regrades automatically.
 - **Rollback:** Back up `eval/qrels.csv` first (`cp eval/qrels.csv /tmp/qrels.csv.bak`), then inspect and delete only the bad rows from `eval/qrels.csv` (never run `git checkout -- eval/qrels.csv`, which discards all uncommitted labels and fails when untracked). Delete `eval/private/regrade_sample.json` only if intentionally resetting an unstarted round-2 sample.
+
+### 5. Run `make eval` (dev split) and milestone `make eval-test` (T18)
+- **What:** After round-1 labelling (and checking `uv run jobmatch eval unjudged --min-judged 0.95` on dev), run `make eval` to generate the v0 dev ablation table and `eval/results/retrieval_dev.json`, then run the v0 milestone `make eval-test REASON="Phase 3 v0 milestone"` once to record `eval/results/retrieval_test.json` and append one entry (`date`, `commit`, `reason`) to `eval/results/test_runs.jsonl`.
+- **Exact commands:**
+  ```sh
+  # Check judged@10 >= 0.95 on dev first
+  uv run jobmatch eval unjudged --split dev --min-judged 0.95
+
+  # Dev split evaluation (writes eval/results/retrieval_dev.json)
+  make eval
+
+  # Milestone test-split run (appends to eval/results/test_runs.jsonl; run only at milestones)
+  make eval-test REASON="Phase 3 v0 milestone"
+  ```
+- **Risk:** Low for `make eval` (dev split only, no network, no LLM). Running `make eval-test` spends a milestone test-split check and appends a permanent audit line to `eval/results/test_runs.jsonl` (only run after round-1 labelling is complete).
+- **Rollback:** `rm -f eval/results/retrieval_dev.json eval/results/retrieval_test.json` (or `git checkout -- eval/results/`). Never erase prior entries from `eval/results/test_runs.jsonl` once committed.
