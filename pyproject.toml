@@ -20,6 +20,7 @@ dependencies = [
     "pydantic-settings>=2.16.4",
     "python-multipart>=0.0.37",
     "pyyaml>=6.0.5",
+    "ranx>=0.3.21",
     "sqlalchemy>=2.1.10",
     "tokenizers>=1.0.0",
     "typer>=0.29.3",
@@ -58,7 +59,7 @@ init_typed = true
 warn_required_dynamic_aliases = true
 
 [[tool.mypy.overrides]]
-module = ["onnxruntime", "onnxruntime.*", "datasketch", "datasketch.*", "pyarrow", "pyarrow.*", "bm25s", "bm25s.*"]
+module = ["onnxruntime", "onnxruntime.*", "datasketch", "datasketch.*", "pyarrow", "pyarrow.*", "bm25s", "bm25s.*", "ranx", "ranx.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
