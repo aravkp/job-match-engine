@@ -278,12 +278,15 @@ Order: complete steps 1–6 in order once Phase 1 ingestion is verified locally.
   set -a && . /root/.jobmatch-backup.env && set +a
   ./scripts/backup.sh
 
-  # 4. First restore drill into a throwaway Postgres container (verify counts & search):
+  # 4. First restore drill into a throwaway Postgres container (verify counts and a full-text search):
   docker run -d --name jm-restore-drill -e POSTGRES_PASSWORD=drill -p 127.0.0.1:55432:5432 pgvector/pgvector:1.0.0-pg17
   until pg_isready -h 127.0.0.1 -p 55432 -U postgres; do sleep 1; done
   psql "postgresql://postgres:drill@127.0.0.1:55432/postgres" -c "CREATE DATABASE jobmatch;"
   TARGET_DATABASE_URL="postgresql://postgres:drill@127.0.0.1:55432/jobmatch" ./scripts/restore.sh
-  psql "postgresql://postgres:drill@127.0.0.1:55432/jobmatch" -c "SELECT count(*) FROM postings; SELECT count(*) FROM posting_embeddings;"
+  CHECK="SELECT (SELECT count(*) FROM postings) AS postings, (SELECT count(*) FROM posting_embeddings) AS embeddings, (SELECT count(*) FROM postings WHERE fts @@ to_tsquery('english', 'python')) AS fts_python;"
+  psql "$DATABASE_URL" -c "$CHECK"                                              # source (live) database
+  psql "postgresql://postgres:drill@127.0.0.1:55432/jobmatch" -c "$CHECK"       # restored copy: all three must match
+  # (if the nightly ingest ran between backup and check, re-run backup.sh and restore again before comparing)
   docker rm -f jm-restore-drill
 
   # 5. Add nightly cron (e.g., 02:30 UTC, after the 01:17 UTC ingest) in /etc/cron.d/jobmatch-backup:
