@@ -144,3 +144,137 @@ Order: complete steps 1–6 locally against your Postgres database after Phase 0
   ```
 - **Risk:** Low. If precision is too low, raise `dedup.embedding_threshold` (`0.9`) or `dedup.minhash_threshold` (`0.8`) in [config/limits.yaml](file:///Users/aravkapoor/job-match-engine-autopilot/config/limits.yaml) and record the change in [docs/DECISIONS.md](file:///Users/aravkapoor/job-match-engine-autopilot/docs/DECISIONS.md).
 - **Rollback:** `rm -f eval/labels/dedup_pairs.csv` or revert threshold changes in `config/limits.yaml`.
+
+---
+
+## Phase 2 (T15): Multi-arch image build, Oracle VM provisioning, DNS/HTTPS, first deploy, daily schedule, uptime check, and backup/restore
+
+Order: complete steps 1–7 in order once Phase 1 ingestion is verified locally. If Oracle Always Free A1 capacity is unavailable in your home region after 3 days of trying, use the Render free web service + Neon Free fallback documented in [docs/DEPLOY.md](file:///Users/aravkapoor/job-match-engine-autopilot/docs/DEPLOY.md) (with int8 ONNX weights).
+
+### 1. Multi-arch container image build (`linux/amd64` and `linux/arm64`)
+- **What:** Verify `Dockerfile` builds cleanly for both `linux/amd64` and `linux/arm64` (fetching SHA-256 pinned `bge-small-en-v1.5` weights with `onnxruntime`, zero PyTorch, and non-root `jobmatch` user) and runs `docker compose` locally.
+- **Exact commands:**
+  ```sh
+  # Build multi-arch image locally with Docker Buildx (push to GHCR/registry if deploying prebuilt, or build on the VM)
+  docker buildx create --use --name jobmatch-builder || docker buildx use jobmatch-builder
+  docker buildx build --platform linux/amd64,linux/arm64 -t jobmatch:phase2 .
+  # Local compose smoke check (single-arch native build + /readyz):
+  docker compose up -d db
+  docker compose run --rm api alembic upgrade head
+  docker compose up -d --build api worker
+  curl -fsS http://127.0.0.1:8000/healthz
+  curl -fsS http://127.0.0.1:8000/readyz
+  ```
+- **Risk:** Medium. First build downloads Debian slim layers, Python wheels from `uv.lock`, and ~130 MB of ONNX weights from Hugging Face. Ensure `.env` exists locally (copied from `.env.example`) before running `docker compose`.
+- **Rollback:** `docker compose down` stops local containers; `docker buildx rm jobmatch-builder` removes the builder instance.
+
+### 2. Provision Oracle Cloud Always Free Ampere A1 VM, firewalls (both places), DNS, and HTTPS prerequisites
+- **What:** Provision the Oracle Cloud Always Free VM per [docs/DEPLOY.md](file:///Users/aravkapoor/job-match-engine-autopilot/docs/DEPLOY.md), configure firewalls in **both** the Oracle VCN Security List and the VM OS firewall, harden SSH, configure Docker log rotation, and point DNS at the VM before starting Caddy.
+- **Exact click-path and commands:**
+  1. **Home region & tenancy limit (Oracle Cloud Console):** Pick your home region carefully (immutable after creation). Create **one** Ampere A1 (`VM.Standard.A1.Flex`, `linux/arm64`) instance with **exactly 2 OCPU and 12 GB RAM** (the total Always Free A1 cap since June 2026; never exceed 2 OCPU / 12 GB even during free trial, or all A1 instances are disabled and deleted after 30 days). Use key-only SSH (`~/.ssh/id_ed25519.pub`).
+  2. **Oracle Cloud firewall (VCN -> Security List / NSG):** Add ingress rules only for TCP `80` (`0.0.0.0/0`), TCP `443` (`0.0.0.0/0`), and TCP `22` (restricted to your own IP CIDR where possible). Never open port `5432`.
+  3. **VM OS firewall & SSH hardening (on the VM):**
+     ```sh
+     # Ubuntu VM example (use firewall-cmd on Oracle Linux):
+     sudo ufw default deny incoming
+     sudo ufw default allow outgoing
+     sudo ufw allow 22/tcp
+     sudo ufw allow 80/tcp
+     sudo ufw allow 443/tcp
+     sudo ufw --force enable
+     # Confirm PasswordAuthentication no in /etc/ssh/sshd_config and reload sshd
+     ```
+  4. **Docker + log rotation (on the VM):** Install Docker Engine + Compose v2 plugin, and configure `/etc/docker/daemon.json` so container logs never fill the disk:
+     ```json
+     {
+       "log-driver": "json-file",
+       "log-opts": { "max-size": "10m", "max-file": "5" }
+     }
+     ```
+     Then `sudo systemctl restart docker`.
+  5. **DNS:** Create an `A` record (or free dynamic DNS hostname) pointing `<your-domain>` to the VM's reserved public IPv4 address and wait for propagation (`dig +short <your-domain>`).
+- **Risk:** High if misconfigured: exceeding 2 OCPU / 12 GB triggers tenancy-wide A1 termination; opening `5432` or password SSH exposes the host; missing either firewall layer blocks Let's Encrypt HTTP-01/TLS-ALPN-01 challenges on ports `80`/`443`.
+- **Rollback:** Terminate the VM / delete the DNS `A` record / remove ingress rules in Oracle Cloud Console if provisioning fails.
+
+### 3. First deploy with HTTPS (`Caddyfile` + `docker-compose.yml` `--profile prod`)
+- **What:** Clone the repo on the VM, supply `.env` and `config/boards.yaml` (and `config/fx.yaml`), migrate Postgres, start `db`, `api`, `worker`, and `caddy` (`--profile prod`) for automatic HTTPS, and capture real-data query plans on the live corpus once ingested.
+- **Exact commands (on the VM):**
+  ```sh
+  git clone https://github.com/aravkp/job-match-engine.git && cd job-match-engine
+  cp .env.example .env
+  # Edit .env:
+  #   POSTGRES_PASSWORD=<strong-random-password>
+  #   DATABASE_URL=postgresql://jobmatch:<strong-random-password>@127.0.0.1:5432/jobmatch
+  #   ADMIN_API_KEY=<long-random-secret>
+  #   JOBMATCH_HOSTNAME=<your-domain>
+  #   PUBLIC_BASE_URL=https://<your-domain>
+  #   PG_SHARED_BUFFERS=3GB
+  #   PG_MAINTENANCE_WORK_MEM=512MB
+  #   GEMINI_TIER=free
+  # Copy your curated config/boards.yaml (and config/fx.yaml) into ./config/
+  chmod 600 .env
+
+  docker compose up -d db
+  docker compose run --rm api alembic upgrade head
+  docker compose --profile prod up -d --build
+
+  # Verify HTTPS, health, and readiness:
+  curl -fsS "https://${JOBMATCH_HOSTNAME}/healthz"
+  curl -fsS "https://${JOBMATCH_HOSTNAME}/readyz"
+
+  # After initial real ingest + worker drain, capture real-data EXPLAIN plans on the server:
+  # docker compose exec -T api python bench/explain/capture.py
+  ```
+- **Risk:** Medium. If `JOBMATCH_HOSTNAME` DNS has not propagated yet, Caddy's ACME certificate issuance fails and rate-limits after repeated retries; test `dig +short` first. Never commit `.env` or `config/boards.yaml`.
+- **Rollback:** `docker compose --profile prod down` stops all containers cleanly while preserving `pgdata` and `caddy_data` volumes; revert to a previous git commit and re-run `docker compose --profile prod up -d --build` if an image change breaks.
+
+### 4. Verify the daily schedule (`worker`) and three consecutive daily runs
+- **What:** Confirm the `worker` container stays up, triggers `ingest.daily_cron_utc` (`17 1 * * *` UTC in [config/limits.yaml](file:///Users/aravkapoor/job-match-engine-autopilot/config/limits.yaml)), drains `extract` -> `embed` -> `dedup` jobs, and succeeds for **three consecutive daily runs** (PRD.md Phase 2 exit check). Also keep an eye on Oracle's 7-day <20% utilization idle reclamation rule ([docs/DEPLOY.md](file:///Users/aravkapoor/job-match-engine-autopilot/docs/DEPLOY.md)).
+- **Exact commands:**
+  ```sh
+  # On the VM: inspect worker logs and recent runs
+  docker compose --profile prod ps worker
+  docker compose --profile prod logs --tail=100 worker
+
+  # From anywhere (operator key): inspect source_runs status over 3 days
+  curl -fsS -H "X-Admin-Key: ${ADMIN_API_KEY}" "https://${JOBMATCH_HOSTNAME}/admin/runs?limit=50"
+  ```
+- **Risk:** Low. If `worker` crashes or `boards.yaml` has a broken token, `/readyz` flips to `503` once the latest successful ingest exceeds `readyz_max_ingest_age_hours` (`48.0` h).
+- **Rollback:** Fix `config/boards.yaml` and run `curl -X POST -H "X-Admin-Key: ${ADMIN_API_KEY}" "https://${JOBMATCH_HOSTNAME}/admin/ingest"` (or `docker compose --profile prod restart worker`).
+
+### 5. External uptime check on `/readyz`
+- **What:** Configure an external uptime monitor (e.g., UptimeRobot / Better Stack / Healthchecks.io free tier) to probe `GET https://<your-domain>/readyz` every 5 minutes and alert when status != `200` (which checks DB reachability, ONNX embedder integrity, and ingest freshness `<= 48h`).
+- **Exact click-path:** In your uptime monitor dashboard -> **Add Monitor** -> HTTP(S) `GET https://<your-domain>/readyz` -> interval `5 min` -> alert on HTTP status `!= 200` (or JSON `"ready":false`).
+- **Risk:** Low. Remember `/readyz` returns `200` when `never_run` (`source_runs` empty) so initial deploy passes, then enforces `<= 48h` age after the first run.
+- **Rollback:** Pause or delete the monitor in the uptime service UI.
+
+### 6. Off-machine encrypted backup target, nightly schedule, and first restore drill
+- **What:** Provision S3-compatible off-machine object storage (e.g., Cloudflare R2 free tier, Backblaze B2, or OCI Object Storage S3-compatible bucket — never GitHub, since backups can contain user keys/profiles), set `BACKUP_STORAGE_URI`, `BACKUP_ENCRYPTION_KEY`, and S3 credentials on the VM, schedule nightly `scripts/backup.sh`, and run a **first restore drill** with `scripts/restore.sh` into a throwaway Postgres database/container.
+- **Exact commands (on the VM):**
+  ```sh
+  # 1. Install awscli + postgresql-client-17 on the VM (matching pgvector/pgvector:1.0.0-pg17)
+  # 2. Add backup environment variables to /root/.jobmatch-backup.env (chmod 600):
+  #    DATABASE_URL=postgresql://jobmatch:<POSTGRES_PASSWORD>@127.0.0.1:5432/jobmatch
+  #    BACKUP_STORAGE_URI=s3://<bucket-name>/jobmatch-backups
+  #    AWS_ENDPOINT_URL=<s3-compatible-endpoint-if-not-aws>
+  #    AWS_ACCESS_KEY_ID=<key-id>
+  #    AWS_SECRET_ACCESS_KEY=<secret>
+  #    BACKUP_ENCRYPTION_KEY=<long-random-passphrase-stored-in-password-manager>
+
+  # 3. Run first manual backup and inspect the uploaded .dump.enc + .sha256:
+  set -a && . /root/.jobmatch-backup.env && set +a
+  ./scripts/backup.sh
+
+  # 4. First restore drill into a throwaway Postgres container (verify counts & search):
+  docker run -d --name jm-restore-drill -e POSTGRES_PASSWORD=drill -p 127.0.0.1:55432:5432 pgvector/pgvector:1.0.0-pg17
+  until pg_isready -h 127.0.0.1 -p 55432 -U postgres; do sleep 1; done
+  createdb -h 127.0.0.1 -p 55432 -U postgres jobmatch
+  TARGET_DATABASE_URL="postgresql://postgres:drill@127.0.0.1:55432/jobmatch" ./scripts/restore.sh
+  psql "postgresql://postgres:drill@127.0.0.1:55432/jobmatch" -c "SELECT count(*) FROM postings; SELECT count(*) FROM posting_embeddings;"
+  docker rm -f jm-restore-drill
+
+  # 5. Add nightly cron (e.g., 02:30 UTC, after the 01:17 UTC ingest):
+  # 30 2 * * * root set -a && . /root/.jobmatch-backup.env && set +a && /path/to/job-match-engine/scripts/backup.sh >> /var/log/jobmatch-backup.log 2>&1
+  ```
+- **Risk:** High if the encryption key is lost or `pg_dump` major version does not match Postgres 17: an untested backup is not a backup, and losing `BACKUP_ENCRYPTION_KEY` makes every archive unrecoverable. Store `BACKUP_ENCRYPTION_KEY` in a password manager off the VM.
+- **Rollback:** `docker rm -f jm-restore-drill` cleans up the drill container; remove the cron line and delete test objects from the bucket if aborting.
