@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import io
+import logging
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -11,9 +13,11 @@ from psycopg import Connection
 from psycopg.rows import TupleRow
 from psycopg_pool import ConnectionPool
 
+from jobmatch.api.limits import InProcessRateLimiter
 from jobmatch.api.main import create_app
 from jobmatch.api.web.view import (
     SIGNUP_PRIVACY_TEXT,
+    format_eligible_countries,
     format_inr_digits,
     format_salary_range,
     parse_search_form,
@@ -23,6 +27,7 @@ from jobmatch.config import DEFAULT_LIMITS_PATH, AppConfig, Settings, load_limit
 from jobmatch.embed.handler import format_halfvec_literal
 from jobmatch.ingest.maintenance import refresh_lexeme_df
 from jobmatch.ingest.seed import DeterministicFakeEncoder
+from jobmatch.logging import configure_logging
 
 
 def _make_app_config() -> AppConfig:
@@ -103,6 +108,27 @@ def _insert_test_postings(
                 "min_years": 2,
                 "salary_min": None,
                 "salary_max": None,
+                "skills": ["python"],
+            },
+        ),
+        (
+            "anywhere",
+            {
+                "ext_id": "web-anywhere-4",
+                "title": "Global Python Developer",
+                "company": "Examplecorp",
+                "location": "Remote - Worldwide",
+                "url": "https://example.invalid/jobs/anywhere",
+                "apply_url": "https://example.invalid/apply/anywhere",
+                "description": "Fully remote global Python role.",
+                "remote_type": "remote",
+                "countries": None,
+                "cities": None,
+                "eligible": ["*"],
+                "seniority": "senior",
+                "min_years": 4,
+                "salary_min": 3_000_000,
+                "salary_max": 4_000_000,
                 "skills": ["python"],
             },
         ),
@@ -215,6 +241,11 @@ def test_view_formatting_and_url_sanitization() -> None:
     assert format_salary_range(1200000, 1800000) == "₹12,00,000 – ₹18,00,000 / yr"
     assert format_salary_range(1500000, None) == "From ₹15,00,000 / yr"
 
+    assert format_eligible_countries(["*"]) == "Anywhere"
+    assert format_eligible_countries(["IN", "US"]) == "IN, US"
+    assert format_eligible_countries(None) == "not stated"
+    assert format_eligible_countries([]) == "not stated"
+
 
 def test_parse_search_form_defaults_and_exclusions() -> None:
     state_default, req_default, err_default = parse_search_form(query="python", remote_types=["remote"])
@@ -237,6 +268,12 @@ def test_parse_search_form_defaults_and_exclusions() -> None:
     _, req_bad, err_bad = parse_search_form(query="python", countries_text="India")
     assert req_bad is None
     assert err_bad is not None and "countries" in err_bad
+
+    nul_state, nul_req, nul_err = parse_search_form(query="python\x00", cities_text="Pune\x00")
+    assert nul_req is None
+    assert nul_err is not None and "NUL" in nul_err
+    assert "\x00" not in nul_state.query
+    assert "\x00" not in nul_state.cities_text
 
 
 def test_static_assets_and_signup_page_without_db() -> None:
@@ -423,10 +460,31 @@ def test_search_js_off_htmx_unknown_filtering_xss_escaping_and_synthetic_banner(
     assert "not stated" in unknown_job_page.text
     assert "Python Platform Engineer" in unknown_job_page.text
 
-    # Missing job returns 404 HTML
+    # Wildcard eligible_countries=['*'] renders 'Anywhere' rather than '*'
+    anywhere_job_page = client.get(f"/jobs/{ids['anywhere']}")
+    assert anywhere_job_page.status_code == 200
+    assert "Anywhere" in anywhere_job_page.text
+    assert '<dd class="">*</dd>' not in anywhere_job_page.text
+
+    # Missing or invalid job IDs return 404 HTML
     missing_job = client.get("/jobs/999999")
     assert missing_job.status_code == 404
     assert "Job not found" in missing_job.text
+
+    invalid_job_alpha = client.get("/jobs/abc")
+    assert invalid_job_alpha.status_code == 404
+    assert "text/html" in invalid_job_alpha.headers.get("content-type", "")
+    assert "Job not found" in invalid_job_alpha.text
+
+    invalid_job_zero = client.get("/jobs/0")
+    assert invalid_job_zero.status_code == 404
+    assert "text/html" in invalid_job_zero.headers.get("content-type", "")
+    assert "Job not found" in invalid_job_zero.text
+
+    invalid_job_overflow = client.get("/jobs/99999999999999999999999999")
+    assert invalid_job_overflow.status_code == 404
+    assert "text/html" in invalid_job_overflow.headers.get("content-type", "")
+    assert "Job not found" in invalid_job_overflow.text
 
 
 def test_no_synthetic_banner_without_synthetic_source_and_unauth_search_blocked(
@@ -461,3 +519,82 @@ def test_no_safe_filter_in_api_code_or_templates() -> None:
     for path in api_dir.rglob("*"):
         if path.is_file() and path.suffix in {".py", ".html"}:
             assert "|safe" not in path.read_text(encoding="utf-8"), f"Found |safe in {path}"
+
+
+def test_get_root_ignores_query_params_and_logs_no_query_or_filter_values(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+) -> None:
+    cfg = _make_app_config()
+    encoder = DeterministicFakeEncoder(cfg.limits.embedding)
+    _insert_test_postings(db_pool, encoder, include_synthetic_source=True)
+    app = create_app(config=cfg, pool=db_pool, encoder=encoder)
+
+    log_buf = io.StringIO()
+    jm_logger = configure_logging(level="INFO", stream=log_buf)
+    try:
+        client = TestClient(app, base_url="http://localhost")
+        assert client.post("/signup", data={"is_adult": "true", "consent": "true"}).status_code == 200
+
+        resp = client.get("/?query=privatemarker&cities=Pune&min_salary_inr=1234567")
+        assert resp.status_code == 200
+        assert "Enter a search query and press Search" in resp.text
+        assert "privatemarker" not in resp.text
+        assert "Pune" not in resp.text
+        assert "1234567" not in resp.text
+
+        with db_pool.connection() as conn:
+            row = conn.execute("SELECT count(*) FROM search_logs").fetchone()
+        assert row is not None and int(row[0]) == 0
+
+        logs_text = log_buf.getvalue()
+        assert "privatemarker" not in logs_text
+        assert "Pune" not in logs_text
+        assert "1234567" not in logs_text
+    finally:
+        jm_logger.handlers.clear()
+        logging.getLogger("jobmatch").setLevel(logging.NOTSET)
+
+
+def test_web_nul_byte_and_rate_limit_return_html_errors(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+) -> None:
+    cfg = _make_app_config()
+    encoder = DeterministicFakeEncoder(cfg.limits.embedding)
+    ids = _insert_test_postings(db_pool, encoder, include_synthetic_source=True)
+    limiter = InProcessRateLimiter(max_requests=2, window_seconds=60.0)
+    app = create_app(config=cfg, pool=db_pool, encoder=encoder, rate_limiter=limiter)
+
+    client = TestClient(app, base_url="http://localhost")
+    assert client.post("/signup", data={"is_adult": "true", "consent": "true"}).status_code == 200
+
+    # NUL byte returns 422 HTML/HTMX rather than 500 JSON database_error
+    nul_resp = client.post(
+        "/",
+        data={"query": "python\x00", "cities": "Pune\x00"},
+        headers={"HX-Request": "true"},
+    )
+    assert nul_resp.status_code == 422
+    assert "text/html" in nul_resp.headers.get("content-type", "")
+    assert "NUL" in nul_resp.text
+
+    # Second search consumes the remaining rate-limit token
+    first_search = client.post("/", data={"query": "python"}, headers={"HX-Request": "true"})
+    assert first_search.status_code == 200
+
+    # Third request hits 429 and returns HTML/HTMX alert instead of raw JSON
+    limited_htmx = client.post("/", data={"query": "python"}, headers={"HX-Request": "true"})
+    assert limited_htmx.status_code == 429
+    assert "text/html" in limited_htmx.headers.get("content-type", "")
+    assert "Rate limit exceeded" in limited_htmx.text
+    assert "Retry-After" in limited_htmx.headers
+
+    limited_plain = client.post("/", data={"query": "python"})
+    assert limited_plain.status_code == 429
+    assert "text/html" in limited_plain.headers.get("content-type", "")
+    assert "<!DOCTYPE html>" in limited_plain.text
+    assert "Rate limit exceeded" in limited_plain.text
+
+    limited_job = client.get(f"/jobs/{ids['known']}")
+    assert limited_job.status_code == 429
+    assert "text/html" in limited_job.headers.get("content-type", "")
+    assert "Rate limit exceeded" in limited_job.text

@@ -144,6 +144,15 @@ def format_not_stated_list(fields: Sequence[str]) -> list[str]:
     return [_NOT_STATED_LABELS.get(item, item.replace("_", " ")) for item in fields]
 
 
+def format_eligible_countries(eligible_countries: Sequence[str] | None) -> str:
+    """Format eligible applicant countries, rendering the '*' wildcard as 'Anywhere'."""
+    if not eligible_countries:
+        return "not stated"
+    if "*" in eligible_countries:
+        return "Anywhere"
+    return ", ".join(eligible_countries)
+
+
 @dataclass(frozen=True)
 class JobCardView:
     """Display model for one search result card."""
@@ -245,7 +254,7 @@ def to_job_page_view(detail: JobDetail) -> JobPageView:
         salary_display=format_salary_range(detail.salary_min_inr, detail.salary_max_inr),
         countries_display=", ".join(detail.countries) if detail.countries else "not stated",
         cities_display=", ".join(detail.cities) if detail.cities else "not stated",
-        eligible_display=", ".join(detail.eligible_countries) if detail.eligible_countries else "not stated",
+        eligible_display=format_eligible_countries(detail.eligible_countries),
         visa_display=detail.visa_sponsorship if detail.visa_sponsorship else "not stated",
         posted_display=format_utc_date(detail.posted_at),
         first_seen_display=format_utc_date(detail.first_seen_at),
@@ -301,6 +310,10 @@ def _format_validation_error(exc: ValidationError) -> str:
     return "; ".join(messages) if messages else "Invalid search filter values."
 
 
+def _clean_form_text(raw: str) -> str:
+    return raw.replace("\x00", "").strip()
+
+
 def parse_search_form(
     *,
     query: str = "",
@@ -325,17 +338,23 @@ def parse_search_form(
         parsed_k = 10
     parsed_k = max(1, min(50, parsed_k))
 
+    raw_inputs = (query, countries_text, cities_text, apply_from, min_salary_inr_text, *remote_types, *seniority)
+    has_nul = any("\x00" in item for item in raw_inputs)
+
     state = SearchFormState(
-        query=query.strip(),
-        remote_types=tuple(item.strip() for item in remote_types if item.strip()),
-        seniority=tuple(item.strip() for item in seniority if item.strip()),
-        countries_text=countries_text.strip(),
-        cities_text=cities_text.strip(),
-        apply_from=apply_from.strip(),
-        min_salary_inr_text=min_salary_inr_text.strip(),
+        query=_clean_form_text(query),
+        remote_types=tuple(_clean_form_text(item) for item in remote_types if _clean_form_text(item)),
+        seniority=tuple(_clean_form_text(item) for item in seniority if _clean_form_text(item)),
+        countries_text=_clean_form_text(countries_text),
+        cities_text=_clean_form_text(cities_text),
+        apply_from=_clean_form_text(apply_from),
+        min_salary_inr_text=_clean_form_text(min_salary_inr_text),
         exclude_unknown=exclude_unknown,
         k=parsed_k,
     )
+
+    if has_nul:
+        return state, None, "Search query and filters cannot contain NUL characters."
 
     min_salary_inr: int | None = None
     if state.min_salary_inr_text:

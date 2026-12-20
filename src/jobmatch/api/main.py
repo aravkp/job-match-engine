@@ -26,7 +26,7 @@ from jobmatch.api.web.view import WEB_STATIC_DIR
 from jobmatch.config import AppConfig, load_config
 from jobmatch.db.pool import create_pool
 from jobmatch.embed.onnx_encoder import TextEncoder
-from jobmatch.logging import configure_logging
+from jobmatch.logging import configure_logging, install_access_log_sanitizer
 from jobmatch.queue.schedule import IngestTriggerResult, trigger_ingest
 from jobmatch.search.rerank import Reranker
 
@@ -51,6 +51,7 @@ def create_app(
     rate_limit_clock: Callable[[], float] | None = None,
 ) -> FastAPI:
     """Create and configure the jobmatch FastAPI application."""
+    install_access_log_sanitizer()
     resolved_config = load_config() if config is None else config
     resolved_limiter = (
         rate_limiter
@@ -84,6 +85,7 @@ def create_app(
         jm_logger = logging.getLogger("jobmatch")
         if not jm_logger.handlers:
             configure_logging(runtime.config.settings.log_level)
+        install_access_log_sanitizer()
 
         if runtime.pool is None and runtime.config.settings.database_url:
             runtime.pool = create_pool(

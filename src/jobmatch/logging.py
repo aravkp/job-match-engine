@@ -99,7 +99,32 @@ def configure_logging(level: str = "INFO", stream: TextIO | None = None) -> logg
     handler = logging.StreamHandler(target_stream)
     handler.setFormatter(JsonFormatter())
     logger.addHandler(handler)
+    install_access_log_sanitizer()
     return logger
+
+
+class _StripQueryStringFilter(logging.Filter):
+    """Strip URL query strings from uvicorn.access log records so queries/filters never reach logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple) and len(record.args) == 5:
+            client_addr, method, full_path, http_version, status_code = record.args
+            if isinstance(full_path, str) and "?" in full_path:
+                record.args = (
+                    client_addr,
+                    method,
+                    full_path.split("?", 1)[0],
+                    http_version,
+                    status_code,
+                )
+        return True
+
+
+def install_access_log_sanitizer() -> None:
+    """Attach the query-string stripping filter to uvicorn.access idempotently."""
+    access_logger = logging.getLogger("uvicorn.access")
+    if not any(isinstance(existing, _StripQueryStringFilter) for existing in access_logger.filters):
+        access_logger.addFilter(_StripQueryStringFilter())
 
 
 def log_event(

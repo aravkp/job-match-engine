@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Annotated
 
 import psycopg
-from fastapi import APIRouter, Depends, Form, Path, Request, Response, status
+from fastapi import APIRouter, Depends, Form, Request, Response, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from psycopg_pool import PoolTimeout
@@ -92,6 +92,31 @@ def _rate_limit_headers(response: Response) -> dict[str, str]:
     return headers
 
 
+def _render_error_page(
+    request: Request,
+    *,
+    runtime: AppRuntime,
+    signed_in: bool,
+    error_title: str,
+    error_message: str,
+    show_auth_links: bool,
+    status_code: int,
+    headers: dict[str, str] | None = None,
+) -> HTMLResponse:
+    return templates.TemplateResponse(
+        request,
+        "error.html",
+        context={
+            **_base_context(runtime, signed_in=signed_in),
+            "error_title": error_title,
+            "error_message": error_message,
+            "show_auth_links": show_auth_links,
+        },
+        status_code=status_code,
+        headers=headers,
+    )
+
+
 @router.get("/signup", response_class=HTMLResponse)
 def signup_page(
     request: Request,
@@ -149,12 +174,23 @@ def signup_submit(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
 
-    pool = get_pool(runtime)
-    created = create_account(
-        pool,
-        consent_version=WEB_CONSENT_VERSION,
-        consent_at=runtime.clock(),
-    )
+    try:
+        pool = get_pool(runtime)
+        created = create_account(
+            pool,
+            consent_version=WEB_CONSENT_VERSION,
+            consent_at=runtime.clock(),
+        )
+    except (ApiError, DatabaseUnavailableError, PoolTimeout, psycopg.OperationalError):
+        return _render_error_page(
+            request,
+            runtime=runtime,
+            signed_in=False,
+            error_title="Service unavailable",
+            error_message="Database is temporarily unavailable. Please try again shortly.",
+            show_auth_links=False,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
     flash_token = runtime.issue_one_time_key(created.api_key)
 
     redirect_resp = RedirectResponse(url="/signup/key", status_code=status.HTTP_303_SEE_OTHER)
@@ -240,8 +276,19 @@ def signin_submit(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
 
-    pool = get_pool(runtime)
-    user = authenticate_key_token(pool, cleaned_key, now=runtime.clock())
+    try:
+        pool = get_pool(runtime)
+        user = authenticate_key_token(pool, cleaned_key, now=runtime.clock())
+    except (ApiError, DatabaseUnavailableError, PoolTimeout, psycopg.OperationalError):
+        return _render_error_page(
+            request,
+            runtime=runtime,
+            signed_in=False,
+            error_title="Service unavailable",
+            error_message="Database is temporarily unavailable. Please try again shortly.",
+            show_auth_links=False,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
     if user is None:
         return templates.TemplateResponse(
             request,
@@ -313,84 +360,18 @@ def search_page(
     response: Response,
     runtime: Annotated[AppRuntime, Depends(get_runtime)],
 ) -> HTMLResponse:
-    """Render the job search page (and optional GET query results if signed in)."""
+    """Render the empty job search form; searches always submit via POST / so queries never enter URLs."""
     user = try_authenticated_user(request, response, runtime, enforce_rate_limit=False)
-    signed_in = user is not None
-    raw_query = request.query_params.get("query", "").strip()
-
-    if user is None or not raw_query:
-        return _render_search_view(
-            request,
-            runtime=runtime,
-            signed_in=signed_in,
-            form_state=SearchFormState(query=raw_query),
-            cards=[],
-            degraded=[],
-            has_searched=False,
-            error_message=None,
-            is_htmx=False,
-        )
-
-    user = try_authenticated_user(request, response, runtime, enforce_rate_limit=True)
-    if user is None:
-        return _render_search_view(
-            request,
-            runtime=runtime,
-            signed_in=False,
-            form_state=SearchFormState(query=raw_query),
-            cards=[],
-            degraded=[],
-            has_searched=False,
-            error_message=None,
-            is_htmx=False,
-        )
-
-    qp = request.query_params
-    form_state, search_req, parse_error = parse_search_form(
-        query=raw_query,
-        remote_types=qp.getlist("remote_types"),
-        seniority=qp.getlist("seniority"),
-        countries_text=qp.get("countries", ""),
-        cities_text=qp.get("cities", ""),
-        apply_from=qp.get("apply_from", ""),
-        min_salary_inr_text=qp.get("min_salary_inr", ""),
-        exclude_unknown_raw=qp.get("exclude_unknown"),
-        include_unknown_raw=qp.get("include_unknown"),
-        k_raw=qp.get("k", "10"),
-    )
-    if parse_error is not None or search_req is None:
-        return _render_search_view(
-            request,
-            runtime=runtime,
-            signed_in=True,
-            form_state=form_state,
-            cards=[],
-            degraded=[],
-            has_searched=False,
-            error_message=parse_error,
-            is_htmx=False,
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            headers=_rate_limit_headers(response),
-        )
-
-    search_resp = execute_user_search(
-        body=search_req,
-        user_id=user.user_id,
-        runtime=runtime,
-        pool=get_pool(runtime),
-    )
-    cards: list[object] = [to_job_card_view(item) for item in search_resp.results]
     return _render_search_view(
         request,
         runtime=runtime,
-        signed_in=True,
-        form_state=form_state,
-        cards=cards,
-        degraded=search_resp.degraded,
-        has_searched=True,
+        signed_in=user is not None,
+        form_state=SearchFormState(),
+        cards=[],
+        degraded=[],
+        has_searched=False,
         error_message=None,
         is_htmx=False,
-        headers=_rate_limit_headers(response),
     )
 
 
@@ -402,7 +383,36 @@ async def search_submit(
 ) -> HTMLResponse:
     """Handle search form submissions for both plain POST (no JS) and HTMX partial swaps."""
     is_htmx = request.headers.get("hx-request", "").strip().lower() == "true"
-    user = try_authenticated_user(request, response, runtime, enforce_rate_limit=True)
+    try:
+        user = try_authenticated_user(request, response, runtime, enforce_rate_limit=True)
+    except ApiError as exc:
+        return _render_search_view(
+            request,
+            runtime=runtime,
+            signed_in=True,
+            form_state=SearchFormState(),
+            cards=[],
+            degraded=[],
+            has_searched=False,
+            error_message=exc.message,
+            is_htmx=is_htmx,
+            status_code=exc.status_code,
+            headers=exc.headers,
+        )
+    except (DatabaseUnavailableError, PoolTimeout, psycopg.OperationalError):
+        return _render_search_view(
+            request,
+            runtime=runtime,
+            signed_in=False,
+            form_state=SearchFormState(),
+            cards=[],
+            degraded=[],
+            has_searched=False,
+            error_message="Database is temporarily unavailable. Please try again shortly.",
+            is_htmx=is_htmx,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
     if user is None:
         if is_htmx:
             return HTMLResponse(
@@ -410,15 +420,13 @@ async def search_submit(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 headers={"HX-Redirect": "/signin"},
             )
-        return templates.TemplateResponse(
+        return _render_error_page(
             request,
-            "error.html",
-            context={
-                **_base_context(runtime, signed_in=False),
-                "error_title": "Sign in required",
-                "error_message": "Sign in with your account key or create an account to search jobs.",
-                "show_auth_links": True,
-            },
+            runtime=runtime,
+            signed_in=False,
+            error_title="Sign in required",
+            error_message="Sign in with your account key or create an account to search jobs.",
+            show_auth_links=True,
             status_code=status.HTTP_401_UNAUTHORIZED,
         )
 
@@ -452,12 +460,43 @@ async def search_submit(
             headers=headers,
         )
 
-    search_resp = execute_user_search(
-        body=search_req,
-        user_id=user.user_id,
-        runtime=runtime,
-        pool=get_pool(runtime),
-    )
+    try:
+        search_resp = execute_user_search(
+            body=search_req,
+            user_id=user.user_id,
+            runtime=runtime,
+            pool=get_pool(runtime),
+        )
+    except ApiError as exc:
+        merged_headers = {**headers, **(exc.headers or {})}
+        return _render_search_view(
+            request,
+            runtime=runtime,
+            signed_in=True,
+            form_state=form_state,
+            cards=[],
+            degraded=[],
+            has_searched=False,
+            error_message=exc.message,
+            is_htmx=is_htmx,
+            status_code=exc.status_code,
+            headers=merged_headers,
+        )
+    except (DatabaseUnavailableError, PoolTimeout, psycopg.OperationalError):
+        return _render_search_view(
+            request,
+            runtime=runtime,
+            signed_in=True,
+            form_state=form_state,
+            cards=[],
+            degraded=[],
+            has_searched=False,
+            error_message="Database is temporarily unavailable. Please try again shortly.",
+            is_htmx=is_htmx,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            headers=headers,
+        )
+
     cards: list[object] = [to_job_card_view(item) for item in search_resp.results]
     return _render_search_view(
         request,
@@ -473,41 +512,98 @@ async def search_submit(
     )
 
 
+_MAX_PG_BIGINT = 9_223_372_036_854_775_807
+
+
 @router.get("/jobs/{job_id}", response_class=HTMLResponse)
 def job_page(
-    job_id: Annotated[int, Path(gt=0)],
+    job_id: str,
     request: Request,
     response: Response,
     runtime: Annotated[AppRuntime, Depends(get_runtime)],
 ) -> HTMLResponse:
     """Render the full detail page for a single job posting."""
-    user = try_authenticated_user(request, response, runtime, enforce_rate_limit=True)
-    if user is None:
-        return templates.TemplateResponse(
+    try:
+        user = try_authenticated_user(request, response, runtime, enforce_rate_limit=True)
+    except ApiError as exc:
+        return _render_error_page(
             request,
-            "error.html",
-            context={
-                **_base_context(runtime, signed_in=False),
-                "error_title": "Sign in required",
-                "error_message": "Sign in with your account key or create an account to view this job posting.",
-                "show_auth_links": True,
-            },
+            runtime=runtime,
+            signed_in=True,
+            error_title="Rate limit exceeded" if exc.status_code == 429 else "Request error",
+            error_message=exc.message,
+            show_auth_links=False,
+            status_code=exc.status_code,
+            headers=exc.headers,
+        )
+    except (DatabaseUnavailableError, PoolTimeout, psycopg.OperationalError):
+        return _render_error_page(
+            request,
+            runtime=runtime,
+            signed_in=False,
+            error_title="Service unavailable",
+            error_message="Database is temporarily unavailable. Please try again shortly.",
+            show_auth_links=False,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+    if user is None:
+        return _render_error_page(
+            request,
+            runtime=runtime,
+            signed_in=False,
+            error_title="Sign in required",
+            error_message="Sign in with your account key or create an account to view this job posting.",
+            show_auth_links=True,
             status_code=status.HTTP_401_UNAUTHORIZED,
         )
 
-    try:
-        detail = fetch_job_detail(get_pool(runtime), job_id)
-    except ApiError as exc:
-        return templates.TemplateResponse(
+    if not job_id.isascii() or not job_id.isdigit():
+        return _render_error_page(
             request,
-            "error.html",
-            context={
-                **_base_context(runtime, signed_in=True),
-                "error_title": "Job not found",
-                "error_message": exc.message,
-                "show_auth_links": False,
-            },
+            runtime=runtime,
+            signed_in=True,
+            error_title="Job not found",
+            error_message="Invalid job identifier.",
+            show_auth_links=False,
+            status_code=status.HTTP_404_NOT_FOUND,
+            headers=_rate_limit_headers(response),
+        )
+    parsed_id = int(job_id)
+    if parsed_id <= 0 or parsed_id > _MAX_PG_BIGINT:
+        return _render_error_page(
+            request,
+            runtime=runtime,
+            signed_in=True,
+            error_title="Job not found",
+            error_message="Job not found.",
+            show_auth_links=False,
+            status_code=status.HTTP_404_NOT_FOUND,
+            headers=_rate_limit_headers(response),
+        )
+
+    try:
+        detail = fetch_job_detail(get_pool(runtime), parsed_id)
+    except ApiError as exc:
+        return _render_error_page(
+            request,
+            runtime=runtime,
+            signed_in=True,
+            error_title="Job not found" if exc.status_code == 404 else "Request error",
+            error_message=exc.message,
+            show_auth_links=False,
             status_code=exc.status_code,
+            headers={**_rate_limit_headers(response), **(exc.headers or {})},
+        )
+    except (DatabaseUnavailableError, PoolTimeout, psycopg.OperationalError):
+        return _render_error_page(
+            request,
+            runtime=runtime,
+            signed_in=True,
+            error_title="Service unavailable",
+            error_message="Database is temporarily unavailable. Please try again shortly.",
+            show_auth_links=False,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             headers=_rate_limit_headers(response),
         )
 
