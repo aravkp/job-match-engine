@@ -6,6 +6,7 @@ import hashlib
 import io
 import logging
 from datetime import UTC, datetime
+from html.parser import HTMLParser
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -598,3 +599,48 @@ def test_web_nul_byte_and_rate_limit_return_html_errors(
     assert limited_job.status_code == 429
     assert "text/html" in limited_job.headers.get("content-type", "")
     assert "Rate limit exceeded" in limited_job.text
+
+
+class _InputAttrFinder(HTMLParser):
+    """Collect attributes for a specific input element id from rendered HTML."""
+
+    def __init__(self, target_id: str) -> None:
+        super().__init__()
+        self._target_id = target_id
+        self.attrs: dict[str, str | None] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "input":
+            attr_map = dict(attrs)
+            if attr_map.get("id") == self._target_id:
+                self.attrs = attr_map
+
+
+def test_min_salary_inr_input_accepts_any_non_negative_whole_rupee(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+) -> None:
+    cfg = _make_app_config()
+    encoder = DeterministicFakeEncoder(cfg.limits.embedding)
+    _insert_test_postings(db_pool, encoder, include_synthetic_source=True)
+    app = create_app(config=cfg, pool=db_pool, encoder=encoder)
+
+    client = TestClient(app, base_url="http://localhost")
+    assert client.post("/signup", data={"is_adult": "true", "consent": "true"}).status_code == 200
+
+    home_resp = client.get("/")
+    assert home_resp.status_code == 200
+    finder = _InputAttrFinder("min_salary_inr")
+    finder.feed(home_resp.text)
+    assert finder.attrs is not None
+    assert finder.attrs.get("type") == "number"
+    assert finder.attrs.get("min") == "0"
+    assert finder.attrs.get("step") in (None, "1")
+
+    for salary_str in ("1220000", "1234567"):
+        search_resp = client.post(
+            "/",
+            data={"query": "python engineer", "min_salary_inr": salary_str, "exclude_unknown": "true"},
+        )
+        assert search_resp.status_code == 200
+        assert "Python Backend Engineer" in search_resp.text
+        assert salary_str in search_resp.text
