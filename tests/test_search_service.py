@@ -173,7 +173,10 @@ def test_profile_turned_into_query_gets_contributions_from_both_retrievers(
         target_role="machine learning engineer",
     )
 
-    resp = search(db_conn, profile=profile, k=12, debug=True, encoder=encoder, exact_vector=True)
+    # Plain hybrid: the reranker has its own tests (test_search_rerank.py), and CI has no model files.
+    resp = search(
+        db_conn, profile=profile, k=12, debug=True, encoder=encoder, exact_vector=True, reranker=NoopReranker()
+    )
     assert resp.degraded == []
 
     by_id = {r.posting_id: r for r in resp.results}
@@ -513,6 +516,7 @@ def test_search_falls_back_to_fulltext_when_embedding_model_missing(
         k=5,
         debug=True,
         embedding_config=missing_dir_cfg,
+        reranker=NoopReranker(),  # only the embedder is missing here; CI has no reranker files either
     )
     assert resp.degraded == ["embedding_unavailable"]
     assert [r.posting_id for r in resp.results] == [pid]

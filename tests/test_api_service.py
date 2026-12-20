@@ -29,6 +29,7 @@ from jobmatch.ingest.seed import DeterministicFakeEncoder
 from jobmatch.logging import configure_logging
 from jobmatch.models.profile import Profile, ProfileLocations
 from jobmatch.queue.schedule import IngestTriggerResult, trigger_ingest
+from jobmatch.search.rerank import NoopReranker
 
 FIXTURES_INGEST_DIR = Path(__file__).resolve().parent / "fixtures" / "ingest_smoke"
 
@@ -306,7 +307,9 @@ def test_search_logs_and_validation_and_job_detail_and_compare(
     cfg = _make_config(tmp_path)
     encoder = DeterministicFakeEncoder(cfg.limits.embedding)
     posting_ids = _seed_postings(db_pool, encoder)
-    app = create_app(config=cfg, pool=db_pool, encoder=encoder)
+    app = create_app(
+        config=cfg, pool=db_pool, encoder=encoder, reranker=NoopReranker()
+    )  # plain hybrid; no model files in CI
 
     with TestClient(app) as client:
         signup = client.post("/v1/users", json={"is_adult": True, "consent_version": "2026-12"})
@@ -630,6 +633,7 @@ def test_readyz_ingest_age_and_embedder_failure_degrades_search_to_fulltext(
         config=cfg,
         pool=db_pool,
         encoder_factory=failing_factory,
+        reranker=NoopReranker(),  # only the embedder fails here; CI has no reranker files either
         clock=lambda: fixed_now,
     )
     with TestClient(degraded_app) as client:
