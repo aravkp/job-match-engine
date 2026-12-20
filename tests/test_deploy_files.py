@@ -108,7 +108,7 @@ def test_caddyfile_and_compose_wiring() -> None:
 
 
 def test_image_ships_the_bench_scripts_the_release_queue_runs_on_the_vm() -> None:
-    # RELEASE-QUEUE.md Phase 4 runs `python -m bench.rerank_sweep` and `python -m bench.hnsw_recall` in the api container.
+    # RELEASE-QUEUE.md Phase 4 runs `python -m bench.rerank_sweep` and `bench.hnsw_recall` in the api container.
     dockerfile = (PROJECT_ROOT / "Dockerfile").read_text(encoding="utf-8")
     dockerignore = (PROJECT_ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
     for script in ("bench/_common.py", "bench/hnsw_recall.py", "bench/rerank_sweep.py"):
