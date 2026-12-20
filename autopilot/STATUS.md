@@ -1,6 +1,6 @@
 # Autopilot status
 
-Updated 21/12/2026, 2:31:03 am. 21 of 31 done, 1 blocked.
+Updated 21/12/2026, 3:06:41 am. 22 of 31 done, 0 blocked.
 
 | Task | Phase | What | Status | Notes |
 |---|---|---|---|---|
@@ -27,7 +27,7 @@ Updated 21/12/2026, 2:31:03 am. 21 of 31 done, 1 blocked.
 | T21 | 5 LLM extraction | LLM client, shared quota, cache and call log | done | Read the diff 181285f..HEAD (llm/base, gemini, fake, quota, cache, call_log, llm.sql, config, tests). verify.sh: 410 passed, ruff/mypy/migrations clean. Checked the google-genai 3.9.0 citations in .venv: response_json_schema and thinking_config are fields on GenerateContentConfig, AFC defaults on un |
 | T22 | 5 LLM extraction | LLM extractor in batches of 8, and the Hacker News adapter | todo |  |
 | T23 | 5 LLM extraction | Extraction eval and filter eval, and Phase 5 report | todo |  |
-| T24 | 6 Profiles | Profiles, local resume parsing that stores nothing, erasure, export and the privacy page | blocked | Taken by the author's own Claude Code session (21 Dec 2026); the runner skips it until it is submitted. Do not build it. |
+| T24 | 6 Profiles | Profiles, local resume parsing that stores nothing, erasure, export and the privacy page | done | Checked: verify.sh passes on ea0d4eb (817 tests, ruff, mypy, migrations up/down/up, eval smoke). Read the diff: resume_parse, resume_upload, profile and web_profile routes, accounts.sql/py, profile_view, the middleware change, schedule, and the tests. Acceptance: (1) GET/PUT /v1/profile tried live,  |
 | T25 | 6 Profiles | Feedback, feedback shift, recommendations and cold start | todo |  |
 | T26 | 7 Agent | Agent tools and the tool loop | done | verify.sh passes (772 tests, lint, mypy, migrations, smoke eval). Read loop.py against the ARCHITECTURE run_turn sketch: call limit, forced final on the last step, extras beyond max_parallel_tool_calls answered with an error, one response per call in order with id and name, content appended unmodifi |
 | T27 | 7 Agent | Answer validation, memory, chat endpoints and chat page | todo |  |
