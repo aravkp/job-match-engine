@@ -1,6 +1,6 @@
 # Autopilot status
 
-Updated 20/12/2026, 11:47:43 pm. 15 of 31 done, 1 blocked.
+Updated 21/12/2026, 12:04:45 am. 16 of 31 done, 1 blocked.
 
 | Task | Phase | What | Status | Notes |
 |---|---|---|---|---|
@@ -19,7 +19,7 @@ Updated 20/12/2026, 11:47:43 pm. 15 of 31 done, 1 blocked.
 | T13 | 2 Search | API service: keys, auth, errors, health, search and admin | done | Final check. verify.sh passed on 6844670 (ruff, mypy, migrations up/down/up, 665 tests). I read the diff: the api/ modules, api.sql, the new api: keys in limits.yaml (existing values unchanged), DECISIONS #37 and tests/test_api_service.py. Each acceptance line has a real test on the throwaway DB. (1 |
 | T14 | 2 Search | Web pages: sign-up, search, job card and job page | done | All 6 acceptance lines met. verify.sh: 676 tests. Live check at 360/1280, JS off and on: sign-up, key once (gone on reload), HttpOnly+Lax cookie, plain POST / with JS off, HTMX with JS on, min_salary 1220001 submits, hostile title/company/location/skill/description ran no script, javascript: URLs dr |
 | T15 | 2 Search | Dockerfile, Caddy, backup and restore, query plans, and Phase 2 report | blocked | Final check. The three earlier problems are fixed; fix all of these, then look for the same kind of problem in the rest of the release queue and evidence.  1. (serious) autopilot/RELEASE-QUEUE.md Phase 2 step 2.3 tells the author to set up the VM firewall with 'sudo ufw ...' and 'sudo ufw --force en |
-| T16 | 3 Eval v0 | Corpus snapshot, synthetic smoke corpus, and pooling for blind labelling | todo |  |
+| T16 | 3 Eval v0 | Corpus snapshot, synthetic smoke corpus, and pooling for blind labelling | done | Final check (Claude). verify.sh run myself on c791bc1: ALL CHECKS PASSED, 694 tests. Read the diff from 12887c9: eval/snapshot.py, eval/pool.py, eval.sql, cli.py, the service.py mode param, the generator and the tests. Acceptance: (1) snapshot test exports to eval/private by default with the manifes |
 | T17 | 3 Eval v0 | Streamlit labelling app | todo |  |
 | T18 | 3 Eval v0 | Metrics, statistics, systems, make eval, and Phase 3 report | todo |  |
 | T19 | 4 Rerank and gate | Cross-encoder reranking with a time budget, and the HNSW recall sweep | todo |  |
