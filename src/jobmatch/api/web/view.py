@@ -15,7 +15,7 @@ from jobmatch.models.extraction import Seniority
 from jobmatch.models.posting import RemoteType
 from jobmatch.models.search import Filters, SearchResult
 from jobmatch.search.features import format_inr_digits as format_inr_digits
-from jobmatch.search.features import format_salary_range
+from jobmatch.search.features import format_salary_range as format_salary_range
 
 WEB_DIR = Path(__file__).resolve().parent
 WEB_TEMPLATES_DIR = WEB_DIR / "templates"
