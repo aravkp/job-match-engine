@@ -430,6 +430,15 @@ class ProfileConfig(BaseModel):
     resume_max_chars: int = Field(default=50_000, gt=0)
 
 
+class FeedbackConfig(BaseModel):
+    """Feedback embedding shift weights from config/limits.yaml (PRD 6.4)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    positive_weight: float = Field(default=0.75, ge=0.0)
+    negative_weight: float = Field(default=0.15, ge=0.0)
+
+
 class EvalGateConfig(BaseModel):
     """CI quality gate thresholds and gated system names from config/limits.yaml."""
 
@@ -459,6 +468,7 @@ class LimitsConfig(BaseModel):
     api: ApiConfig = Field(default_factory=ApiConfig)
     accounts: AccountsConfig = Field(default_factory=AccountsConfig)
     profile: ProfileConfig = Field(default_factory=ProfileConfig)
+    feedback: FeedbackConfig = Field(default_factory=FeedbackConfig)
     eval_gate: EvalGateConfig = Field(default_factory=EvalGateConfig)
 
 

@@ -14,6 +14,7 @@ from jobmatch.models.extraction import Seniority, VisaSponsorship
 from jobmatch.models.posting import RemoteType, SourceKind
 from jobmatch.models.profile import Profile
 from jobmatch.models.search import Filters, SearchResult
+from jobmatch.profile.feedback import FeedbackKind
 
 
 class CreateUserRequest(BaseModel):
@@ -246,3 +247,28 @@ class ResumeDraftResponse(BaseModel):
     filled: list[str]
     pages_read: int | None = None
     stored: Literal[False] = False
+
+
+class FeedbackRequest(BaseModel):
+    """Request payload for POST /v1/feedback."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    posting_id: int = Field(gt=0)
+    kind: FeedbackKind
+    search_id: UUID | None = None
+    rank: int | None = Field(default=None, ge=1, le=32767)
+
+
+class FeedbackResponse(BaseModel):
+    """Response payload for POST /v1/feedback."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: int = Field(gt=0)
+    posting_id: int = Field(gt=0)
+    kind: FeedbackKind
+    search_id: UUID | None = None
+    rank: int | None = None
+    created_at: datetime
+    embedding_updated: bool

@@ -1,4 +1,4 @@
-"""Hybrid job search endpoint (POST /v1/search)."""
+"""Hybrid job search and recommendations endpoints (POST /v1/search, GET /v1/recommendations)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Annotated
 from uuid import UUID
 
 import numpy as np
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from numpy.typing import NDArray
 from psycopg import Connection
 from psycopg.rows import TupleRow
@@ -24,6 +24,8 @@ from jobmatch.embed.fetch import ModelFilesMissingError, ModelIntegrityError
 from jobmatch.embed.onnx_encoder import TextEncoder
 from jobmatch.logging import log_event
 from jobmatch.models.profile import Profile
+from jobmatch.models.search import Filters
+from jobmatch.profile.feedback import resolve_profile_query_vector
 from jobmatch.profile.to_query import profile_to_query
 from jobmatch.search.rerank import (
     RERANK_UNAVAILABLE_FLAG,
@@ -36,6 +38,7 @@ from jobmatch.search.service import SearchService
 router = APIRouter(prefix="/v1", tags=["search"])
 
 SEARCH_SYSTEM_VERSION = "hybrid-rerank-v1"
+RECOMMEND_SYSTEM_VERSION = "recommend-shift-v1"
 
 
 class _UnavailableEncoder:
@@ -65,7 +68,7 @@ class _UnavailableEncoder:
         raise ModelFilesMissingError("Embedding model is unavailable")
 
 
-def _resolve_search_encoder(runtime: AppRuntime) -> TextEncoder:
+def resolve_search_encoder(runtime: AppRuntime) -> TextEncoder:
     try:
         return runtime.resolve_encoder()
     except (ModelFilesMissingError, ModelIntegrityError, OSError, RuntimeError, ValueError):
@@ -89,7 +92,7 @@ class _UnavailableReranker:
         )
 
 
-def _resolve_search_reranker(runtime: AppRuntime) -> Reranker:
+def resolve_search_reranker(runtime: AppRuntime) -> Reranker:
     try:
         return runtime.resolve_reranker()
     except (ModelFilesMissingError, ModelIntegrityError, OSError, RuntimeError, ValueError) as exc:
@@ -100,6 +103,63 @@ def _resolve_search_reranker(runtime: AppRuntime) -> Reranker:
         return unavailable
 
 
+def _build_search_service(runtime: AppRuntime, encoder: TextEncoder) -> SearchService:
+    reranker = resolve_search_reranker(runtime)
+    return SearchService(
+        encoder=encoder,
+        reranker=reranker,
+        retrieval_config=runtime.config.limits.retrieval,
+        embedding_config=runtime.config.limits.embedding,
+        rerank_config=runtime.config.limits.rerank,
+    )
+
+
+def _load_valid_profile(conn: Connection[TupleRow], user_id: UUID) -> tuple[Profile | None, str]:
+    profile_row = conn.execute(
+        get_query("get_user_profile", "api.sql"),
+        {"user_id": user_id},
+    ).fetchone()
+    if profile_row is None or profile_row[0] is None:
+        return None, ""
+    profile = Profile.model_validate(profile_row[0])
+    try:
+        profile_text = profile_to_query(profile).strip()
+    except ValueError:
+        return profile, ""
+    return profile, profile_text
+
+
+def _insert_search_log(
+    conn: Connection[TupleRow],
+    *,
+    user_id: UUID,
+    surface: str,
+    query_text: str | None,
+    filters: Filters,
+    system_version: str,
+    result_ids: list[int],
+    stage_ms: dict[str, float],
+    degraded: list[str],
+) -> UUID:
+    filters_payload = filters.model_dump(mode="json", exclude_none=True)
+    log_row = conn.execute(
+        get_query("insert_search_log", "api.sql"),
+        {
+            "user_id": user_id,
+            "surface": surface,
+            "query_text": query_text,
+            "filters": json.dumps(filters_payload, separators=(",", ":")),
+            "system_version": system_version,
+            "result_ids": result_ids,
+            "stage_ms": json.dumps(stage_ms, separators=(",", ":")),
+            "degraded": degraded,
+        },
+    ).fetchone()
+    if log_row is None:
+        raise RuntimeError("insert_search_log returned no id")
+    return log_row[0] if isinstance(log_row[0], UUID) else UUID(str(log_row[0]))
+
+
 def execute_user_search(
     *,
     body: SearchRequest,
@@ -108,32 +168,31 @@ def execute_user_search(
     pool: ConnectionPool[Connection[TupleRow]],
 ) -> SearchApiResponse:
     """Execute hybrid search for `user_id`, log metadata to search_logs, and return ranked results."""
-    encoder = _resolve_search_encoder(runtime)
-    reranker = _resolve_search_reranker(runtime)
-    service = SearchService(
-        encoder=encoder,
-        reranker=reranker,
-        retrieval_config=runtime.config.limits.retrieval,
-        embedding_config=runtime.config.limits.embedding,
-        rerank_config=runtime.config.limits.rerank,
-    )
+    encoder = resolve_search_encoder(runtime)
+    service = _build_search_service(runtime, encoder)
 
     with pool.connection() as conn, conn.transaction():
         profile: Profile | None = None
+        profile_text = ""
         if body.use_profile:
-            profile_row = conn.execute(
-                get_query("get_user_profile", "api.sql"),
-                {"user_id": user_id},
-            ).fetchone()
-            if profile_row is not None and profile_row[0] is not None:
-                profile = Profile.model_validate(profile_row[0])
+            profile, profile_text = _load_valid_profile(conn, user_id)
 
-        profile_text = profile_to_query(profile).strip() if profile is not None else ""
         if body.query is None and not profile_text:
             raise ApiError(
                 status_code=422,
                 code="empty_query",
                 message="Provide a non-empty query or a saved profile.",
+            )
+
+        query_vector: NDArray[np.float32] | None = None
+        if body.query is None and profile is not None:
+            query_vector, _ = resolve_profile_query_vector(
+                conn,
+                user_id=user_id,
+                profile=profile,
+                encoder=encoder,
+                embedding_config=runtime.config.limits.embedding,
+                feedback_config=runtime.config.limits.feedback,
             )
 
         search_response = service.search(
@@ -143,25 +202,20 @@ def execute_user_search(
             filters=body.filters,
             k=body.k,
             debug=body.debug,
+            query_vector=query_vector,
         )
 
-        filters_payload = body.filters.model_dump(mode="json", exclude_none=True)
-        log_row = conn.execute(
-            get_query("insert_search_log", "api.sql"),
-            {
-                "user_id": user_id,
-                "surface": "search",
-                "query_text": body.query,
-                "filters": json.dumps(filters_payload, separators=(",", ":")),
-                "system_version": SEARCH_SYSTEM_VERSION,
-                "result_ids": [item.posting_id for item in search_response.results],
-                "stage_ms": json.dumps(search_response.stage_ms, separators=(",", ":")),
-                "degraded": search_response.degraded,
-            },
-        ).fetchone()
-        if log_row is None:
-            raise RuntimeError("insert_search_log returned no id")
-        search_id = log_row[0] if isinstance(log_row[0], UUID) else UUID(str(log_row[0]))
+        search_id = _insert_search_log(
+            conn,
+            user_id=user_id,
+            surface="search",
+            query_text=body.query,
+            filters=body.filters,
+            system_version=SEARCH_SYSTEM_VERSION,
+            result_ids=[item.posting_id for item in search_response.results],
+            stage_ms=search_response.stage_ms,
+            degraded=search_response.degraded,
+        )
 
     log_event(
         "api.search.completed",
@@ -171,6 +225,75 @@ def execute_user_search(
         result_count=len(search_response.results),
         degraded_count=len(search_response.degraded),
         debug=body.debug,
+    )
+
+    return SearchApiResponse(
+        search_id=search_id,
+        results=search_response.results,
+        degraded=search_response.degraded,
+        stage_ms=search_response.stage_ms,
+    )
+
+
+def execute_user_recommendations(
+    *,
+    user_id: UUID,
+    runtime: AppRuntime,
+    pool: ConnectionPool[Connection[TupleRow]],
+    k: int = 10,
+    debug: bool = False,
+) -> SearchApiResponse:
+    """Rank active postings from the user's profile and feedback shift through SearchService (no LLM)."""
+    encoder = resolve_search_encoder(runtime)
+    service = _build_search_service(runtime, encoder)
+    empty_filters = Filters()
+
+    with pool.connection() as conn, conn.transaction():
+        profile, profile_text = _load_valid_profile(conn, user_id)
+        if profile is None or not profile_text:
+            raise ApiError(
+                status_code=422,
+                code="profile_required",
+                message="Save a profile first to get recommendations.",
+            )
+
+        query_vector, _ = resolve_profile_query_vector(
+            conn,
+            user_id=user_id,
+            profile=profile,
+            encoder=encoder,
+            embedding_config=runtime.config.limits.embedding,
+            feedback_config=runtime.config.limits.feedback,
+        )
+
+        search_response = service.search(
+            conn,
+            query=None,
+            profile=profile,
+            filters=empty_filters,
+            k=k,
+            debug=debug,
+            query_vector=query_vector,
+        )
+
+        search_id = _insert_search_log(
+            conn,
+            user_id=user_id,
+            surface="recommend",
+            query_text=None,
+            filters=empty_filters,
+            system_version=RECOMMEND_SYSTEM_VERSION,
+            result_ids=[item.posting_id for item in search_response.results],
+            stage_ms=search_response.stage_ms,
+            degraded=search_response.degraded,
+        )
+
+    log_event(
+        "api.recommendations.completed",
+        k=k,
+        result_count=len(search_response.results),
+        degraded_count=len(search_response.degraded),
+        debug=debug,
     )
 
     return SearchApiResponse(
@@ -194,4 +317,22 @@ def search_jobs(
         user_id=user.user_id,
         runtime=runtime,
         pool=pool,
+    )
+
+
+@router.get("/recommendations", response_model=SearchApiResponse)
+def get_recommendations(
+    user: Annotated[AuthenticatedUser, Depends(require_authenticated_user)],
+    runtime: Annotated[AppRuntime, Depends(get_runtime)],
+    pool: Annotated[ConnectionPool[Connection[TupleRow]], Depends(get_pool)],
+    k: Annotated[int, Query(ge=1, le=50)] = 10,
+    debug: Annotated[bool, Query()] = False,
+) -> SearchApiResponse:
+    """Return profile-only recommendations ranked through SearchService with feedback shift (no LLM)."""
+    return execute_user_recommendations(
+        user_id=user.user_id,
+        runtime=runtime,
+        pool=pool,
+        k=k,
+        debug=debug,
     )

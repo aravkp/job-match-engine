@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from psycopg import Connection, sql
 from psycopg.rows import TupleRow
 from pydantic import BaseModel, ConfigDict, Field
@@ -23,7 +25,11 @@ class FulltextSearchResult(BaseModel):
     dropped_lexemes: list[str] = Field(default_factory=list)
 
 
-def build_fulltext_search_sql(filters: Filters | None = None) -> tuple[sql.Composed, dict[str, object]]:
+def build_fulltext_search_sql(
+    filters: Filters | None = None,
+    *,
+    exclude_posting_ids: Sequence[int] | None = None,
+) -> tuple[sql.Composed, dict[str, object]]:
     """Build the OR-joined Postgres full-text query with active canonical + filter predicates."""
     filter_clauses, filter_params = build_posting_filter_sql(filters)
     where_parts: list[sql.Composable] = [
@@ -32,6 +38,9 @@ def build_fulltext_search_sql(filters: Filters | None = None) -> tuple[sql.Compo
         sql.SQL("p.fts @@ tq.q"),
         *filter_clauses,
     ]
+    if exclude_posting_ids:
+        where_parts.append(sql.SQL("NOT (p.id = ANY(%(exclude_posting_ids)s::bigint[]))"))
+        filter_params["exclude_posting_ids"] = [int(pid) for pid in exclude_posting_ids]
     where_sql = sql.SQL(" AND ").join(where_parts)
     query_sql = sql.SQL(
         """
@@ -98,6 +107,7 @@ def fulltext_search(
     filters: Filters | None = None,
     limit: int | None = None,
     max_df_ratio: float | None = None,
+    exclude_posting_ids: Sequence[int] | None = None,
 ) -> FulltextSearchResult:
     """Run Postgres full-text search using OR-joined norm_tech() lexemes and lexeme_df pruning."""
     retrieval_cfg = load_limits().retrieval
@@ -138,7 +148,7 @@ def fulltext_search(
         max_df_ratio=effective_max_df,
     )
 
-    search_sql, filter_params = build_fulltext_search_sql(filters)
+    search_sql, filter_params = build_fulltext_search_sql(filters, exclude_posting_ids=exclude_posting_ids)
     params: dict[str, object] = {
         **filter_params,
         "lexemes": kept_lexemes,

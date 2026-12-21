@@ -283,6 +283,19 @@ def test_resume_sentinel_reaches_no_table_no_log_line_and_no_outbound_request(
         searched_with_query = client.post(
             "/v1/search", json={"query": "python backend", "use_profile": True, "k": 5}, headers=headers
         )
+        recommended_before = client.get("/v1/recommendations", params={"k": 5}, headers=headers)
+        rec_results = recommended_before.json()["results"]
+        feedback_resp = client.post(
+            "/v1/feedback",
+            json={
+                "posting_id": rec_results[0]["posting_id"],
+                "kind": "save",
+                "search_id": recommended_before.json()["search_id"],
+                "rank": 1,
+            },
+            headers=headers,
+        )
+        recommended_after = client.get("/v1/recommendations", params={"k": 5}, headers=headers)
         cookie = {"jm_api_key": headers["Authorization"].removeprefix("Bearer ")}
         client.cookies.update(cookie)
         web_draft = client.post("/profile/resume", files={"file": ("cv.pdf", pdf, "application/pdf")})
@@ -291,6 +304,7 @@ def test_resume_sentinel_reaches_no_table_no_log_line_and_no_outbound_request(
             "/profile", data={"skills": "python, fastapi", "years_experience": "3", "cities": "Bengaluru"}
         )
         page = client.get("/profile")
+        rec_page = client.get("/recommendations")
     finally:
         root.removeHandler(capture)
         root.setLevel(previous_level)
@@ -299,9 +313,28 @@ def test_resume_sentinel_reaches_no_table_no_log_line_and_no_outbound_request(
     assert [r.status_code for r in drafts] == [200, 200]
     assert all(r.status_code >= 400 for r in failures)
     assert saved.status_code == 200 and searched.status_code == 200 and searched_with_query.status_code == 200
+    assert (
+        recommended_before.status_code == 200
+        and feedback_resp.status_code == 201
+        and recommended_after.status_code == 200
+    )
     assert web_draft.status_code == 200 and web_text.status_code == 200 and web_save.status_code == 200
-    assert page.status_code == 200
-    for resp in (*drafts, *failures, saved, searched, searched_with_query, web_draft, web_text, web_save, page):
+    assert page.status_code == 200 and rec_page.status_code == 200
+    for resp in (
+        *drafts,
+        *failures,
+        saved,
+        searched,
+        searched_with_query,
+        recommended_before,
+        feedback_resp,
+        recommended_after,
+        web_draft,
+        web_text,
+        web_save,
+        page,
+        rec_page,
+    ):
         assert SENTINEL.lower() not in resp.text.lower()
 
     assert "profiles" in _tables_containing(db_pool, "fastapi")  # the scan does find saved profile values

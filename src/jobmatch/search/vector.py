@@ -35,6 +35,7 @@ def build_vector_search_sql(
     filters: Filters | None = None,
     exact: bool = False,
     has_max_distance: bool = False,
+    exclude_posting_ids: Sequence[int] | None = None,
 ) -> tuple[sql.Composed, dict[str, object]]:
     """Build the vector search SQL with a MATERIALIZED top-k CTE and inlined model_id literal."""
     if model_id <= 0:
@@ -52,6 +53,9 @@ def build_vector_search_sql(
         sql.SQL("p.canonical_id IS NULL"),
         *filter_clauses,
     ]
+    if exclude_posting_ids:
+        where_parts.append(sql.SQL("NOT (p.id = ANY(%(exclude_posting_ids)s::bigint[]))"))
+        filter_params["exclude_posting_ids"] = [int(pid) for pid in exclude_posting_ids]
     where_sql = sql.SQL(" AND ").join(where_parts)
 
     distance_expr = sql.SQL("e.embedding::halfvec({dims}) <=> %(qvec)s::halfvec({dims})").format(dims=dims_sql)
@@ -95,6 +99,7 @@ def _prepare_vector_params(
     embedding_config: EmbeddingConfig | None,
     exact: bool,
     max_distance: float | None,
+    exclude_posting_ids: Sequence[int] | None = None,
 ) -> tuple[EmbeddingConfig, int, int, sql.Composed, dict[str, object]]:
     limits = load_limits()
     emb_cfg = limits.embedding if embedding_config is None else embedding_config
@@ -117,6 +122,7 @@ def _prepare_vector_params(
         filters=filters,
         exact=exact,
         has_max_distance=max_distance is not None,
+        exclude_posting_ids=exclude_posting_ids,
     )
     params: dict[str, object] = {
         **filter_params,
@@ -138,6 +144,7 @@ def vector_search(
     embedding_config: EmbeddingConfig | None = None,
     exact: bool = False,
     max_distance: float | None = None,
+    exclude_posting_ids: Sequence[int] | None = None,
 ) -> VectorSearchResult:
     """Run vector similarity retrieval in HNSW mode (with strict_order iterative scan) or exact mode."""
     emb_cfg, _, effective_ef, query_sql, params = _prepare_vector_params(
@@ -148,6 +155,7 @@ def vector_search(
         embedding_config=embedding_config,
         exact=exact,
         max_distance=max_distance,
+        exclude_posting_ids=exclude_posting_ids,
     )
 
     with conn.transaction():

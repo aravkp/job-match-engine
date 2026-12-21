@@ -286,6 +286,7 @@ class SearchService:
         exact_vector: bool = False,
         query_vector: Sequence[float] | NDArray[np.float32] | None = None,
         mode: SearchMode = "hybrid",
+        exclude_posting_ids: Sequence[int] | None = None,
     ) -> SearchResponse:
         """Execute hybrid (or single-retriever) search and return ranked results with feature-based reasons."""
         if k <= 0:
@@ -314,6 +315,7 @@ class SearchService:
                 filters=filters,
                 limit=retriever_limit,
                 max_df_ratio=self._retrieval_config.fts_max_df_ratio,
+                exclude_posting_ids=exclude_posting_ids,
             )
             fts_hits = fts_res.hits
             stage_ms["fulltext"] = round((time.perf_counter() - t_fts) * 1000.0, 3)
@@ -344,6 +346,7 @@ class SearchService:
                     ef_search=self._retrieval_config.ef_search,
                     embedding_config=self._embedding_config,
                     exact=exact_vector,
+                    exclude_posting_ids=exclude_posting_ids,
                 )
                 vec_hits = vec_res.hits
             stage_ms["vector"] = round((time.perf_counter() - t_vec) * 1000.0, 3)
@@ -471,6 +474,7 @@ def search(
     rerank_config: RerankModelConfig | None = None,
     query_vector: Sequence[float] | NDArray[np.float32] | None = None,
     mode: SearchMode = "hybrid",
+    exclude_posting_ids: Sequence[int] | None = None,
 ) -> SearchResponse:
     """Single entry point for hybrid search, ranking, and feature-based reasons."""
     service = SearchService(
@@ -491,4 +495,5 @@ def search(
         exact_vector=exact_vector,
         query_vector=query_vector,
         mode=mode,
+        exclude_posting_ids=exclude_posting_ids,
     )

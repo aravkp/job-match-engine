@@ -148,6 +148,10 @@ profile:
   resume_max_pages: 10
   resume_max_chars: 50000           # pasted text, and text read from a PDF
 
+feedback:
+  positive_weight: 0.75             # adjusted = normalise(base + w_pos * mean(saved, applied) - w_neg * mean(dismissed))
+  negative_weight: 0.15
+
 eval_gate:
   production_system: hybrid_cross_encoder
   first_stage_system: hybrid
