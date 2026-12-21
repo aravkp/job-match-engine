@@ -1,6 +1,6 @@
 # Autopilot status
 
-Updated 21/12/2026, 11:40:39 am. 30 of 31 done, 0 blocked.
+Updated 21/12/2026, 12:03:25 pm. 31 of 31 done, 0 blocked.
 
 | Task | Phase | What | Status | Notes |
 |---|---|---|---|---|
@@ -34,4 +34,4 @@ Updated 21/12/2026, 11:40:39 am. 30 of 31 done, 0 blocked.
 | T28 | 7 Agent | Agent eval and judge harness, and Phase 7 report | done | Checked: verify.sh passed on f8120db (891 passed, 0 skipped, rule-1 and rule-7 greps clean). Read the diff in eval/agent_eval.py, eval/judge.py, the Makefile, both test files, the fixtures (marked SYNTHETIC, made-up companies only), DECISIONS #53, RELEASE-QUEUE Phase 7 and phase-7.md. (1) Missing sc |
 | T29 | 8 Scale and launch | 100k benchmark | done | verify.sh passes (898 tests). Checked the 10k results JSON/MD: it names what was measured, the corpus (0 real, 10k made-up), vectors (clustered random unit, seed and sigma stated) and the host and Postgres version. Measured and extrapolated are separate top-level fields, extrapolation is bytes only  |
 | T30 | 8 Scale and launch | Operator extras: metrics endpoint, status page and MCP server | done | verify.sh passes (908 tests, lint, mypy, migrations). Read the diff. /metrics returns 401 without the admin key and 46 jobmatch_ series with it on the preview. /status renders all four sections. Labels go through safe_label, and there's a test for it. The MCP server exposes only search_jobs and get_ |
-| T31 | 8 Scale and launch | Final pass: README honesty, runbooks, release queue, and Phase 8 report | todo |  |
+| T31 | 8 Scale and launch | Final pass: README honesty, runbooks, release queue, and Phase 8 report | done | Checked: verify.sh passes (934 passed, ruff/mypy clean, eval-smoke). (1) README check: scripts/check_readme.py passes on the real README; tests/test_readme_check.py plants 0.412, intervals, 'TBD (0.41)', +3%, **0.5** and each fails; links to missing, made-up, smoke and non-results files fail; README |
