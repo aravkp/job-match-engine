@@ -18,6 +18,7 @@ from jobmatch.api.limits import DailyTurnCounter, InProcessRateLimiter
 from jobmatch.config import AppConfig
 from jobmatch.db.pool import DatabaseUnavailableError
 from jobmatch.embed.onnx_encoder import OnnxEncoder, TextEncoder
+from jobmatch.ops.request_stats import RequestStats
 from jobmatch.queue.schedule import IngestTriggerResult
 from jobmatch.search.rerank import NoopReranker, OnnxReranker, Reranker
 
@@ -52,6 +53,7 @@ class AppRuntime:
     llm_client: LLMClient | None = None
     llm_client_factory: Callable[[], LLMClient] | None = None
     daily_turn_counter: DailyTurnCounter = field(default_factory=DailyTurnCounter)
+    request_stats: RequestStats = field(default_factory=RequestStats)
     clock: Callable[[], datetime] = utc_now
     _encoder_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
     _reranker_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)

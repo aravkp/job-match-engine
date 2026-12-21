@@ -112,6 +112,8 @@ docker compose exec api python -m jobmatch.cli ingest
 | `make eval-llm` | Extraction, agent and judge evals (uses free quota) |
 | `make bench` | 100k-posting benchmark |
 
+The operator's `/metrics` and `/status` pages, and an MCP server that lets an assistant search the postings, are described in [docs/MCP.md](docs/MCP.md).
+
 The frozen corpus holds other companies' text, so it is not published. Queries, labels and posting ids are in [eval/](eval/), and `make eval-smoke` runs on made-up postings.
 
 ## Real use

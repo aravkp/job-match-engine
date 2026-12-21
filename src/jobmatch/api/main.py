@@ -15,7 +15,20 @@ from psycopg_pool import ConnectionPool
 
 from jobmatch.api.errors import register_exception_handlers
 from jobmatch.api.limits import DailyTurnCounter, InProcessRateLimiter, RequestIdMiddleware
-from jobmatch.api.routes import admin, agent, feedback, health, jobs, profile, search, users, web, web_chat, web_profile
+from jobmatch.api.routes import (
+    admin,
+    agent,
+    feedback,
+    health,
+    jobs,
+    ops,
+    profile,
+    search,
+    users,
+    web,
+    web_chat,
+    web_profile,
+)
 from jobmatch.api.runtime import (
     AppRuntime,
     IngestRunner,
@@ -124,7 +137,7 @@ def create_app(
     )
     application.state.runtime = runtime
 
-    application.add_middleware(RequestIdMiddleware)
+    application.add_middleware(RequestIdMiddleware, stats=runtime.request_stats)
     register_exception_handlers(application)
 
     application.mount("/static", StaticFiles(directory=str(WEB_STATIC_DIR)), name="static")
@@ -137,6 +150,7 @@ def create_app(
     application.include_router(jobs.router)
     application.include_router(agent.router)
     application.include_router(admin.router)
+    application.include_router(ops.router)
     application.include_router(web.router)
     application.include_router(web_profile.router)
     application.include_router(web_chat.router)

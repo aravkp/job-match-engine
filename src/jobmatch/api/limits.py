@@ -16,6 +16,7 @@ from uuid import UUID, uuid4
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from jobmatch.logging import log_event, request_id_context
+from jobmatch.ops.request_stats import RequestStats
 
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _MAX_TRACKED_KEYS = 10_000
@@ -165,8 +166,9 @@ def _extract_incoming_request_id(scope: Scope) -> str:
 class RequestIdMiddleware:
     """Bind a per-request ID, add X-Request-ID response header, and emit safe JSON request logs."""
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, stats: RequestStats | None = None) -> None:
         self.app = app
+        self.stats = stats
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -226,6 +228,8 @@ class RequestIdMiddleware:
                     )
                     await response(scope, receive, send_wrapper)
             finally:
+                if self.stats is not None:
+                    self.stats.record(status_code)
                 duration_ms = round((time.perf_counter() - started) * 1000.0, 3)
                 log_event(
                     "api.request",

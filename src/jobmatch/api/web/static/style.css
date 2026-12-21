@@ -660,3 +660,8 @@ button[type="submit"].button-danger:hover {
 .chat-secondary-actions {
   margin-top: 0.75rem;
 }
+
+.status-warn {
+  color: var(--error-text);
+  font-weight: 600;
+}

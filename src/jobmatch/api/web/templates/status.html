@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+
+{% block title %}Status — Job Match Engine{% endblock %}
+
+{% macro age(seconds) -%}
+{%- if seconds is none -%}never
+{%- elif seconds < 3600 -%}{{ (seconds / 60) | round(0) | int }} min ago
+{%- elif seconds < 172800 -%}{{ (seconds / 3600) | round(1) }} h ago
+{%- else -%}{{ (seconds / 86400) | round(1) }} days ago
+{%- endif -%}
+{%- endmacro %}
+
+{% block content %}
+<h1>Status</h1>
+<p class="muted">Operator view, taken {{ s.taken_at.strftime("%Y-%m-%d %H:%M UTC") }}. The same numbers are at <code>/metrics</code> in Prometheus format.</p>
+
+<section class="panel" aria-labelledby="ingest-heading">
+  <h2 id="ingest-heading">Ingestion per source</h2>
+  {% if s.sources %}
+  <div class="table-scroll">
+    <table class="privacy-table">
+      <thead>
+        <tr><th scope="col">Source</th><th scope="col">Last run</th><th scope="col">Last success</th><th scope="col">Runs: ok / partial / failed</th></tr>
+      </thead>
+      <tbody>
+        {% for src in s.sources %}
+        {% set seconds = s.source_age_seconds(src) %}
+        <tr>
+          <td>{{ src.kind }}: {{ src.board_token }}{% if not src.enabled %} <span class="muted">(disabled)</span>{% endif %}</td>
+          <td>{{ src.last_status or "none yet" }}</td>
+          <td{% if seconds is none or seconds > 172800 %} class="status-warn"{% endif %}>{{ age(seconds) }}</td>
+          <td>{{ src.runs.success }} / {{ src.runs.partial }} / {{ src.runs.failed }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p>No sources are configured.</p>
+  {% endif %}
+</section>
+
+<section class="panel" aria-labelledby="latency-heading">
+  <h2 id="latency-heading">Search latency per stage (last 24 hours)</h2>
+  {% if s.stages %}
+  <div class="table-scroll">
+    <table class="privacy-table">
+      <thead><tr><th scope="col">Stage</th><th scope="col">p50 ms</th><th scope="col">p95 ms</th><th scope="col">Searches</th></tr></thead>
+      <tbody>
+        {% for st in s.stages %}
+        <tr><td>{{ st.stage }}</td><td>{{ "%.1f" | format(st.p50_ms) }}</td><td>{{ "%.1f" | format(st.p95_ms) }}</td><td>{{ st.samples }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p>No searches in the last 24 hours.</p>
+  {% endif %}
+</section>
+
+<section class="panel" aria-labelledby="errors-heading">
+  <h2 id="errors-heading">Errors (this API process, since {{ s.requests_since.strftime("%Y-%m-%d %H:%M UTC") }})</h2>
+  {% set total = s.requests.values() | sum %}
+  <p><strong>{{ "%.2f" | format(s.error_ratio * 100) }}%</strong> of {{ total }} requests answered 5xx.</p>
+  <p class="muted">2xx {{ s.requests["2xx"] }} · 3xx {{ s.requests["3xx"] }} · 4xx {{ s.requests["4xx"] }} · 5xx {{ s.requests["5xx"] }}</p>
+</section>
+
+<section class="panel" aria-labelledby="llm-heading">
+  <h2 id="llm-heading">LLM use today</h2>
+  <p class="muted">Since {{ s.llm_day_start.strftime("%Y-%m-%d %H:%M UTC") }} (the quota day), budget mode <code>{{ s.budget_mode }}</code>.</p>
+  <div class="table-scroll">
+    <table class="privacy-table">
+      <thead><tr><th scope="col">Purpose</th><th scope="col">Calls / budget</th><th scope="col">Tokens in / out / thought</th><th scope="col">By status</th></tr></thead>
+      <tbody>
+        {% for u in s.llm %}
+        <tr>
+          <td>{{ u.purpose }}</td>
+          <td{% if u.budget_used is not none and u.budget_used >= 0.9 %} class="status-warn"{% endif %}>
+            {{ u.calls }}{% if u.budget is not none %} / {{ u.budget }} ({{ "%.0f" | format(u.budget_used * 100) }}%){% else %} <span class="muted">(no budget)</span>{% endif %}
+          </td>
+          <td>{{ u.input_tokens }} / {{ u.output_tokens }} / {{ u.thought_tokens }}</td>
+          <td>{% for status, n in u.calls_by_status.items() %}{{ status }} {{ n }}{% if not loop.last %}, {% endif %}{% else %}<span class="muted">none</span>{% endfor %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}
