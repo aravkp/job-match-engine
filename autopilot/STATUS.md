@@ -1,6 +1,6 @@
 # Autopilot status
 
-Updated 21/12/2026, 10:23:25 am. 27 of 31 done, 0 blocked.
+Updated 21/12/2026, 10:44:17 am. 28 of 31 done, 0 blocked.
 
 | Task | Phase | What | Status | Notes |
 |---|---|---|---|---|
@@ -31,7 +31,7 @@ Updated 21/12/2026, 10:23:25 am. 27 of 31 done, 0 blocked.
 | T25 | 6 Profiles | Feedback, feedback shift, recommendations and cold start | done | verify.sh passes (854 tests, eval smoke). Checked: feedback records kind/search_id/rank; shift matches hand example with config weights; /v1/recommendations goes through SearchService with no LLM imports; smoke output has the 3 cold-start slices + simulated-feedback comparison, all [SYNTHETIC] and l |
 | T26 | 7 Agent | Agent tools and the tool loop | done | verify.sh passes (772 tests, lint, mypy, migrations, smoke eval). Read loop.py against the ARCHITECTURE run_turn sketch: call limit, forced final on the last step, extras beyond max_parallel_tool_calls answered with an error, one response per call in order with id and name, content appended unmodifi |
 | T27 | 7 Agent | Answer validation, memory, chat endpoints and chat page | done | Second check. I made no edits. verify.sh passes: ruff, mypy, migrations up/down/up, 879 tests, eval smoke. The earlier problem is fixed: DailyTurnCounter in api/limits.py keeps max(in-process count, DB count) per user per day, and only account erasure clears it. I checked this live on web.sh: before |
-| T28 | 7 Agent | Agent eval and judge harness, and Phase 7 report | todo |  |
+| T28 | 7 Agent | Agent eval and judge harness, and Phase 7 report | done | Checked: verify.sh passed on f8120db (891 passed, 0 skipped, rule-1 and rule-7 greps clean). Read the diff in eval/agent_eval.py, eval/judge.py, the Makefile, both test files, the fixtures (marked SYNTHETIC, made-up companies only), DECISIONS #53, RELEASE-QUEUE Phase 7 and phase-7.md. (1) Missing sc |
 | T29 | 8 Scale and launch | 100k benchmark | todo |  |
 | T30 | 8 Scale and launch | Operator extras: metrics endpoint, status page and MCP server | todo |  |
 | T31 | 8 Scale and launch | Final pass: README honesty, runbooks, release queue, and Phase 8 report | todo |  |
