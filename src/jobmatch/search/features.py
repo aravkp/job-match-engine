@@ -261,3 +261,37 @@ def build_reasons(
         reasons.append("salary: not stated")
 
     return reasons
+
+
+def format_inr_digits(amount: int) -> str:
+    """Format an integer INR amount with Indian digit grouping."""
+    if amount < 0:
+        return f"-{format_inr_digits(-amount)}"
+    digits = str(amount)
+    if len(digits) <= 3:
+        return f"₹{digits}"
+    last_three = digits[-3:]
+    rest = digits[:-3]
+    groups: list[str] = []
+    while len(rest) > 2:
+        groups.append(rest[-2:])
+        rest = rest[:-2]
+    if rest:
+        groups.append(rest)
+    grouped = ",".join(reversed(groups))
+    return f"₹{grouped},{last_three}"
+
+
+def format_salary_range(min_inr: int | None, max_inr: int | None) -> str:
+    """Format annual INR salary bounds, returning 'not stated' when both are unknown."""
+    if min_inr is None and max_inr is None:
+        return "not stated"
+    if min_inr is not None and max_inr is not None:
+        if min_inr == max_inr:
+            return f"{format_inr_digits(min_inr)} / yr"
+        return f"{format_inr_digits(min_inr)} – {format_inr_digits(max_inr)} / yr"
+    if min_inr is not None:
+        return f"From {format_inr_digits(min_inr)} / yr"
+    if max_inr is not None:
+        return f"Up to {format_inr_digits(max_inr)} / yr"
+    return "not stated"

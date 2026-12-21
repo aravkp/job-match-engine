@@ -33,6 +33,7 @@ from jobmatch.logging import log_event
 FinishReason = Literal[
     "answered",
     "gave_up",
+    "validation_failed",
     "no_candidates",
     "safety_block",
     "timeout",
@@ -106,6 +107,7 @@ def run_turn(
     deadline = clock() + cfg.turn_timeout_seconds
     tool_log: list[ToolCallRecord] = []
     force_final = False
+    repair_attempted = False
     model_calls = 0
 
     def finish(reason: FinishReason, answer: FinalAnswerArgs | None = None, retry: float | None = None) -> TurnOutcome:
@@ -153,6 +155,9 @@ def run_turn(
             answer, problem = validate(final.args or {}, ctx)
             if answer is not None:
                 return finish("answered", answer)
+            if repair_attempted:
+                return finish("validation_failed")
+            repair_attempted = True
 
         responses: list[types.Part] = []
         executed = 0

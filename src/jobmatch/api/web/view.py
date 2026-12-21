@@ -14,6 +14,8 @@ from jobmatch.api.schemas import JobDetail, SearchRequest
 from jobmatch.models.extraction import Seniority
 from jobmatch.models.posting import RemoteType
 from jobmatch.models.search import Filters, SearchResult
+from jobmatch.search.features import format_inr_digits as format_inr_digits
+from jobmatch.search.features import format_salary_range
 
 WEB_DIR = Path(__file__).resolve().parent
 WEB_TEMPLATES_DIR = WEB_DIR / "templates"
@@ -29,6 +31,13 @@ SIGNUP_PRIVACY_TEXT = (
     "You must be 18 or older."
 )
 SIGNUP_NO_RECOVERY_TEXT = "There is no email or name, so a lost key cannot be recovered."
+
+# Exact assistant opt-in notice from docs/PRIVACY.md ("Text for the app").
+AGENT_OPT_IN_TEXT = (
+    "The assistant uses Google's Gemini free tier. Google may use what you type to improve its products, "
+    "and people may read it. Do not type your name, contact details or anything private. "
+    "Confirm that you are not in the EEA, Switzerland or the UK."
+)
 
 REMOTE_TYPE_OPTIONS: tuple[tuple[RemoteType, str], ...] = (
     ("remote", "Remote"),
@@ -87,40 +96,6 @@ def sanitize_external_url(raw_url: str | None) -> str | None:
     if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
         return None
     return cleaned
-
-
-def format_inr_digits(amount: int) -> str:
-    """Format an integer INR amount with Indian digit grouping."""
-    if amount < 0:
-        return f"-{format_inr_digits(-amount)}"
-    digits = str(amount)
-    if len(digits) <= 3:
-        return f"₹{digits}"
-    last_three = digits[-3:]
-    rest = digits[:-3]
-    groups: list[str] = []
-    while len(rest) > 2:
-        groups.append(rest[-2:])
-        rest = rest[:-2]
-    if rest:
-        groups.append(rest)
-    grouped = ",".join(reversed(groups))
-    return f"₹{grouped},{last_three}"
-
-
-def format_salary_range(min_inr: int | None, max_inr: int | None) -> str:
-    """Format annual INR salary bounds, returning 'not stated' when both are unknown."""
-    if min_inr is None and max_inr is None:
-        return "not stated"
-    if min_inr is not None and max_inr is not None:
-        if min_inr == max_inr:
-            return f"{format_inr_digits(min_inr)} / yr"
-        return f"{format_inr_digits(min_inr)} – {format_inr_digits(max_inr)} / yr"
-    if min_inr is not None:
-        return f"From {format_inr_digits(min_inr)} / yr"
-    if max_inr is not None:
-        return f"Up to {format_inr_digits(max_inr)} / yr"
-    return "not stated"
 
 
 def format_min_years(min_years: int | None) -> str:
