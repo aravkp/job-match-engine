@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from psycopg import Connection
@@ -51,8 +52,10 @@ def test_sanitize_database_url_redacts_password() -> None:
     )
 
 
-def test_resolve_database_url_raises_when_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_resolve_database_url_raises_when_missing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("DATABASE_URL", raising=False)
+    # Settings also read ./.env; run from an empty folder so a developer's .env cannot supply the URL.
+    monkeypatch.chdir(tmp_path)
     with pytest.raises(DatabaseConfigError):
         resolve_database_url()
 

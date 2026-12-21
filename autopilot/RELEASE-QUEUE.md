@@ -72,6 +72,8 @@ Finished work that a person has to switch on, as one ordered list. Nothing here 
   docker compose up -d db && make migrate test
   ```
 - **Risk:** Low. Runs only locally against Docker's Postgres volume; catches any Postgres 17 / pgvector 1.0 differences from local Postgres 18.3 / pgvector 0.8.1.
+- **Note:** Compose publishes the database on `127.0.0.1:5432`. If a local Postgres already listens there, `up` fails; stop it or, in a throwaway clone, change the host port in `docker-compose.yml` and in `DATABASE_URL`.
+- **Done 2026-12-21:** Postgres 17.12 with pgvector 1.0.0 (arm64, Colima): migrations applied, 927 passed, 7 skipped, after the `.env` test fix in `docs/WHAT_BROKE.md`.
 - **Rollback:** `docker compose down -v` removes the local container and volume.
 
 ### 2. Confirm the first CI run on GitHub is green (and check Action major versions)
