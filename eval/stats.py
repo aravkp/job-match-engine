@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from typing import Any, Literal
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
@@ -237,3 +238,126 @@ def compare_systems(
         )
 
     return results
+
+
+NO_ROUND_2_MESSAGE = (
+    "No round 2 grades found: after at least 10 days, the author regrades a random 10% blind "
+    "(python -m eval.label_app --mode regrade)."
+)
+
+
+class RoundAgreementResult(BaseModel):
+    """Self-agreement (linear-weighted Cohen's kappa) between round 1 and round 2 grades."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["computed", "no_round_2"]
+    kappa: float | None = Field(default=None, ge=-1.0, le=1.0)
+    paired_count: int = Field(ge=0)
+    round1_count: int = Field(ge=0)
+    round2_count: int = Field(ge=0)
+    interpretation: str
+    message: str
+
+
+def linear_weighted_kappa(
+    round1_grades: Sequence[int],
+    round2_grades: Sequence[int],
+    *,
+    min_grade: int = 0,
+    max_grade: int = 3,
+) -> float:
+    """Compute linear-weighted Cohen's kappa between paired ordinal grades in `[min_grade, max_grade]`."""
+    if max_grade <= min_grade:
+        raise ValueError(f"max_grade ({max_grade}) must be > min_grade ({min_grade})")
+    if len(round1_grades) != len(round2_grades):
+        raise ValueError(
+            f"Paired grade sequences must have identical length ({len(round1_grades)} != {len(round2_grades)})"
+        )
+    if not round1_grades:
+        raise ValueError("At least one paired item is required to compute weighted kappa")
+
+    k = max_grade - min_grade + 1
+    observed = np.zeros((k, k), dtype=np.float64)
+    for g1, g2 in zip(round1_grades, round2_grades, strict=True):
+        if isinstance(g1, bool) or isinstance(g2, bool) or not isinstance(g1, int) or not isinstance(g2, int):
+            raise TypeError("Grades must be integers")
+        if g1 < min_grade or g1 > max_grade or g2 < min_grade or g2 > max_grade:
+            raise ValueError(f"Grades must lie in [{min_grade}, {max_grade}], got ({g1}, {g2})")
+        observed[g1 - min_grade, g2 - min_grade] += 1.0
+
+    n = float(len(round1_grades))
+    row_marginals = np.sum(observed, axis=1)
+    col_marginals = np.sum(observed, axis=0)
+    expected = np.outer(row_marginals, col_marginals) / n
+
+    indices = np.arange(k, dtype=np.float64)
+    weights = np.abs(indices[:, None] - indices[None, :]) / float(k - 1)
+
+    d_obs = float(np.sum(weights * observed)) / n
+    d_exp = float(np.sum(weights * expected)) / n
+    if d_exp <= 1e-12:
+        return 1.0 if d_obs <= 1e-12 else 0.0
+    kappa = 1.0 - (d_obs / d_exp)
+    return max(-1.0, min(1.0, float(kappa)))
+
+
+def _qrel_field(entry: Any, key: str) -> Any:
+    if isinstance(entry, Mapping):
+        return entry[key]
+    return getattr(entry, key)
+
+
+def compute_regrade_kappa(
+    qrels: Sequence[Any],
+    *,
+    query_ids: set[str] | None = None,
+) -> RoundAgreementResult:
+    """Compute linear-weighted kappa between round 1 and round 2 grades from qrels entries."""
+    round1_by_pair: dict[tuple[str, int], int] = {}
+    round2_by_pair: dict[tuple[str, int], int] = {}
+
+    for entry in qrels:
+        qid = str(_qrel_field(entry, "query_id"))
+        if query_ids is not None and qid not in query_ids:
+            continue
+        pid = int(_qrel_field(entry, "posting_id"))
+        grade = int(_qrel_field(entry, "grade"))
+        rnd = int(_qrel_field(entry, "round"))
+        pair = (qid, pid)
+        if rnd == 1:
+            round1_by_pair[pair] = grade
+        elif rnd == 2:
+            round2_by_pair[pair] = grade
+
+    paired_keys = sorted(set(round1_by_pair) & set(round2_by_pair))
+    if not round2_by_pair or not paired_keys:
+        return RoundAgreementResult(
+            status="no_round_2",
+            kappa=None,
+            paired_count=0,
+            round1_count=len(round1_by_pair),
+            round2_count=len(round2_by_pair),
+            interpretation="not computed",
+            message=NO_ROUND_2_MESSAGE,
+        )
+
+    r1 = [round1_by_pair[k] for k in paired_keys]
+    r2 = [round2_by_pair[k] for k in paired_keys]
+    kappa = linear_weighted_kappa(r1, r2)
+    if kappa >= 0.6:
+        interp = "acceptable (>= 0.60 target)"
+    elif kappa >= 0.5:
+        interp = "moderate (0.50-0.60; consider tightening labelling rules)"
+    else:
+        interp = "low (< 0.50; tighten labelling rules and regrade before trusting metrics)"
+
+    return RoundAgreementResult(
+        status="computed",
+        kappa=kappa,
+        paired_count=len(paired_keys),
+        round1_count=len(round1_by_pair),
+        round2_count=len(round2_by_pair),
+        interpretation=interp,
+        message=f"Linear-weighted kappa = {kappa:.4f} over {len(paired_keys)} paired regrades ({interp}).",
+    )

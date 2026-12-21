@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import pytest
 
+from eval.pool import QrelEntry
 from eval.stats import (
     compare_systems,
+    compute_regrade_kappa,
     holm_correction,
+    linear_weighted_kappa,
     paired_bootstrap_ci,
     paired_randomisation_test,
 )
@@ -90,3 +93,62 @@ def test_compare_systems_separates_planned_and_exploratory_and_wording() -> None
     assert vec_cmp.planned is False
     assert vec_cmp.p_holm is None
     assert "exploratory" in vec_cmp.summary
+
+
+def test_linear_weighted_kappa_matches_hand_example() -> None:
+    # Hand calculation for N = 10 over grades {0, 1, 2, 3} (divisor 3):
+    # Pairs: (0,0)x2, (1,1)x2, (2,2)x2, (3,3)x2, (2,3)x1, (3,2)x1
+    # Observed weighted disagreement sum = 2 * (1/3) = 2/3 => D_obs = 2/30 = 20/300
+    # Marginals: r = c = [2, 2, 3, 3]
+    # sum_{i,j} |i-j| * r_i * c_j = 34 + 22 + 27 + 39 = 122 => D_exp = 122/300
+    # kappa = 1 - 20/122 = 102/122 = 51/61
+    r1 = [0, 0, 1, 1, 2, 2, 3, 3, 2, 3]
+    r2 = [0, 0, 1, 1, 2, 2, 3, 3, 3, 2]
+    assert linear_weighted_kappa(r1, r2) == pytest.approx(51.0 / 61.0, abs=1e-12)
+    assert linear_weighted_kappa([0, 1, 2, 3], [0, 1, 2, 3]) == pytest.approx(1.0, abs=1e-12)
+    assert linear_weighted_kappa([0, 3], [3, 0]) == pytest.approx(-1.0, abs=1e-12)
+
+
+def test_compute_regrade_kappa_with_and_without_round_2() -> None:
+    round1_only = [
+        QrelEntry(query_id="q1", posting_id=1, grade=3, round=1, grader="author"),
+        QrelEntry(query_id="q1", posting_id=2, grade=1, round=1, grader="author"),
+        QrelEntry(query_id="q1", posting_id=3, grade=0, round=1, grader="author"),
+    ]
+    no_r2 = compute_regrade_kappa(round1_only)
+    assert no_r2.status == "no_round_2"
+    assert no_r2.kappa is None
+    assert no_r2.paired_count == 0
+    assert no_r2.round1_count == 3
+    assert no_r2.round2_count == 0
+    assert "10 days" in no_r2.message
+    assert "regrade" in no_r2.message.lower()
+    assert "10%" in no_r2.message
+
+    with_round2 = [
+        QrelEntry(query_id="q1", posting_id=1, grade=0, round=1),
+        QrelEntry(query_id="q1", posting_id=2, grade=0, round=1),
+        QrelEntry(query_id="q1", posting_id=3, grade=1, round=1),
+        QrelEntry(query_id="q1", posting_id=4, grade=1, round=1),
+        QrelEntry(query_id="q1", posting_id=5, grade=2, round=1),
+        QrelEntry(query_id="q1", posting_id=6, grade=2, round=1),
+        QrelEntry(query_id="q1", posting_id=7, grade=3, round=1),
+        QrelEntry(query_id="q1", posting_id=8, grade=3, round=1),
+        QrelEntry(query_id="q1", posting_id=9, grade=2, round=1),
+        QrelEntry(query_id="q1", posting_id=10, grade=3, round=1),
+        QrelEntry(query_id="q1", posting_id=1, grade=0, round=2),
+        QrelEntry(query_id="q1", posting_id=2, grade=0, round=2),
+        QrelEntry(query_id="q1", posting_id=3, grade=1, round=2),
+        QrelEntry(query_id="q1", posting_id=4, grade=1, round=2),
+        QrelEntry(query_id="q1", posting_id=5, grade=2, round=2),
+        QrelEntry(query_id="q1", posting_id=6, grade=2, round=2),
+        QrelEntry(query_id="q1", posting_id=7, grade=3, round=2),
+        QrelEntry(query_id="q1", posting_id=8, grade=3, round=2),
+        QrelEntry(query_id="q1", posting_id=9, grade=3, round=2),
+        QrelEntry(query_id="q1", posting_id=10, grade=2, round=2),
+    ]
+    computed = compute_regrade_kappa(with_round2)
+    assert computed.status == "computed"
+    assert computed.paired_count == 10
+    assert computed.kappa == pytest.approx(51.0 / 61.0, abs=1e-12)
+    assert "0.60" in computed.interpretation

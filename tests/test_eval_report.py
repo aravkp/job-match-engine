@@ -122,6 +122,28 @@ def test_make_eval_smoke_prints_synthetic_table_and_blocks_network(
     assert payload["filter_eval"] is not None
     assert [s["system"] for s in payload["filter_eval"]["systems"]] == ["no_filter", "rules_filters", "llm_filters"]
 
+    # T25: three cold-start slices, simulated-feedback comparison (called a simulation), and round-2 agreement.
+    assert "Cold-start slices:" in full_out
+    for slice_label in ("Query only (no profile)", "Form profile (no feedback)", "Profile + feedback (simulation)"):
+        slice_rows = [line for line in stdout_lines if slice_label in line and "|" in line]
+        assert slice_rows and all(line.startswith("[SYNTHETIC]") for line in slice_rows), proc.stdout
+    assert [s["slice_name"] for s in payload["cold_start_slices"]] == [
+        "query_only",
+        "profile_without_feedback",
+        "profile_with_feedback",
+    ]
+
+    assert "Simulated-feedback personalisation eval (SIMULATION)" in full_out
+    assert "Offline simulation:" in full_out
+    for sim_label in ("Without shift (simulation)", "With feedback shift (simulation)"):
+        sim_rows = [line for line in stdout_lines if sim_label in line and "|" in line]
+        assert sim_rows and all(line.startswith("[SYNTHETIC]") for line in sim_rows), proc.stdout
+    assert payload["simulated_feedback"] is not None
+    assert payload["simulated_feedback"]["is_simulation"] is True
+    assert payload["simulated_feedback"]["total_shown_removed"] == 20
+    assert "10 days" in full_out
+    assert payload["regrade_agreement"]["status"] == "no_round_2"
+
 
 def test_make_eval_stops_when_queries_or_qrels_missing_and_never_reads_test_split(
     migrated_db_url: str,

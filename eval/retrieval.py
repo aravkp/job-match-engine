@@ -15,10 +15,11 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import psycopg
+from numpy.typing import NDArray
 from psycopg import Connection
 from psycopg.rows import TupleRow
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -62,7 +63,9 @@ from eval.stats import (  # noqa: E402
     DEFAULT_PLANNED_COMPARISONS,
     DEFAULT_STATS_SEED,
     ComparisonStats,
+    RoundAgreementResult,
     compare_systems,
+    compute_regrade_kappa,
 )
 from jobmatch.config import FxConfig, LimitsConfig, LlmFieldsEnabled, load_fx, load_limits  # noqa: E402
 from jobmatch.db.sql import get_query  # noqa: E402
@@ -77,6 +80,7 @@ from jobmatch.extraction.rules import extract_rules  # noqa: E402
 from jobmatch.models.extraction import ExtractedFields  # noqa: E402
 from jobmatch.models.posting import NormalizedPosting, SourceKind  # noqa: E402
 from jobmatch.models.search import Filters  # noqa: E402
+from jobmatch.profile.feedback import compute_adjusted_embedding  # noqa: E402
 from jobmatch.search.rerank import NoopReranker, Reranker  # noqa: E402
 from jobmatch.search.service import SearchMode, SearchService  # noqa: E402
 
@@ -184,6 +188,69 @@ class FilterEvalResult(BaseModel):
     note: str | None = None
 
 
+class ColdStartSliceResult(BaseModel):
+    """Retrieval metrics for one cold-start slice (query-only, form profile, or profile + feedback)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    slice_name: Literal["query_only", "profile_without_feedback", "profile_with_feedback"]
+    display_name: str
+    query_count: int = Field(ge=0)
+    query_ids: list[str]
+    evaluation_scope: str
+    ndcg_at_10: float = Field(ge=0.0, le=1.0)
+    mrr_at_10: float = Field(ge=0.0, le=1.0)
+    p_at_10: float = Field(ge=0.0, le=1.0)
+    recall_at_100: float = Field(ge=0.0, le=1.0)
+    judged_at_10: float = Field(ge=0.0, le=1.0)
+    stage_latencies: list[StageLatencySummary] = Field(default_factory=list)
+
+
+class SimulatedFeedbackResult(BaseModel):
+    """Offline simulation comparing profile ranking with vs without feedback shift on remaining items."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    is_simulation: Literal[True] = True
+    label: str = "Simulated feedback (offline simulation)"
+    query_count: int = Field(ge=1)
+    query_ids: list[str]
+    base_system: str
+    page_1_size: int = Field(ge=1)
+    positive_weight: float = Field(ge=0.0)
+    negative_weight: float = Field(ge=0.0)
+    total_shown_removed: int = Field(ge=0)
+    total_saved_events: int = Field(ge=0)
+    total_dismissed_events: int = Field(ge=0)
+    systems: list[SystemEvalResult]
+    comparisons: list[ComparisonStats]
+    note: str
+
+
+class FeedbackWeightCandidate(BaseModel):
+    """One dev-split grid point from `tune_feedback_weights`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    positive_weight: float = Field(ge=0.0)
+    negative_weight: float = Field(ge=0.0)
+    ndcg_at_10: float = Field(ge=0.0, le=1.0)
+    mrr_at_10: float = Field(ge=0.0, le=1.0)
+    delta_ndcg_at_10: float
+
+
+class FeedbackWeightTuningResult(BaseModel):
+    """Result of dev-only simulated-feedback weight tuning."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    split: Literal["dev"] = "dev"
+    is_simulation: Literal[True] = True
+    best_positive_weight: float = Field(ge=0.0)
+    best_negative_weight: float = Field(ge=0.0)
+    candidates: list[FeedbackWeightCandidate]
+
+
 class RetrievalEvalResult(BaseModel):
     """Full structured output of a retrieval evaluation run."""
 
@@ -208,6 +275,9 @@ class RetrievalEvalResult(BaseModel):
     systems: list[SystemEvalResult]
     comparisons: list[ComparisonStats]
     filter_eval: FilterEvalResult | None = None
+    cold_start_slices: list[ColdStartSliceResult] = Field(default_factory=list)
+    simulated_feedback: SimulatedFeedbackResult | None = None
+    regrade_agreement: RoundAgreementResult | None = None
 
 
 TimedSystemRanker = Callable[[Connection[TupleRow], EvalQuery, int], tuple[list[int], dict[str, float]]]
@@ -835,6 +905,345 @@ def evaluate_filter_systems(
     )
 
 
+def _score_query_batch(
+    conn: Connection[TupleRow],
+    *,
+    service: SearchService,
+    queries: Sequence[EvalQuery],
+    qrels_map: Mapping[str, Mapping[str, int]],
+    judged_pairs: set[tuple[str, int]],
+    system_name: str,
+    display_name: str,
+    query_vectors: Mapping[str, Sequence[float] | NDArray[np.float32]] | None = None,
+    exclude_ids_by_query: Mapping[str, Sequence[int]] | None = None,
+) -> tuple[SystemEvalResult, dict[str, list[int]]]:
+    query_ids = [q.id for q in queries]
+    ranked_by_query: dict[str, list[int]] = {}
+    stage_samples: list[dict[str, float]] = []
+    judged_per_query: dict[str, float] = {}
+    unjudged_top10_ids: dict[str, list[int]] = {}
+    total_top10 = 0
+    total_judged_top10 = 0
+
+    for query in queries:
+        qvec = query_vectors.get(query.id) if query_vectors is not None else None
+        excluded = exclude_ids_by_query.get(query.id) if exclude_ids_by_query is not None else None
+        resp = service.search(
+            conn,
+            query=query.query,
+            profile=query.profile,
+            filters=query.filters,
+            k=RECALL_K,
+            exact_vector=True,
+            query_vector=qvec,
+            mode="hybrid",
+            exclude_posting_ids=excluded,
+        )
+        ranked_ids = [r.posting_id for r in resp.results]
+        ranked_by_query[query.id] = ranked_ids
+        stage_samples.append(dict(resp.stage_ms))
+
+        top10 = ranked_ids[:TOP_K]
+        missing_ids = [pid for pid in top10 if (query.id, pid) not in judged_pairs]
+        judged_count = len(top10) - len(missing_ids)
+        total_top10 += len(top10)
+        total_judged_top10 += judged_count
+        judged_per_query[query.id] = (judged_count / len(top10)) if top10 else 0.0
+        if missing_ids:
+            unjudged_top10_ids[query.id] = missing_ids
+
+    metric_scores = evaluate_ranx_metrics(qrels_map, ranked_by_query, query_ids=query_ids)
+    ndcg_scores = metric_scores["ndcg_burges@10"]
+    mrr_scores = metric_scores["mrr@10-l2"]
+    p_scores = metric_scores["precision@10-l2"]
+    recall_scores = metric_scores["recall@100-l2"]
+
+    result = SystemEvalResult(
+        system=system_name,
+        display_name=display_name,
+        ndcg_at_10=float(np.mean([ndcg_scores[qid] for qid in query_ids])),
+        mrr_at_10=float(np.mean([mrr_scores[qid] for qid in query_ids])),
+        p_at_10=float(np.mean([p_scores[qid] for qid in query_ids])),
+        recall_at_100=float(np.mean([recall_scores[qid] for qid in query_ids])),
+        judged_at_10=float(np.mean([judged_per_query[qid] for qid in query_ids])),
+        total_top10=total_top10,
+        total_judged_top10=total_judged_top10,
+        stage_latencies=_summarize_stage_latencies(stage_samples),
+        per_query_ndcg_at_10=ndcg_scores,
+        per_query_mrr_at_10=mrr_scores,
+        per_query_p_at_10=p_scores,
+        per_query_recall_at_100=recall_scores,
+        per_query_judged_at_10=judged_per_query,
+        unjudged_top10_ids=unjudged_top10_ids,
+    )
+    return result, ranked_by_query
+
+
+def evaluate_personalisation(
+    conn: Connection[TupleRow],
+    *,
+    snapshot: LoadedSnapshot,
+    queries: Sequence[EvalQuery],
+    qrels: Sequence[QrelEntry],
+    service: SearchService,
+    encoder: TextEncoder,
+    base_system: str,
+    positive_weight: float | None = None,
+    negative_weight: float | None = None,
+    page_1_size: int = TOP_K,
+    n_resamples: int = DEFAULT_N_RESAMPLES,
+    alpha: float = DEFAULT_ALPHA,
+    stats_seed: int = DEFAULT_STATS_SEED,
+) -> tuple[list[ColdStartSliceResult], SimulatedFeedbackResult | None]:
+    """Evaluate the three cold-start slices and the offline simulated-feedback comparison."""
+    fb_cfg = load_limits().feedback
+    pos_w = fb_cfg.positive_weight if positive_weight is None else positive_weight
+    neg_w = fb_cfg.negative_weight if negative_weight is None else negative_weight
+
+    all_qids = [q.id for q in queries]
+    qrels_map = build_qrels_map(qrels, query_ids=all_qids)
+    judged_pairs = judged_pairs_from_qrels(qrels)
+    emb_by_id: dict[int, list[float]] = {
+        p.posting_id: p.embedding for p in snapshot.postings if p.embedding is not None
+    }
+
+    query_only_queries = [q for q in queries if q.profile is None]
+    profile_queries = [q for q in queries if q.profile is not None]
+
+    slices: list[ColdStartSliceResult] = []
+    if query_only_queries:
+        qo_res, _ = _score_query_batch(
+            conn,
+            service=service,
+            queries=query_only_queries,
+            qrels_map=qrels_map,
+            judged_pairs=judged_pairs,
+            system_name="query_only",
+            display_name="Query only (no profile)",
+        )
+        slices.append(
+            ColdStartSliceResult(
+                slice_name="query_only",
+                display_name="Query only (no profile)",
+                query_count=len(query_only_queries),
+                query_ids=[q.id for q in query_only_queries],
+                evaluation_scope="full snapshot",
+                ndcg_at_10=qo_res.ndcg_at_10,
+                mrr_at_10=qo_res.mrr_at_10,
+                p_at_10=qo_res.p_at_10,
+                recall_at_100=qo_res.recall_at_100,
+                judged_at_10=qo_res.judged_at_10,
+                stage_latencies=qo_res.stage_latencies,
+            )
+        )
+
+    sim_result: SimulatedFeedbackResult | None = None
+    if profile_queries:
+        base_vectors: dict[str, Sequence[float] | NDArray[np.float32]] = {
+            q.id: encoder.encode_query(q.effective_query_text()) for q in profile_queries
+        }
+        prof_no_fb_res, page1_ranked = _score_query_batch(
+            conn,
+            service=service,
+            queries=profile_queries,
+            qrels_map=qrels_map,
+            judged_pairs=judged_pairs,
+            system_name="profile_without_feedback",
+            display_name="Form profile (no feedback)",
+            query_vectors=base_vectors,
+        )
+        slices.append(
+            ColdStartSliceResult(
+                slice_name="profile_without_feedback",
+                display_name="Form profile (no feedback)",
+                query_count=len(profile_queries),
+                query_ids=[q.id for q in profile_queries],
+                evaluation_scope="full snapshot",
+                ndcg_at_10=prof_no_fb_res.ndcg_at_10,
+                mrr_at_10=prof_no_fb_res.mrr_at_10,
+                p_at_10=prof_no_fb_res.p_at_10,
+                recall_at_100=prof_no_fb_res.recall_at_100,
+                judged_at_10=prof_no_fb_res.judged_at_10,
+                stage_latencies=prof_no_fb_res.stage_latencies,
+            )
+        )
+
+        # Simulated feedback: save grade-3 and dismiss grade-0 items on page 1,
+        # remove all page-1 items in BOTH arms, and compare without_shift vs with_shift.
+        shown_by_query: dict[str, list[int]] = {}
+        remaining_qrels: dict[str, dict[str, int]] = {}
+        shifted_vectors: dict[str, Sequence[float] | NDArray[np.float32]] = {}
+        total_shown_removed = 0
+        total_saved = 0
+        total_dismissed = 0
+
+        for q in profile_queries:
+            page_1 = page1_ranked[q.id][:page_1_size]
+            shown_by_query[q.id] = page_1
+            total_shown_removed += len(page_1)
+            shown_set = set(page_1)
+
+            qrel_for_q = qrels_map.get(q.id, {})
+            saved_ids = [pid for pid in page_1 if qrel_for_q.get(str(pid)) == 3]
+            dismissed_ids = [pid for pid in page_1 if qrel_for_q.get(str(pid)) == 0]
+            total_saved += len(saved_ids)
+            total_dismissed += len(dismissed_ids)
+
+            pos_vecs = [emb_by_id[pid] for pid in saved_ids if pid in emb_by_id]
+            neg_vecs = [emb_by_id[pid] for pid in dismissed_ids if pid in emb_by_id]
+            shifted_vectors[q.id] = compute_adjusted_embedding(
+                base_vectors[q.id],
+                positive_embeddings=pos_vecs,
+                negative_embeddings=neg_vecs,
+                positive_weight=pos_w,
+                negative_weight=neg_w,
+            )
+            remaining_qrels[q.id] = {
+                pid_str: grade for pid_str, grade in qrel_for_q.items() if int(pid_str) not in shown_set
+            }
+
+        without_shift_res, _ = _score_query_batch(
+            conn,
+            service=service,
+            queries=profile_queries,
+            qrels_map=remaining_qrels,
+            judged_pairs=judged_pairs,
+            system_name="without_shift",
+            display_name="Without shift (simulation)",
+            query_vectors=base_vectors,
+            exclude_ids_by_query=shown_by_query,
+        )
+        with_shift_res, _ = _score_query_batch(
+            conn,
+            service=service,
+            queries=profile_queries,
+            qrels_map=remaining_qrels,
+            judged_pairs=judged_pairs,
+            system_name="with_shift",
+            display_name="With feedback shift (simulation)",
+            query_vectors=shifted_vectors,
+            exclude_ids_by_query=shown_by_query,
+        )
+
+        slices.append(
+            ColdStartSliceResult(
+                slice_name="profile_with_feedback",
+                display_name="Profile + feedback (simulation)",
+                query_count=len(profile_queries),
+                query_ids=[q.id for q in profile_queries],
+                evaluation_scope="remaining postings (page 1 removed)",
+                ndcg_at_10=with_shift_res.ndcg_at_10,
+                mrr_at_10=with_shift_res.mrr_at_10,
+                p_at_10=with_shift_res.p_at_10,
+                recall_at_100=with_shift_res.recall_at_100,
+                judged_at_10=with_shift_res.judged_at_10,
+                stage_latencies=with_shift_res.stage_latencies,
+            )
+        )
+
+        profile_qids = [q.id for q in profile_queries]
+        sim_comparisons = compare_systems(
+            {
+                "without_shift": without_shift_res.per_query_ndcg_at_10,
+                "with_shift": with_shift_res.per_query_ndcg_at_10,
+            },
+            query_ids=profile_qids,
+            planned_comparisons=(),
+            exploratory_comparisons=[("without_shift", "with_shift")],
+            metric="nDCG@10",
+            n_resamples=n_resamples,
+            alpha=alpha,
+            seed=stats_seed,
+        )
+        sim_note = (
+            "Offline simulation: page-1 grade-3 items saved and grade-0 items dismissed; "
+            f"all {total_shown_removed} already-shown page-1 postings removed in both arms "
+            f"(weights pos={pos_w:.2f}, neg={neg_w:.2f}). Not an online user test."
+        )
+        sim_result = SimulatedFeedbackResult(
+            query_count=len(profile_queries),
+            query_ids=profile_qids,
+            base_system=base_system,
+            page_1_size=page_1_size,
+            positive_weight=pos_w,
+            negative_weight=neg_w,
+            total_shown_removed=total_shown_removed,
+            total_saved_events=total_saved,
+            total_dismissed_events=total_dismissed,
+            systems=[without_shift_res, with_shift_res],
+            comparisons=sim_comparisons,
+            note=sim_note,
+        )
+
+    return slices, sim_result
+
+
+def tune_feedback_weights(
+    conn: Connection[TupleRow],
+    *,
+    snapshot: LoadedSnapshot,
+    queries: Sequence[EvalQuery],
+    qrels: Sequence[QrelEntry],
+    service: SearchService,
+    encoder: TextEncoder,
+    split: EvalSplit = "dev",
+    base_system: str = "hybrid_cross_encoder",
+    positive_candidates: Sequence[float] = (0.25, 0.5, 0.75, 1.0),
+    negative_candidates: Sequence[float] = (0.0, 0.15, 0.3),
+    n_resamples: int = 1_000,
+    alpha: float = DEFAULT_ALPHA,
+    stats_seed: int = DEFAULT_STATS_SEED,
+) -> FeedbackWeightTuningResult:
+    """Tune feedback shift weights on the dev split only using the offline simulation."""
+    if split != "dev":
+        raise ValueError(f"Feedback weights may only be tuned on the 'dev' split (got {split!r})")
+
+    dev_queries = [q for q in queries if q.split == "dev"]
+    candidates: list[FeedbackWeightCandidate] = []
+    for pos_w in positive_candidates:
+        for neg_w in negative_candidates:
+            _, sim = evaluate_personalisation(
+                conn,
+                snapshot=snapshot,
+                queries=dev_queries,
+                qrels=qrels,
+                service=service,
+                encoder=encoder,
+                base_system=base_system,
+                positive_weight=float(pos_w),
+                negative_weight=float(neg_w),
+                n_resamples=n_resamples,
+                alpha=alpha,
+                stats_seed=stats_seed,
+            )
+            if sim is None:
+                raise ValueError("Cannot tune feedback weights: no persona queries in dev split")
+            without_res, with_res = sim.systems[0], sim.systems[1]
+            candidates.append(
+                FeedbackWeightCandidate(
+                    positive_weight=float(pos_w),
+                    negative_weight=float(neg_w),
+                    ndcg_at_10=with_res.ndcg_at_10,
+                    mrr_at_10=with_res.mrr_at_10,
+                    delta_ndcg_at_10=with_res.ndcg_at_10 - without_res.ndcg_at_10,
+                )
+            )
+
+    best = max(
+        candidates,
+        key=lambda c: (
+            round(c.ndcg_at_10, 9),
+            round(c.mrr_at_10, 9),
+            -abs(c.positive_weight - 0.75) - abs(c.negative_weight - 0.15),
+        ),
+    )
+    return FeedbackWeightTuningResult(
+        best_positive_weight=best.positive_weight,
+        best_negative_weight=best.negative_weight,
+        candidates=candidates,
+    )
+
+
 def evaluate_on_snapshot_db(
     conn: Connection[TupleRow],
     *,
@@ -848,6 +1257,7 @@ def evaluate_on_snapshot_db(
     reranker: Reranker | None = None,
     llm_fields_by_posting_id: Mapping[int, ExtractedFields] | None = None,
     include_filter_eval: bool = True,
+    include_personalisation_eval: bool = True,
     n_resamples: int = DEFAULT_N_RESAMPLES,
     alpha: float = DEFAULT_ALPHA,
     stats_seed: int = DEFAULT_STATS_SEED,
@@ -992,6 +1402,26 @@ def evaluate_on_snapshot_db(
             stats_seed=stats_seed,
         )
 
+    cold_start_slices: list[ColdStartSliceResult] = []
+    simulated_feedback: SimulatedFeedbackResult | None = None
+    if include_personalisation_eval:
+        pers_service = rerank_service if rerank_service is not None else service
+        pers_base_system = "hybrid_cross_encoder" if rerank_service is not None else "hybrid"
+        cold_start_slices, simulated_feedback = evaluate_personalisation(
+            conn,
+            snapshot=snapshot,
+            queries=filtered_queries,
+            qrels=qrels,
+            service=pers_service,
+            encoder=active_encoder,
+            base_system=pers_base_system,
+            n_resamples=n_resamples,
+            alpha=alpha,
+            stats_seed=stats_seed,
+        )
+
+    regrade_agreement = compute_regrade_kappa(qrels, query_ids=set(query_ids))
+
     if enforce_no_llm:
         assert_no_llm_imported()
     return RetrievalEvalResult(
@@ -1012,6 +1442,9 @@ def evaluate_on_snapshot_db(
         systems=system_results,
         comparisons=comparisons,
         filter_eval=filter_eval,
+        cold_start_slices=cold_start_slices,
+        simulated_feedback=simulated_feedback,
+        regrade_agreement=regrade_agreement,
     )
 
 
@@ -1029,6 +1462,7 @@ def run_retrieval_eval(
     reranker: Reranker | None = None,
     llm_fields_by_posting_id: Mapping[int, ExtractedFields] | None = None,
     include_filter_eval: bool = True,
+    include_personalisation_eval: bool = True,
     n_resamples: int = DEFAULT_N_RESAMPLES,
     alpha: float = DEFAULT_ALPHA,
     stats_seed: int = DEFAULT_STATS_SEED,
@@ -1065,6 +1499,7 @@ def run_retrieval_eval(
                 reranker=reranker,
                 llm_fields_by_posting_id=resolved_llm_fields,
                 include_filter_eval=include_filter_eval,
+                include_personalisation_eval=include_personalisation_eval,
                 n_resamples=n_resamples,
                 alpha=alpha,
                 stats_seed=stats_seed,
@@ -1085,6 +1520,7 @@ def run_retrieval_eval(
             reranker=reranker,
             llm_fields_by_posting_id=resolved_llm_fields,
             include_filter_eval=include_filter_eval,
+            include_personalisation_eval=include_personalisation_eval,
             n_resamples=n_resamples,
             alpha=alpha,
             stats_seed=stats_seed,

@@ -191,6 +191,77 @@ def format_ablation_report(result: RetrievalEvalResult) -> str:
         if fe.note:
             lines.append(f"Filter eval note: {fe.note}")
 
+    if result.cold_start_slices:
+        lines.append("Cold-start slices:")
+        cs_headers = [
+            "Slice",
+            "Queries",
+            "Scope",
+            "nDCG@10",
+            "MRR@10",
+            "P@10",
+            "Recall@100*",
+            "Judged@10",
+        ]
+        cs_rows = [
+            [
+                sl.display_name,
+                str(sl.query_count),
+                sl.evaluation_scope,
+                f"{sl.ndcg_at_10:.4f}",
+                f"{sl.mrr_at_10:.4f}",
+                f"{sl.p_at_10:.4f}",
+                f"{sl.recall_at_100:.4f}",
+                f"{sl.judged_at_10:.4f}",
+            ]
+            for sl in result.cold_start_slices
+        ]
+        lines.extend(_format_table(cs_headers, cs_rows, right_align={1, 3, 4, 5, 6, 7}))
+
+    if result.simulated_feedback is not None:
+        sf = result.simulated_feedback
+        lines.append(
+            f"Simulated-feedback personalisation eval (SIMULATION) | "
+            f"queries={sf.query_count} ({', '.join(sf.query_ids)}) | "
+            f"base={sf.base_system} | saved={sf.total_saved_events} dismissed={sf.total_dismissed_events} "
+            f"shown_removed={sf.total_shown_removed}"
+        )
+        sf_headers = [
+            "Arm (simulation)",
+            "nDCG@10",
+            "Delta nDCG@10 (95% CI)",
+            "MRR@10",
+            "P@10",
+            "Recall@100*",
+            "Judged@10",
+            "Total p50/p95 ms",
+        ]
+        sf_rows: list[list[str]] = []
+        for sys_res in sf.systems:
+            if sys_res.system == "without_shift":
+                delta_str = "baseline"
+            else:
+                comp = _find_comparison(sf.comparisons, baseline="without_shift", system=sys_res.system)
+                delta_str = f"{comp.diff:+.4f} [{comp.ci_low:+.4f}, {comp.ci_high:+.4f}]" if comp is not None else "n/a"
+            lat_tuples = [(s.stage, s.p50_ms, s.p95_ms) for s in sys_res.stage_latencies]
+            sf_rows.append(
+                [
+                    sys_res.display_name,
+                    f"{sys_res.ndcg_at_10:.4f}",
+                    delta_str,
+                    f"{sys_res.mrr_at_10:.4f}",
+                    f"{sys_res.p_at_10:.4f}",
+                    f"{sys_res.recall_at_100:.4f}",
+                    f"{sys_res.judged_at_10:.4f}",
+                    _total_latency_cell(lat_tuples),
+                ]
+            )
+        lines.extend(_format_table(sf_headers, sf_rows, right_align={1, 3, 4, 5, 6, 7}))
+        lines.append(f"Simulation note: {sf.note}")
+
+    if result.regrade_agreement is not None:
+        lines.append(f"Self-agreement (round 1 vs round 2): {result.regrade_agreement.message}")
+
     lines.append(f"* {result.recall_note or RECALL_TABLE_NOTE}")
     if result.reranker_label:
         lines.append(f"Hybrid + cross-encoder row uses: {result.reranker_label}.")
