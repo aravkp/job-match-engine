@@ -71,9 +71,9 @@ Two entries were numbered 31 during the run. The autopilot entry keeps 31 (cited
 | Probe | Result | Date |
 |---|---|---|
 | RPM / RPD / input TPM for `gemini-3.5-flash-lite` | TBD | |
-| Function calling returns a call and accepts its response | TBD | |
-| `response_json_schema` output validates with Pydantic | TBD | |
-| Tools and JSON schema together | TBD | |
+| Function calling returns a call and accepts its response | PASS (gemini-3.5-flash-lite) | 2026-12-21 |
+| `response_json_schema` output validates with Pydantic | PASS (gemini-3.5-flash-lite) | 2026-12-21 |
+| Tools and JSON schema together | PASS (gemini-3.5-flash-lite) | 2026-12-21 |
 | Judge model returns valid JSON on 20 of 20 tries | TBD | |
 | Ashby job objects include `id` | TBD | |
 | Greenhouse list includes `first_published` | TBD | |
