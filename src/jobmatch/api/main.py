@@ -15,7 +15,7 @@ from psycopg_pool import ConnectionPool
 
 from jobmatch.api.errors import register_exception_handlers
 from jobmatch.api.limits import InProcessRateLimiter, RequestIdMiddleware
-from jobmatch.api.routes import admin, feedback, health, jobs, profile, search, users, web, web_profile
+from jobmatch.api.routes import admin, agent, feedback, health, jobs, profile, search, users, web, web_chat, web_profile
 from jobmatch.api.runtime import (
     AppRuntime,
     IngestRunner,
@@ -27,6 +27,7 @@ from jobmatch.api.web.view import WEB_STATIC_DIR
 from jobmatch.config import AppConfig, load_config
 from jobmatch.db.pool import create_pool
 from jobmatch.embed.onnx_encoder import TextEncoder
+from jobmatch.llm.base import LLMClient
 from jobmatch.logging import configure_logging, install_access_log_sanitizer
 from jobmatch.queue.schedule import IngestTriggerResult, trigger_ingest
 from jobmatch.search.rerank import Reranker
@@ -47,6 +48,8 @@ def create_app(
     encoder_factory: Callable[[], TextEncoder] | None = None,
     reranker: Reranker | None = None,
     reranker_factory: Callable[[], Reranker] | None = None,
+    llm_client: LLMClient | None = None,
+    llm_client_factory: Callable[[], LLMClient] | None = None,
     rate_limiter: InProcessRateLimiter | None = None,
     ingest_runner: IngestRunner | None = None,
     clock: Callable[[], datetime] = utc_now,
@@ -82,6 +85,8 @@ def create_app(
         encoder=encoder,
         reranker=reranker,
         reranker_factory=resolved_reranker_factory,
+        llm_client=llm_client,
+        llm_client_factory=llm_client_factory,
         clock=clock,
     )
 
@@ -127,9 +132,11 @@ def create_app(
     application.include_router(feedback.router)
     application.include_router(search.router)
     application.include_router(jobs.router)
+    application.include_router(agent.router)
     application.include_router(admin.router)
     application.include_router(web.router)
     application.include_router(web_profile.router)
+    application.include_router(web_chat.router)
     return application
 
 

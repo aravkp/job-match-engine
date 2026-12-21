@@ -18,6 +18,8 @@ from jobmatch.api.limits import InProcessRateLimiter
 from jobmatch.config import AppConfig
 from jobmatch.db.pool import DatabaseUnavailableError
 from jobmatch.embed.onnx_encoder import OnnxEncoder, TextEncoder
+from jobmatch.llm.base import LLMClient
+from jobmatch.llm.gemini import build_llm_client
 from jobmatch.queue.schedule import IngestTriggerResult
 from jobmatch.search.rerank import NoopReranker, OnnxReranker, Reranker
 
@@ -46,9 +48,12 @@ class AppRuntime:
     encoder: TextEncoder | None = None
     reranker: Reranker | None = None
     reranker_factory: Callable[[], Reranker] | None = None
+    llm_client: LLMClient | None = None
+    llm_client_factory: Callable[[], LLMClient] | None = None
     clock: Callable[[], datetime] = utc_now
     _encoder_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
     _reranker_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+    _llm_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
     _one_time_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
     _one_time_keys: dict[str, tuple[str, datetime]] = field(default_factory=dict, init=False, repr=False)
 
@@ -71,6 +76,23 @@ class AppRuntime:
                     return NoopReranker()
                 self.reranker = self.reranker_factory()
             return self.reranker
+
+    def resolve_llm_client(self) -> LLMClient:
+        """Return the cached LLMClient or construct GeminiLLMClient with the live pool."""
+        if self.llm_client is not None:
+            return self.llm_client
+        with self._llm_lock:
+            if self.llm_client is None:
+                if self.llm_client_factory is not None:
+                    self.llm_client = self.llm_client_factory()
+                else:
+                    self.llm_client = build_llm_client(
+                        limits=self.config.limits,
+                        settings=self.config.settings,
+                        db=self.pool,
+                        clock=self.clock,
+                    )
+            return self.llm_client
 
     def issue_one_time_key(self, api_key: str) -> str:
         """Store a newly created API key under a single-use token so it can be shown once."""
