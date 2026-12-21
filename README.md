@@ -53,14 +53,14 @@ Effect on retrieval for queries with hard constraints: TBD.
 | Success on all 3 runs | TBD |
 | Cited jobs are real (before / after repair) | TBD / TBD |
 | Unsupported claims | TBD |
-| Injected postings that changed the output | TBD of 10 |
+| Injected postings that changed the output (of 10) | TBD |
 | Judge against my labels (true positive / true negative) | TBD / TBD |
 
 ### Scale
 
-| | Live service | Local benchmark |
+| | Live service | Local benchmark (100,000 postings) |
 |---|---|---|
-| Postings | TBD real | 100,000 (TBD real, TBD synthetic) |
+| Postings | TBD real | TBD real, TBD synthetic |
 | First-stage search p50 / p95 | TBD | TBD |
 | Database size / HNSW index size | TBD | TBD |
 | HNSW recall@100 against exact search | TBD | TBD |

@@ -1,8 +1,6 @@
 # Release queue
 
-Finished work that a person has to switch on. Nothing here is applied automatically. Each step gives what it is, the
-exact command or click-path, the risk and the rollback. Sessions add steps at the end, saying where each belongs in
-the order. T31 tidies everything into one ordered list.
+Finished work that a person has to switch on, as one ordered list. Nothing here is applied automatically. Do the steps in this order: each one says which task it came from, what it needs first, the exact command or click-path, the risk and the rollback. Steps marked optional can be skipped. The headings group the steps; the numbering runs through the whole file.
 
 ## Facts every step relies on
 
@@ -13,13 +11,60 @@ the order. T31 tidies everything into one ordered list.
 - The repo is public. Keys, `.env`, the eval corpus, backups and posting text never go into it.
 - Runs had no Gemini key and no real database. Everything LLM-side was tested only against the fake model.
 
+## The order at a glance
+
+| # | Step | From | Risk |
+|---:|---|---|---|
+| 1 | Clean-clone local Docker database check (Phase 0 exit check) | T02 | Low |
+| 2 | Confirm the first CI run on GitHub is green (and check Action major versions) | T02 | Low |
+| 3 | Record real AI Studio rate limits and read date in `config/limits.yaml` | T03 | Low |
+| 4 | Run the four Gemini / Judge probe scripts | T03 | Low |
+| 5 | Configure a different-family `llm.judge_model` in `config/limits.yaml` | T26–T28 | Low |
+| 6 | Run the Ashby and Greenhouse board probes | T03 | Low |
+| 7 | Paste probe results into `docs/DECISIONS.md` | T03 | Low |
+| 8 | Fill `config/boards.yaml` (150–300 boards, India hirers marked) | T11 | Low |
+| 9 | Run `jobmatch boards check` to validate every token | T11 | Low |
+| 10 | Download ONNX embedding model files (if not already present) and run the first real ingest | T11 | Low |
+| 11 | Eyeball check 10 random postings per source against their live web pages | T11 | Low |
+| 12 | Hand-check 50 candidate duplicate pairs and measure dedup precision | T11 | Low |
+| 13 | Multi-arch container image build (`linux/amd64` and `linux/arm64`) | T15 | Medium |
+| 14 | Provision Oracle Cloud Always Free Ampere A1 VM, firewalls (both places), DNS, and HTTPS prerequisites | T15 | High |
+| 15 | First deploy with HTTPS (`Caddyfile` + `docker-compose.yml` `--profile prod`) | T15 | Medium |
+| 16 | Rebuild and redeploy with the reranker, then confirm search is not degraded | T19 | Low |
+| 17 | Verify the daily schedule (`worker`) and three consecutive daily runs | T15 | Low |
+| 18 | External uptime check on `/readyz` | T15 | Low |
+| 19 | Off-machine encrypted backup target, nightly schedule, and first restore drill | T15 | High |
+| 20 | Check the operator views on the server (`/status`, `/metrics`) | T30 | Low |
+| 21 | Write `eval/queries.yaml` by hand (20 dev, 20 test) | T16 | Low |
+| 22 | Freeze the live corpus with `jobmatch eval snapshot` and upload to the private corpus repo | T16 | Medium |
+| 23 | Build the blind labelling pool with `jobmatch eval pool` | T16 | Low |
+| 24 | Label blind pairs, round 1 (T17) | T16 | Low |
+| 25 | Run `make eval` (dev split) and milestone `make eval-test` (T18) | T16 | Low |
+| 26 | Rerank depth sweep on the real host (PRD Phase 4: "Does reranking 40 candidates meet the latency target on 2 ARM cores?") | T19 | Low |
+| 27 | HNSW recall sweep on the real corpus | T19 | Low |
+| 28 | Create the private corpus repository and upload `corpus.parquet` as a release asset | T20 | High |
+| 29 | Add the `EVAL_DATA_TOKEN` secret to the public repository | T20 | Low |
+| 30 | Write `eval/baseline.json` as its own commit with a reason | T20 | Low |
+| 31 | Open a deliberately broken pull request, verify CI fails, and link it in `README.md` | T20 | Low |
+| 32 | Hand-label 80–150 postings in extraction mode (`eval/labels/extraction.jsonl`) | T22–T23 | Low |
+| 33 | Fill `config/fx.yaml` and run `make eval-llm` (extraction eval: rules vs 1/req vs 8/req) | T22–T23 | Medium |
+| 34 | Switch on only the `extraction.llm_fields_enabled` fields that beat rules, and re-run `make eval` for the filter eval table | T22–T23 | Low |
+| 35 | Expand `eval/queries.yaml` by hand to 75 queries (20 dev, 55 test) and label pools | T24–T25 | Low |
+| 36 | Regrade a blind 10% sample after at least 10 days for self-agreement (linear-weighted kappa) | T24–T25 | Low |
+| 37 | Optionally tune `feedback.positive_weight` / `negative_weight` on dev only, then re-run `make eval` | T24–T25 | Low |
+| 38 | Write 40 scenarios + 10 injected postings in `eval/scenarios/` and 120 judge labels in `eval/labels/judge.jsonl` | T26–T28 | Low |
+| 39 | Run `make eval-llm` (extraction, agent, and judge) and record results | T26–T28 | Medium |
+| 40 | Run the 100k benchmark locally against Postgres | T29 | Low |
+| 41 | Optional: connect the MCP server with a read-only database role | T30 | Low |
+| 42 | Record the demo GIF on the live service | T31 | Low |
+| 43 | Fill the README from results files and pass the launch check | T31 | Low |
+
 ---
 
-## Phase 0 (T02): Database migrations, Docker clean-clone check, and GitHub CI
-
-Order: run step 1 locally after reviewing Phase 0, and check step 2 after the branch is pushed to GitHub.
+## Before deploying: checks and probes
 
 ### 1. Clean-clone local Docker database check (Phase 0 exit check)
+- **From:** T02 (Phase 0)
 - **What:** Verify `docker compose up -d db && make migrate test` against the `pgvector/pgvector:1.0.0-pg17` container (Docker is not available in the unattended build environment).
 - **Exact command:**
   ```sh
@@ -30,26 +75,23 @@ Order: run step 1 locally after reviewing Phase 0, and check step 2 after the br
 - **Rollback:** `docker compose down -v` removes the local container and volume.
 
 ### 2. Confirm the first CI run on GitHub is green (and check Action major versions)
+- **From:** T02 (Phase 0)
 - **What:** Confirm the first CI run on GitHub is green for `.github/workflows/ci.yml` (`uv sync --locked`, `make migrate`, `make check` against `pgvector/pgvector:1.0.0-pg17`), and confirm `actions/checkout@v4` and `astral-sh/setup-uv@v5` are the desired pinned major versions (Context7 was unavailable in the unattended run to check latest Action majors).
 - **Exact click-path:** Open the repository on GitHub -> **Actions** tab -> **CI** workflow -> inspect the latest run for `autopilot/build` (or PR) and confirm all steps pass green.
 - **Risk:** Low. If an Action major tag is deprecated or fails on `ubuntu-latest`, CI fails safely before any merge.
 - **Rollback:** Update the `uses:` major tag in `.github/workflows/ci.yml` or revert the commit on `autopilot/build`.
 
----
-
-## Phase 0 (T03): AI Studio limits and Phase 0 probe scripts
-
-Order: complete steps 1-4 locally with your own `GEMINI_API_KEY` and one public board token per ATS before merging Phase 0 into `main`.
-
-### 1. Record real AI Studio rate limits and read date in `config/limits.yaml`
-- **What:** Replace the unconfirmed placeholder limits (`rpm`, `rpd`, `input_tpm`) under `llm.models.gemini-3.5-flash-lite` in `config/limits.yaml` with the real values shown in your Google AI Studio project, and set `checked_on` to today's date (`YYYY-MM-DD`). Also add the chosen `llm.judge_model` (and its entry under `llm.models`) once step 2 confirms a reliable judge model.
+### 3. Record real AI Studio rate limits and read date in `config/limits.yaml`
+- **From:** T03 (Phase 0)
+- **What:** Replace the unconfirmed placeholder limits (`rpm`, `rpd`, `input_tpm`) under `llm.models.gemini-3.5-flash-lite` in `config/limits.yaml` with the real values shown in your Google AI Studio project, and set `checked_on` to today's date (`YYYY-MM-DD`). Also add the chosen `llm.judge_model` (and its entry under `llm.models`) once step 4 confirms a reliable judge model (and step 5 records it).
 - **Exact click-path / file:**
   1. Open **Google AI Studio** -> select your free-tier project (no billing account) -> **API keys / Rate limits** and read RPM, RPD, and input TPM for `gemini-3.5-flash-lite`.
-  2. Edit [config/limits.yaml](file:///Users/aravkapoor/job-match-engine-autopilot/config/limits.yaml) under `llm.models.gemini-3.5-flash-lite` (`rpm`, `rpd`, `input_tpm`, `checked_on`).
+  2. Edit [config/limits.yaml](../config/limits.yaml) under `llm.models.gemini-3.5-flash-lite` (`rpm`, `rpd`, `input_tpm`, `checked_on`).
 - **Risk:** Low. If limits are lower than the placeholders (`15` RPM / `500` RPD), running without updating them can hit 429 quota errors once LLM tasks start in Phase 5+.
 - **Rollback:** `git checkout -- config/limits.yaml`.
 
-### 2. Run the four Gemini / Judge probe scripts
+### 4. Run the four Gemini / Judge probe scripts
+- **From:** T03 (Phase 0)
 - **What:** Run probes 1-4 from `scripts/probes/` with `GEMINI_API_KEY` exported in your shell (free-tier project key). Note: `judge_json.py` requires either `llm.judge_model` set in `config/limits.yaml` (along with its `llm.models` entry) or `--model <candidate-judge-model>` on the command line (pass `--delay 4.5` if your RPM is ~15 so 20 calls stay under RPM).
 - **Exact commands:**
   ```sh
@@ -59,33 +101,42 @@ Order: complete steps 1-4 locally with your own `GEMINI_API_KEY` and one public 
   uv run python scripts/probes/tools_and_schema.py
   uv run python scripts/probes/judge_json.py --model <gemma-4-model-id> --delay 4.5
   ```
-- **Risk:** Minimal free-tier quota usage (1 request for `json_schema`, 1-2 for `tools_and_schema`, 2 for `function_calling`, 20 for `judge_json` — 24-25 requests total). No private or user data is sent.
+- **Risk:** Low: minimal free-tier quota usage (1 request for `json_schema`, 1-2 for `tools_and_schema`, 2 for `function_calling`, 20 for `judge_json` — 24-25 requests total). No private or user data is sent.
 - **Rollback:** No repository state is modified by running the probes; if `tools_and_schema` fails, keep Decision 3 (`final_answer` as a tool) unchanged. If the hosted judge fails 20/20 JSON, switch `judge_model` to a small local Ollama model and record why in `docs/DECISIONS.md`.
 
-### 3. Run the Ashby and Greenhouse board probes
+### 5. Configure a different-family `llm.judge_model` in `config/limits.yaml`
+- **From:** T26–T28 (Phase 7)
+- **Before:** Needs the result of the Phase 0 judge probe (step 4). Never commit third-party posting text or `eval/private/agent_cache/`.
+- **What:** Set `llm.judge_model` in [config/limits.yaml](../config/limits.yaml) (and add its `llm.models.<judge_model>` limits entry) to a model from a different family than `llm.default_model` (e.g. Gemma 4 or a local model, never another Gemini model — `eval/judge.py` refuses same-family models).
+- **Exact file:** [config/limits.yaml](../config/limits.yaml) (`llm.judge_model` and `llm.models`).
+- **Risk:** Low. If the hosted different-family judge fails JSON reliability in Phase 0 probe 4, use a local model and document it in `docs/DECISIONS.md`.
+- **Rollback:** `git checkout -- config/limits.yaml`.
+
+### 6. Run the Ashby and Greenhouse board probes
+- **From:** T03 (Phase 0)
 - **What:** Run probes 5-6 against one public board token each from companies you plan to list in `config/boards.yaml`. The scripts print only field names and counts, never posting text.
 - **Exact commands:**
   ```sh
   uv run python scripts/probes/ashby_id.py <ashby-board-token>
   uv run python scripts/probes/greenhouse_first_published.py <greenhouse-board-token>
   ```
-- **Risk:** Sends 1 polite `GET` request per script to public ATS endpoints with `User-Agent` pointing to the repo URL.
+- **Risk:** Low. Sends 1 polite `GET` request per script to public ATS endpoints with `User-Agent` pointing to the repo URL.
 - **Rollback:** Read-only requests; no local state changed.
 
-### 4. Paste probe results into `docs/DECISIONS.md`
-- **What:** Each probe prints a summary line followed by a formatted Markdown table row (`| <Probe> | <Result> | <YYYY-MM-DD> |`). Paste each printed row into the `## Phase 0 probe results` table in [docs/DECISIONS.md](file:///Users/aravkapoor/job-match-engine-autopilot/docs/DECISIONS.md) (replacing the corresponding `TBD` row), and update Decision 1 / Decision 3 / `config/limits.yaml` if a probe changes them.
-- **Exact location:** [docs/DECISIONS.md](file:///Users/aravkapoor/job-match-engine-autopilot/docs/DECISIONS.md) under `## Phase 0 probe results`.
+### 7. Paste probe results into `docs/DECISIONS.md`
+- **From:** T03 (Phase 0)
+- **What:** Each probe prints a summary line followed by a formatted Markdown table row (`| <Probe> | <Result> | <YYYY-MM-DD> |`). Paste each printed row into the `## Phase 0 probe results` table in [docs/DECISIONS.md](../docs/DECISIONS.md) (replacing the corresponding `TBD` row), and update Decision 1 / Decision 3 / `config/limits.yaml` if a probe changes them.
+- **Exact location:** [docs/DECISIONS.md](../docs/DECISIONS.md) under `## Phase 0 probe results`.
 - **Risk:** Low (documentation-only update).
 - **Rollback:** `git checkout -- docs/DECISIONS.md`.
 
 ---
 
-## Phase 1 (T11): Real board list, `boards check`, first ingest, eyeball check, and 50-pair dedup check
+## Real postings
 
-Order: complete steps 1–6 locally against your Postgres database after Phase 0 is complete and before freezing any eval corpus. Note: `config/boards.yaml` and `eval/labels/dedup_pairs.csv` contain your curated board list / hand labels (keep `config/boards.yaml` untracked or verify `.gitignore`; never commit posting text).
-
-### 1. Fill `config/boards.yaml` (150–300 boards, India hirers marked)
-- **What:** Copy [config/boards.example.yaml](file:///Users/aravkapoor/job-match-engine-autopilot/config/boards.example.yaml) to `config/boards.yaml` and populate it by hand from career pages you would actually apply to (targeting at least 100–300 boards and ~15k–30k active postings across `greenhouse`, `ashby`, and `lever`, marking `hires_in_india: true` where applicable). Remove or comment out the `hn:` section until Phase 5 (T22 adds the Hacker News adapter; until then `boards check` reports `hn` as `ERROR` with `No adapter registered for source 'hn'`). Also fill `config/fx.yaml` if you want non-INR salaries converted during extraction.
+### 8. Fill `config/boards.yaml` (150–300 boards, India hirers marked)
+- **From:** T11 (Phase 1)
+- **What:** Copy [config/boards.example.yaml](../config/boards.example.yaml) to `config/boards.yaml` and populate it by hand from career pages you would actually apply to (targeting at least 100–300 boards and ~15k–30k active postings across `greenhouse`, `ashby`, and `lever`, marking `hires_in_india: true` where applicable). Remove or comment out the `hn:` section until Phase 5 (T22 adds the Hacker News adapter; until then `boards check` reports `hn` as `ERROR` with `No adapter registered for source 'hn'`). Also fill `config/fx.yaml` if you want non-INR salaries converted during extraction.
 - **Exact commands / file:**
   ```sh
   cp config/boards.example.yaml config/boards.yaml
@@ -94,16 +145,18 @@ Order: complete steps 1–6 locally against your Postgres database after Phase 0
 - **Risk:** Low. `config/boards.yaml` stays local (never enumerate tokens automatically per `docs/SOURCES.md`).
 - **Rollback:** `rm -f config/boards.yaml` (or edit out offending board entries).
 
-### 2. Run `jobmatch boards check` to validate every token
+### 9. Run `jobmatch boards check` to validate every token
+- **From:** T11 (Phase 1)
 - **What:** Probe every enabled board in `config/boards.yaml` once (respecting the 1 s per-host delay and 120 s Ashby timeout) and verify there are no dead tokens (`404`/`410`) or unexpected payload errors before ingesting.
 - **Exact command:**
   ```sh
   uv run jobmatch boards check
   ```
-- **Risk:** Sends 1 polite `GET` request per board (plus pagination for Lever) with `User-Agent` pointing to the repo URL. Exits non-zero if any board is `dead` or `error`; remove or fix dead tokens in `config/boards.yaml` and re-run until `dead=0 error=0`.
+- **Risk:** Low. Sends 1 polite `GET` request per board (plus pagination for Lever) with `User-Agent` pointing to the repo URL. Exits non-zero if any board is `dead` or `error`; remove or fix dead tokens in `config/boards.yaml` and re-run until `dead=0 error=0`.
 - **Rollback:** Edit or remove failing tokens in `config/boards.yaml`.
 
-### 3. Download ONNX embedding model files (if not already present) and run the first real ingest
+### 10. Download ONNX embedding model files (if not already present) and run the first real ingest
+- **From:** T11 (Phase 1)
 - **What:** Ensure `models/bge-small-en-v1.5/` has the SHA-verified ONNX model, ensure `DATABASE_URL` points to your running local Postgres (`make up && make migrate`), run the first real ingest (`make ingest`), and run the worker to drain the queued `extract`, `embed`, and `dedup` jobs.
 - **Exact commands:**
   ```sh
@@ -112,10 +165,11 @@ Order: complete steps 1–6 locally against your Postgres database after Phase 0
   # Drain extract -> embed -> dedup jobs in a worker process (stop with Ctrl-C / SIGTERM once idle)
   uv run python -m jobmatch.worker
   ```
-- **Risk:** Fetches every board once (~150–300 polite HTTP requests spaced by 1 s per host) and inserts postings into your local database. Verify counts reach at least 15k active postings from 100+ boards, and run `make ingest` a second time to confirm `inserted=0 changed=0 expired=0 queued=0`.
+- **Risk:** Low. Fetches every board once (~150–300 polite HTTP requests spaced by 1 s per host) and inserts postings into your local database. Verify counts reach at least 15k active postings from 100+ boards, and run `make ingest` a second time to confirm `inserted=0 changed=0 expired=0 queued=0`.
 - **Rollback:** Truncate/reset local dev tables (`TRUNCATE sources, source_runs, postings, posting_extractions, posting_embeddings, lexeme_df, jobs RESTART IDENTITY CASCADE;`) or `docker compose down -v`.
 
-### 4. Eyeball check 10 random postings per source against their live web pages
+### 11. Eyeball check 10 random postings per source against their live web pages
+- **From:** T11 (Phase 1)
 - **What:** Sample 10 random active postings from each ingested source (`greenhouse`, `ashby`, `lever`) in Postgres, open each posting's `url` in a browser, and verify by eye that `title`, `company`, `location_raw`, `posted_at`, redacted `description`, `apply_url`, and extracted filter columns (`remote_type`, `countries`, `cities`, `eligible_countries`, `salary_min_inr`/`salary_max_inr`, `skills`) match the live web page without garbled HTML, leaked emails/phones, or systematic extraction errors.
 - **Exact SQL query to sample 10 IDs and URLs per source:**
   ```sh
@@ -131,27 +185,27 @@ Order: complete steps 1–6 locally against your Postgres database after Phase 0
     ORDER BY kind, id;
   "
   ```
-- **Risk:** Read-only inspection; catches adapter mapping or rules-extraction bugs before search and eval freeze.
+- **Risk:** Low. Read-only inspection; catches adapter mapping or rules-extraction bugs before search and eval freeze.
 - **Rollback:** N/A (read-only). If an adapter bug is found, fix the adapter, update affected postings, and re-run.
 
-### 5. Hand-check 50 candidate duplicate pairs and measure dedup precision
-- **What:** Export a deterministic sample of 50 candidate duplicate pairs outside `eval/labels/`, inspect the two URLs/titles/locations by hand, record `posting_id_a,posting_id_b,is_duplicate` (IDs and labels only — never posting text) into [eval/labels/dedup_pairs.csv](file:///Users/aravkapoor/job-match-engine-autopilot/eval/labels/dedup_pairs.csv), and measure precision.
+### 12. Hand-check 50 candidate duplicate pairs and measure dedup precision
+- **From:** T11 (Phase 1)
+- **What:** Export a deterministic sample of 50 candidate duplicate pairs outside `eval/labels/`, inspect the two URLs/titles/locations by hand, record `posting_id_a,posting_id_b,is_duplicate` (IDs and labels only — never posting text) into [eval/labels/dedup_pairs.csv](../eval/labels/dedup_pairs.csv), and measure precision.
 - **Exact commands:**
   ```sh
   uv run jobmatch dedup pairs --sample 50 --out /tmp/dedup_pairs_to_check.csv
   # Inspect /tmp/dedup_pairs_to_check.csv and copy only (posting_id_a, posting_id_b, is_duplicate) to eval/labels/dedup_pairs.csv
   uv run jobmatch dedup precision
   ```
-- **Risk:** Low. If precision is too low, raise `dedup.embedding_threshold` (`0.9`) or `dedup.minhash_threshold` (`0.8`) in [config/limits.yaml](file:///Users/aravkapoor/job-match-engine-autopilot/config/limits.yaml) and record the change in [docs/DECISIONS.md](file:///Users/aravkapoor/job-match-engine-autopilot/docs/DECISIONS.md).
+- **Risk:** Low. If precision is too low, raise `dedup.embedding_threshold` (`0.9`) or `dedup.minhash_threshold` (`0.8`) in [config/limits.yaml](../config/limits.yaml) and record the change in [docs/DECISIONS.md](../docs/DECISIONS.md).
 - **Rollback:** `rm -f eval/labels/dedup_pairs.csv` or revert threshold changes in `config/limits.yaml`.
 
 ---
 
-## Phase 2 (T15): Multi-arch image build, Oracle VM provisioning, DNS/HTTPS, first deploy, daily schedule, uptime check, and backup/restore
+## Deploy and run it
 
-Order: complete steps 1–6 in order once Phase 1 ingestion is verified locally. If Oracle Always Free A1 capacity is unavailable in your home region after 3 days of trying, use the Render free web service + Neon Free fallback documented in [docs/DEPLOY.md](file:///Users/aravkapoor/job-match-engine-autopilot/docs/DEPLOY.md) (with int8 ONNX weights).
-
-### 1. Multi-arch container image build (`linux/amd64` and `linux/arm64`)
+### 13. Multi-arch container image build (`linux/amd64` and `linux/arm64`)
+- **From:** T15 (Phase 2)
 - **What:** Verify `Dockerfile` builds cleanly for both `linux/amd64` and `linux/arm64` (fetching SHA-256 pinned `bge-small-en-v1.5` weights with `onnxruntime`, zero PyTorch, and non-root `jobmatch` user) and runs `docker compose` locally.
 - **Exact commands:**
   ```sh
@@ -168,8 +222,10 @@ Order: complete steps 1–6 in order once Phase 1 ingestion is verified locally.
 - **Risk:** Medium. First build downloads Debian slim layers, Python wheels from `uv.lock`, and ~130 MB of ONNX weights from Hugging Face. Ensure `.env` exists locally (copied from `.env.example`) before running `docker compose`.
 - **Rollback:** `docker compose down` stops local containers; `docker buildx rm jobmatch-builder` removes the builder instance.
 
-### 2. Provision Oracle Cloud Always Free Ampere A1 VM, firewalls (both places), DNS, and HTTPS prerequisites
-- **What:** Provision the Oracle Cloud Always Free VM per [docs/DEPLOY.md](file:///Users/aravkapoor/job-match-engine-autopilot/docs/DEPLOY.md), configure firewalls in **both** the Oracle VCN Security List and the VM OS firewall, harden SSH, configure Docker log rotation, and point DNS at the VM before starting Caddy.
+### 14. Provision Oracle Cloud Always Free Ampere A1 VM, firewalls (both places), DNS, and HTTPS prerequisites
+- **From:** T15 (Phase 2)
+- **Before:** If Oracle Always Free A1 capacity is unavailable in your home region after 3 days of trying, use the Render free web service + Neon Free fallback in [docs/DEPLOY.md](../docs/DEPLOY.md) (with int8 ONNX weights).
+- **What:** Provision the Oracle Cloud Always Free VM per [docs/DEPLOY.md](../docs/DEPLOY.md), configure firewalls in **both** the Oracle VCN Security List and the VM OS firewall, harden SSH, configure Docker log rotation, and point DNS at the VM before starting Caddy.
 - **Exact click-path and commands:**
   1. **Home region & tenancy limit (Oracle Cloud Console):** Pick your home region carefully (immutable after creation). Create **one** Ampere A1 (`VM.Standard.A1.Flex`, `linux/arm64`) instance with **exactly 2 OCPU and 12 GB RAM** (the total Always Free A1 cap since June 2026; never exceed 2 OCPU / 12 GB even during free trial, or all A1 instances are disabled and deleted after 30 days). Use key-only SSH (`~/.ssh/id_ed25519.pub`).
   2. **Oracle Cloud firewall (VCN -> Security List / NSG):** Add ingress rules only for TCP `80` (`0.0.0.0/0`), TCP `443` (`0.0.0.0/0`), and TCP `22` (restricted to your own IP CIDR where possible). Never open port `5432`.
@@ -204,7 +260,8 @@ Order: complete steps 1–6 in order once Phase 1 ingestion is verified locally.
 - **Risk:** High if misconfigured: exceeding 2 OCPU / 12 GB triggers tenancy-wide A1 termination; opening `5432` or password SSH exposes the host; missing either firewall layer blocks Let's Encrypt HTTP-01/TLS-ALPN-01 challenges on ports `80`/`443`.
 - **Rollback:** Terminate the VM / delete the DNS `A` record / remove ingress rules in Oracle Cloud Console if provisioning fails.
 
-### 3. First deploy with HTTPS (`Caddyfile` + `docker-compose.yml` `--profile prod`)
+### 15. First deploy with HTTPS (`Caddyfile` + `docker-compose.yml` `--profile prod`)
+- **From:** T15 (Phase 2)
 - **What:** Clone the repo on the VM, supply `.env` and `config/boards.yaml` (and `config/fx.yaml`), migrate Postgres, start `db`, `api`, `worker`, and `caddy` (`--profile prod`) for automatic HTTPS, and capture real-data query plans on the live corpus once ingested.
 - **Exact commands (on the VM):**
   ```sh
@@ -237,8 +294,23 @@ Order: complete steps 1–6 in order once Phase 1 ingestion is verified locally.
 - **Risk:** Medium. If `JOBMATCH_HOSTNAME` DNS has not propagated yet, Caddy's ACME certificate issuance fails and rate-limits after repeated retries; test `dig +short` first. Never commit `.env` or `config/boards.yaml`.
 - **Rollback:** `docker compose --profile prod down` stops all containers cleanly while preserving `pgdata` and `caddy_data` volumes; revert to a previous git commit and re-run `docker compose --profile prod up -d --build` if an image change breaks.
 
-### 4. Verify the daily schedule (`worker`) and three consecutive daily runs
-- **What:** Confirm the `worker` container stays up, triggers `ingest.daily_cron_utc` (`17 1 * * *` UTC in [config/limits.yaml](file:///Users/aravkapoor/job-match-engine-autopilot/config/limits.yaml)), drains `extract` -> `embed` -> `dedup` jobs, and succeeds for **three consecutive daily runs** (PRD.md Phase 2 exit check). Also keep an eye on Oracle's 7-day <20% utilization idle reclamation rule ([docs/DEPLOY.md](file:///Users/aravkapoor/job-match-engine-autopilot/docs/DEPLOY.md)).
+### 16. Rebuild and redeploy with the reranker, then confirm search is not degraded
+- **From:** T19 (Phase 4)
+- **Before:** The first deploy (step 15) already builds an image with both models: `jobmatch models fetch` in the `Dockerfile` downloads the pinned cross-encoder (`cross-encoder/ms-marco-MiniLM-L6-v2` at revision `233902d25c44`, about 91 MB) next to the embedder. This step confirms it; repeat it after any model change.
+- **What:** Hybrid search now reranks the top `retrieval.rerank_depth` (40) candidates with a `retrieval.rerank_timeout_ms` (2500 ms) budget. If the model files are missing or wrong, search still works and reports `degraded: ["rerank_unavailable"]`; over budget it reports `["rerank_timeout"]`.
+- **Exact commands (on the VM, in the repo):**
+  ```sh
+  git pull
+  docker compose --profile prod up -d --build
+  # Search as a signed-in user (key from the sign-up page) and check the degraded list is empty:
+  curl -fsS -X POST "https://<your-domain>/v1/search" -H "Authorization: Bearer <your-api-key>" -H "Content-Type: application/json" -d '{"query": "python backend engineer"}' | python3 -c 'import json,sys; print(json.load(sys.stdin).get("degraded"))'
+  ```
+- **Risk:** Low. Expect `[]`. `["rerank_unavailable"]` means the image has no model files (rebuild); frequent `["rerank_timeout"]` means the VM is too slow at depth 40 (step 26).
+- **Rollback:** Set `retrieval.rerank_depth` lower in `config/limits.yaml` (mounted read-only into the containers) and `docker compose --profile prod restart api`, or redeploy the previous commit.
+
+### 17. Verify the daily schedule (`worker`) and three consecutive daily runs
+- **From:** T15 (Phase 2)
+- **What:** Confirm the `worker` container stays up, triggers `ingest.daily_cron_utc` (`17 1 * * *` UTC in [config/limits.yaml](../config/limits.yaml)), drains `extract` -> `embed` -> `dedup` jobs, and succeeds for **three consecutive daily runs** (PRD.md Phase 2 exit check). Also keep an eye on Oracle's 7-day <20% utilization idle reclamation rule ([docs/DEPLOY.md](../docs/DEPLOY.md)).
 - **Exact commands:**
   ```sh
   # On the VM: inspect worker logs and recent runs
@@ -251,19 +323,21 @@ Order: complete steps 1–6 in order once Phase 1 ingestion is verified locally.
 - **Risk:** Low. `/readyz` only catches a total stop: it flips to `503` when no board at all has had a successful run within `readyz_max_ingest_age_hours` (`48.0` h), for example when `worker` is down. It takes the latest successful run across every source, so one working board keeps it at `200`. A single broken token in `boards.yaml` never shows on `/readyz`; spot failing boards in `/admin/runs` each day.
 - **Rollback:** Fix `config/boards.yaml` and run `curl -X POST -H "X-Admin-Key: <admin-key>" "https://<your-domain>/admin/ingest"` (or `docker compose --profile prod restart worker`).
 
-### 5. External uptime check on `/readyz`
+### 18. External uptime check on `/readyz`
+- **From:** T15 (Phase 2)
 - **What:** Configure an external uptime monitor (e.g., UptimeRobot / Better Stack / Healthchecks.io free tier) to probe `GET https://<your-domain>/readyz` every 5 minutes and alert when status != `200` (which checks DB reachability, ONNX embedder integrity, and ingest freshness `<= 48h`).
 - **Exact click-path:** In your uptime monitor dashboard -> **Add Monitor** -> HTTP(S) `GET https://<your-domain>/readyz` -> interval `5 min` -> alert on HTTP status `!= 200` (or JSON `"ready":false`).
 - **Risk:** Low. Remember `/readyz` returns `200` when `never_run` (`source_runs` empty) so initial deploy passes, then enforces `<= 48h` age after the first run.
 - **Rollback:** Pause or delete the monitor in the uptime service UI.
 
-### 6. Off-machine encrypted backup target, nightly schedule, and first restore drill
+### 19. Off-machine encrypted backup target, nightly schedule, and first restore drill
+- **From:** T15 (Phase 2)
 - **What:** Provision S3-compatible off-machine object storage (e.g., Cloudflare R2 free tier, Backblaze B2, or OCI Object Storage S3-compatible bucket — never GitHub, since backups can contain user keys/profiles), set `BACKUP_STORAGE_URI`, `BACKUP_ENCRYPTION_KEY`, and S3 credentials on the VM, schedule nightly `scripts/backup.sh`, and run a **first restore drill** with `scripts/restore.sh` into a throwaway Postgres database/container.
 - **Exact commands (on the VM):**
   Run every command in this step in a root shell, because `/root/.jobmatch-backup.env` is readable only by root (as the `ubuntu` user, `. /root/...` is denied):
   ```sh
   sudo -i
-  cd /home/ubuntu/job-match-engine   # wherever you cloned the repo in step 3
+  cd /home/ubuntu/job-match-engine   # wherever you cloned the repo in step 15
   # 1. Install awscli + postgresql-client-17 on the VM (matching pgvector/pgvector:1.0.0-pg17;
   #    add the PostgreSQL PGDG apt repo on Ubuntu/Debian if postgresql-client-17 is not in the default repo)
   # 2. Add backup environment variables to /root/.jobmatch-backup.env (chmod 600):
@@ -296,20 +370,45 @@ Order: complete steps 1–6 in order once Phase 1 ingestion is verified locally.
   ```
 - **Risk:** High if the encryption key is lost or `pg_dump` major version does not match Postgres 17: an untested backup is not a backup, and losing `BACKUP_ENCRYPTION_KEY` makes every archive unrecoverable. Store `BACKUP_ENCRYPTION_KEY` in a password manager off the VM.
 - **Rollback:** `docker rm -f jm-restore-drill` cleans up the drill container; remove the cron line and delete test objects from the bucket if aborting.
+- **Runbook:** [docs/RESTORE.md](../docs/RESTORE.md) is the full drill: steps, what to time, what success looks like, and where to record the result (`bench/results/restore-<date>.md`). Repeat it before launch (PRD Phase 8) and every three months.
+
+### 20. Check the operator views on the server (`/status`, `/metrics`)
+- **From:** T30 (Phase 8)
+- **What:** Open `/status` and `/metrics` on the live service with the admin key and confirm the four groups: ingestion per source with the age of the last success, latency per search stage, error rate, and LLM use today against budget. Optionally scrape `/metrics` with Prometheus. See [docs/MCP.md](../docs/MCP.md).
+- **Exact commands:**
+  ```sh
+  # The key goes in a header, never in a URL:
+  curl -fsS -H "X-Admin-Key: <admin-key>" "https://<your-domain>/metrics" | grep -v '^#' | head -40
+  curl -fsS -H "X-Admin-Key: <admin-key>" "https://<your-domain>/status" -o /tmp/status.html && open /tmp/status.html
+  ```
+  For a Prometheus server, `authorization` sends the key as a Bearer token, which `/metrics` accepts:
+  ```yaml
+  scrape_configs:
+    - job_name: jobmatch
+      scheme: https
+      metrics_path: /metrics
+      authorization:
+        credentials_file: /etc/prometheus/jobmatch_admin_key
+      static_configs:
+        - targets: ["<your-domain>"]
+  ```
+- **Risk:** Low. Read-only. The HTTP request counts are per API process and start again at 0 on a restart; the other numbers come from Postgres. Do not share a screenshot of `/status` that shows the key in a browser extension.
+- **Rollback:** Nothing changes on the server. Remove the scrape job if you added one.
 
 ---
 
-## Phase 3 (T16): Eval v0 queries, frozen corpus snapshot, and blind pooling
+## Retrieval eval
 
-Order: follow `docs/EVAL.md` strictly (1. write queries -> 2. freeze snapshot -> 3. build pools -> 4. label blind). Never look at search results before writing `eval/queries.yaml`.
-
-### 1. Write `eval/queries.yaml` by hand (20 dev, 20 test)
-- **What:** Copy [eval/queries.example.yaml](file:///Users/aravkapoor/job-match-engine-autopilot/eval/queries.example.yaml) as a template and write your 40 v0 queries (about half synthetic `persona`, a third `adhoc`, the rest `hard` traps) into `eval/queries.yaml` before inspecting any search output. Never use real resumes.
+### 21. Write `eval/queries.yaml` by hand (20 dev, 20 test)
+- **From:** T16 (Phase 3)
+- **Before:** Follow `docs/EVAL.md` strictly: write queries (this step), freeze the snapshot, build pools, label blind. Never look at search results before writing `eval/queries.yaml`.
+- **What:** Copy [eval/queries.example.yaml](../eval/queries.example.yaml) as a template and write your 40 v0 queries (about half synthetic `persona`, a third `adhoc`, the rest `hard` traps) into `eval/queries.yaml` before inspecting any search output. Never use real resumes.
 - **Exact file:** `eval/queries.yaml` (committed to the repo once written).
 - **Risk:** Low. Writing queries after seeing results introduces pooling/selection bias (`docs/EVAL.md`).
 - **Rollback:** Edit or `git checkout -- eval/queries.yaml` before freezing/pooling.
 
-### 2. Freeze the live corpus with `jobmatch eval snapshot` and upload to the private corpus repo
+### 22. Freeze the live corpus with `jobmatch eval snapshot` and upload to the private corpus repo
+- **From:** T16 (Phase 3)
 - **What:** Once ingestion has reached target scale (15k–30k postings) and `eval/queries.yaml` is written, export all active canonical postings to `eval/private/corpus.parquet` and `eval/snapshot_manifest.json`, then upload `eval/private/corpus.parquet` as a release asset in your private corpus repository (`EVAL_DATA_TOKEN` for CI) and commit only `eval/snapshot_manifest.json`.
 - **Exact commands:**
   ```sh
@@ -320,7 +419,8 @@ Order: follow `docs/EVAL.md` strictly (1. write queries -> 2. freeze snapshot ->
 - **Risk:** Medium if `eval/private/` were ever force-added (`git ls-files` and `verify.sh` block `.parquet` and `eval/private/`).
 - **Rollback:** Delete `eval/private/corpus.parquet` and `git checkout -- eval/snapshot_manifest.json`.
 
-### 3. Build the blind labelling pool with `jobmatch eval pool`
+### 23. Build the blind labelling pool with `jobmatch eval pool`
+- **From:** T16 (Phase 3)
 - **What:** Build `eval/private/pool.jsonl` from the frozen snapshot inside an isolated temporary Postgres database (`DATABASE_URL` is used only as the server host to create/drop `jm_eval_*`; the live database is never read).
 - **Exact command:**
   ```sh
@@ -329,7 +429,9 @@ Order: follow `docs/EVAL.md` strictly (1. write queries -> 2. freeze snapshot ->
 - **Risk:** Low. Creates and drops a temporary database `jm_eval_*`; fails safely if `eval/queries.yaml` is missing or the Parquet SHA-256 differs from `eval/snapshot_manifest.json`.
 - **Rollback:** `rm -f eval/private/pool.jsonl`.
 
-### 4. Label blind pairs and run the 10-day blind 10% regrade (T17)
+### 24. Label blind pairs, round 1 (T17)
+- **From:** T16 (Phase 3)
+- **Before:** This step is round 1. The blind 10% regrade (round 2) is step 36, at least 10 days later.
 - **What:** Run the Streamlit labelling app locally on `localhost:8501` (with `.streamlit/config.toml` and explicit `--server.address localhost --browser.gatherUsageStats false` so it never binds all interfaces or sends usage stats) against your frozen snapshot and blind pool to grade pairs (keys `0`–`3`) into `eval/qrels.csv`, then after at least 10 days switch to Regrade mode (`--mode regrade`) to blindly regrade a fixed random 10% as round 2 (`docs/LABELLING.md`).
 - **Exact commands:**
   ```sh
@@ -345,7 +447,8 @@ Order: follow `docs/EVAL.md` strictly (1. write queries -> 2. freeze snapshot ->
 - **Risk:** Low. Appends rows to `eval/qrels.csv`, session metadata to `eval/private/label_sessions.jsonl`, and the fixed round-2 sample manifest to `eval/private/regrade_sample.json`; resumes both interrupted round-1 queries and round-2 regrades automatically.
 - **Rollback:** Back up `eval/qrels.csv` first (`cp eval/qrels.csv /tmp/qrels.csv.bak`), then inspect and delete only the bad rows from `eval/qrels.csv` (never run `git checkout -- eval/qrels.csv`, which discards all uncommitted labels and fails when untracked). Delete `eval/private/regrade_sample.json` only if intentionally resetting an unstarted round-2 sample.
 
-### 5. Run `make eval` (dev split) and milestone `make eval-test` (T18)
+### 25. Run `make eval` (dev split) and milestone `make eval-test` (T18)
+- **From:** T16 (Phase 3)
 - **What:** After round-1 labelling (and checking `uv run jobmatch eval unjudged --min-judged 0.95` on dev), run `make eval` to generate the v0 dev ablation table and `eval/results/retrieval_dev.json`, then run the v0 milestone `make eval-test REASON="Phase 3 v0 milestone"` once to record `eval/results/retrieval_test.json` and append one entry (`date`, `commit`, `reason`) to `eval/results/test_runs.jsonl`.
 - **Exact commands:**
   ```sh
@@ -361,23 +464,8 @@ Order: follow `docs/EVAL.md` strictly (1. write queries -> 2. freeze snapshot ->
 - **Risk:** Low for `make eval` (dev split only, no network, no LLM). Running `make eval-test` spends a milestone test-split check and appends a permanent audit line to `eval/results/test_runs.jsonl` (only run after round-1 labelling is complete).
 - **Rollback:** `rm -f eval/results/retrieval_dev.json eval/results/retrieval_test.json` (or `git checkout -- eval/results/`). Never erase prior entries from `eval/results/test_runs.jsonl` once committed.
 
-## Phase 4 (T19): Reranker model on the server, real-host rerank depth sweep, real-corpus HNSW recall sweep
-
-Order: after Phase 2's first deploy and Phase 3's frozen corpus. `jobmatch models fetch` now downloads the pinned cross-encoder (`cross-encoder/ms-marco-MiniLM-L6-v2` at revision `233902d25c44`, about 91 MB) next to the embedder, and the `Dockerfile` build stage already runs that command, so a rebuilt image carries both models.
-
-### 1. Rebuild and redeploy with the reranker, then confirm search is not degraded
-- **What:** Hybrid search now reranks the top `retrieval.rerank_depth` (40) candidates with a `retrieval.rerank_timeout_ms` (2500 ms) budget. If the model files are missing or wrong, search still works and reports `degraded: ["rerank_unavailable"]`; over budget it reports `["rerank_timeout"]`.
-- **Exact commands (on the VM, in the repo):**
-  ```sh
-  git pull
-  docker compose --profile prod up -d --build
-  # Search as a signed-in user (key from the sign-up page) and check the degraded list is empty:
-  curl -fsS -X POST "https://<your-domain>/v1/search" -H "Authorization: Bearer <your-api-key>" -H "Content-Type: application/json" -d '{"query": "python backend engineer"}' | python3 -c 'import json,sys; print(json.load(sys.stdin).get("degraded"))'
-  ```
-- **Risk:** Low. Expect `[]`. `["rerank_unavailable"]` means the image has no model files (rebuild); frequent `["rerank_timeout"]` means the VM is too slow at depth 40 (step 2).
-- **Rollback:** Set `retrieval.rerank_depth` lower in `config/limits.yaml` (mounted read-only into the containers) and `docker compose --profile prod restart api`, or redeploy the previous commit.
-
-### 2. Rerank depth sweep on the real host (PRD Phase 4: "Does reranking 40 candidates meet the latency target on 2 ARM cores?")
+### 26. Rerank depth sweep on the real host (PRD Phase 4: "Does reranking 40 candidates meet the latency target on 2 ARM cores?")
+- **From:** T19 (Phase 4)
 - **What:** Run `bench/rerank_sweep.py` on the VM against the live database (it only reads) to get rerank and total latency at depths 10, 20 and 40 on the deployment hardware. The committed `bench/results/rerank_sweep-2026-12-20.*` is a local Mac on made-up data and says so; it is not the answer to the PRD question.
 - **Exact commands (on the VM, in the repo):**
   ```sh
@@ -388,7 +476,8 @@ Order: after Phase 2's first deploy and Phase 3's frozen corpus. `jobmatch model
 - **Risk:** Low: read-only queries, about 3 x 20 x 3 searches. Run it outside the 01:17 UTC ingest. If depth 40 total p95 is over the 2.5 s target (PRD), lower `retrieval.rerank_depth` to 20 and record the choice in `docs/DECISIONS.md`.
 - **Rollback:** Delete the result files; nothing else changes.
 
-### 3. HNSW recall sweep on the real corpus
+### 27. HNSW recall sweep on the real corpus
+- **From:** T19 (Phase 4)
 - **What:** Run `bench/hnsw_recall.py` against the live database (it only reads, apart from `ANALYZE` on `postings` and `posting_embeddings`) for recall@100 of HNSW against exact search at `ef_search` 40, 100 and 200, with and without a filter near 25% of rows. On the made-up 1,376-row corpus `ef_search=100` gave mean recall 0.951 (minimum 0.74 for one query); `docs/DECISIONS.md` #6 says to revisit pgvector settings if recall is under 0.95.
 - **Exact commands (on the VM, in the repo):**
   ```sh
@@ -399,13 +488,9 @@ Order: after Phase 2's first deploy and Phase 3's frozen corpus. `jobmatch model
 - **Risk:** Low: about 20 x 2 exact scans plus 120 HNSW queries, and an `ANALYZE` (routine statistics refresh). If mean recall at `ef_search=100` is under 0.95, raise `retrieval.ef_search` (and check latency) or rebuild the index with higher `ef_construction`, and record the choice in `docs/DECISIONS.md`.
 - **Rollback:** Delete the result files; nothing else changes.
 
----
-
-## Phase 4 (T20): Private corpus release, `EVAL_DATA_TOKEN` secret, baseline commit, and broken-PR link
-
-Order: complete steps 1–4 in order after Phase 3 (`eval/queries.yaml`, `eval/snapshot_manifest.json`, `eval/qrels.csv`, and `eval/private/corpus.parquet`) and Phase 4 T19 (`rerank_depth` confirmed on the real host).
-
-### 1. Create the private corpus repository and upload `corpus.parquet` as a release asset
+### 28. Create the private corpus repository and upload `corpus.parquet` as a release asset
+- **From:** T20 (Phase 4)
+- **Before:** Needs `eval/queries.yaml`, `eval/snapshot_manifest.json`, `eval/qrels.csv` and `eval/private/corpus.parquet` (steps 21 to 24), and `rerank_depth` confirmed on the real host (step 26).
 - **What:** Create a **private** GitHub repository (defaults in `.github/workflows/ci.yml` to `aravkp/job-match-engine-eval-data`; override with repository variable `EVAL_CORPUS_REPO` if named differently) and upload `eval/private/corpus.parquet` (never commit it to the public repo) as a release asset named `corpus.parquet`.
 - **Exact commands / click-path:**
   ```sh
@@ -421,7 +506,8 @@ Order: complete steps 1–4 in order after Phase 3 (`eval/queries.yaml`, `eval/s
 - **Risk:** High if uploaded to a public repo (third-party posting text must remain private). Verify `gh repo view aravkp/job-match-engine-eval-data --json isPrivate` returns `true` before uploading.
 - **Rollback:** `gh release delete v0-corpus --repo aravkp/job-match-engine-eval-data --yes` (or delete the private repo).
 
-### 2. Add the `EVAL_DATA_TOKEN` secret to the public repository
+### 29. Add the `EVAL_DATA_TOKEN` secret to the public repository
+- **From:** T20 (Phase 4)
 - **What:** Create a fine-grained GitHub personal access token scoped **read-only (`Contents: Read`)** to the private corpus repository (`aravkp/job-match-engine-eval-data` only), and store it as `EVAL_DATA_TOKEN` in the public repository's GitHub Actions secrets. Pull requests from forks never receive this secret and run only the synthetic smoke gate (`make eval-gate-smoke`).
 - **Exact click-path:**
   1. GitHub -> **Settings** (personal) -> **Developer settings** -> **Personal access tokens** -> **Fine-grained tokens** -> **Generate new token** -> Resource owner: your account -> Repository access: **Only select repositories** (`job-match-engine-eval-data`) -> Permissions: **Contents: Read-only**.
@@ -429,7 +515,8 @@ Order: complete steps 1–4 in order after Phase 3 (`eval/queries.yaml`, `eval/s
 - **Risk:** Low when scoped strictly to read-only Contents on the private corpus repo. Without `EVAL_DATA_TOKEN`, CI runs only the smoke gate and prints `"Full eval gate not checked: EVAL_DATA_TOKEN is not set"`.
 - **Rollback:** Delete `EVAL_DATA_TOKEN` from repository Actions secrets and revoke the fine-grained token.
 
-### 3. Write `eval/baseline.json` as its own commit with a reason
+### 30. Write `eval/baseline.json` as its own commit with a reason
+- **From:** T20 (Phase 4)
 - **What:** After `make eval` (dev split) succeeds with `judged@10 >= 0.95` for both `hybrid_cross_encoder` and `hybrid`, generate `eval/baseline.json` using `jobmatch eval baseline` and commit it in its own commit stating the reason (`docs/EVAL.md` / `CLAUDE.md` rule 6). Never run this against the test split.
 - **Exact commands:**
   ```sh
@@ -451,7 +538,8 @@ Order: complete steps 1–4 in order after Phase 3 (`eval/queries.yaml`, `eval/s
 - **Risk:** Low (`eval/baseline.json` stores only aggregate metrics, query IDs, and snapshot SHA-256). Until `eval/baseline.json` exists, the full CI gate prints `"not checked: no baseline yet, the author writes it"` and exits non-zero.
 - **Rollback:** `git revert <baseline-commit-sha>` (do not silently overwrite `eval/baseline.json` to make a failing PR pass; only update in a separate commit with a documented reason).
 
-### 4. Open a deliberately broken pull request, verify CI fails, and link it in `README.md`
+### 31. Open a deliberately broken pull request, verify CI fails, and link it in `README.md`
+- **From:** T20 (Phase 4)
 - **What:** Satisfy the Phase 4 exit check (`PRD.md`: "A deliberately broken ranking makes CI fail (link the failed run in the README)") by opening a temporary PR from a branch that intentionally breaks ranking, confirming the CI gate fails red, pasting the failed Actions run URL into `README.md`, and closing the PR without merging.
 - **Exact commands / click-path:**
   ```sh
@@ -464,7 +552,7 @@ Order: complete steps 1–4 in order after Phase 3 (`eval/queries.yaml`, `eval/s
     --body "Intentional regression check for Phase 4 exit check; do not merge."
   ```
   1. Wait for the **CI** workflow run on that PR to fail on `eval-gate-smoke` (and `full-gate` if `EVAL_DATA_TOKEN` is set).
-  2. Copy the failed workflow run URL (`https://github.com/aravkp/job-match-engine/actions/runs/<run-id>`) and replace `[Here is one that did](TBD)` in [README.md](file:///Users/aravkapoor/job-match-engine-autopilot/README.md) with that link on `main`.
+  2. Copy the failed workflow run URL (`https://github.com/aravkp/job-match-engine/actions/runs/<run-id>`) and replace `[Here is one that did](TBD)` in [README.md](../README.md) with that link on `main`.
   3. Close the test PR without merging and delete the remote/local branch:
      ```sh
      gh pr close test/deliberate-ci-gate-failure --delete-branch
@@ -475,11 +563,11 @@ Order: complete steps 1–4 in order after Phase 3 (`eval/queries.yaml`, `eval/s
 
 ---
 
-## Phase 5 (T22–T23): Extraction labelling, `make eval-llm`, enabling winning LLM fields, and real-corpus filter eval
+## LLM extraction
 
-Order: complete after Phase 1–3 (`config/fx.yaml`, `config/boards.yaml` with `hn`, frozen corpus snapshot `eval/private/corpus.parquet` + `eval/snapshot_manifest.json`) and after setting `GEMINI_API_KEY` locally. Never commit `eval/private/` or posting text.
-
-### 1. Hand-label 80–150 postings in extraction mode (`eval/labels/extraction.jsonl`)
+### 32. Hand-label 80–150 postings in extraction mode (`eval/labels/extraction.jsonl`)
+- **From:** T22–T23 (Phase 5)
+- **Before:** Needs `GEMINI_API_KEY` set locally. Never commit `eval/private/` or posting text.
 - **What:** Stratify a sample of 80–150 postings from the frozen corpus by source (giving extra weight to Hacker News `"Who is hiring"` comments per `docs/EVAL.md`), and label original posting text only via Streamlit extraction mode into `eval/labels/extraction.jsonl`.
 - **Exact commands:**
   ```sh
@@ -494,7 +582,8 @@ Order: complete after Phase 1–3 (`config/fx.yaml`, `config/boards.yaml` with `
 - **Risk:** Low (`eval/labels/extraction.jsonl` stores only structured ground-truth fields and `posting_id`/`content_hash`, no posting text).
 - **Rollback:** Restore or edit `eval/labels/extraction.jsonl` (or `git checkout -- eval/labels/extraction.jsonl` if committed).
 
-### 2. Fill `config/fx.yaml` and run `make eval-llm` (extraction eval: rules vs 1/req vs 8/req)
+### 33. Fill `config/fx.yaml` and run `make eval-llm` (extraction eval: rules vs 1/req vs 8/req)
+- **From:** T22–T23 (Phase 5)
 - **What:** Populate real static FX rates in `config/fx.yaml` (recording `as_of` and `source`), set `GEMINI_API_KEY` and `DATABASE_URL` in `.env`, run `make eval-llm` to run `gemini-3.5-flash-lite` at batch size 1 (`p1-batch1`) and batch size 8 (`p1`) with responses cached in Postgres `llm_cache`, and inspect `eval/results/extraction.json`. Subsequent cache-only re-runs work with `make eval-llm CACHE_ONLY=1` at 0 API requests.
 - **Exact commands:**
   ```sh
@@ -506,7 +595,8 @@ Order: complete after Phase 1–3 (`config/fx.yaml`, `config/boards.yaml` with `
 - **Risk:** Medium on free-tier RPD (up to ~150 + ~19 = ~169 requests if uncached on 150 postings; cached on `(model, prompt_version, schema, content_hash)` so re-runs cost 0).
 - **Rollback:** `rm -f eval/results/extraction.json` (or `git checkout -- eval/results/extraction.json`).
 
-### 3. Switch on only the `extraction.llm_fields_enabled` fields that beat rules, and re-run `make eval` for the filter eval table
+### 34. Switch on only the `extraction.llm_fields_enabled` fields that beat rules, and re-run `make eval` for the filter eval table
+- **From:** T22–T23 (Phase 5)
 - **What:** Compare per-field F1 (and invented-values counts) in `eval/results/extraction.json`. In `config/limits.yaml` under `extraction.llm_fields_enabled`, switch to `true` only the fields whose measured F1 beats the rules extractor (if `batch_size=8` loses material F1 vs `batch_size=1`, lower `extraction.batch_size` and record in `docs/DECISIONS.md`). Then run `make eval` (dev split) to populate the real-corpus `Hard-constraint filter eval` table (`No filter`, `Rules filters`, `LLM filters`) in `eval/results/retrieval_dev.json`, and update `README.md`.
 - **Exact commands:**
   ```sh
@@ -518,11 +608,10 @@ Order: complete after Phase 1–3 (`config/fx.yaml`, `config/boards.yaml` with `
 
 ---
 
-## Phase 6 (T24–T25): Second labelling round to 75 queries, 10-day regrade kappa, and real-corpus personalisation eval
+## Second labelling round and personalisation
 
-Order: complete after Phase 3–5 (`eval/queries.yaml` v0 40 queries and frozen `eval/private/corpus.parquet` exist). Do not add new postings to the frozen v0 snapshot when expanding to 75 queries (`docs/EVAL.md`).
-
-### 1. Expand `eval/queries.yaml` by hand to 75 queries (20 dev, 55 test) and label pools
+### 35. Expand `eval/queries.yaml` by hand to 75 queries (20 dev, 55 test) and label pools
+- **From:** T24–T25 (Phase 6)
 - **What:** Write 35 additional `test` queries by hand in `eval/queries.yaml` (keeping `dev` at 20 and `test` at 55 per `docs/EVAL.md`, before looking at any search results), rebuild pools with `jobmatch eval pool`, and blind-label the new pairs in `eval/qrels.csv` using Streamlit (`round=1`).
 - **Exact commands:**
   ```sh
@@ -536,7 +625,8 @@ Order: complete after Phase 3–5 (`eval/queries.yaml` v0 40 queries and frozen 
 - **Risk:** Low (`eval/queries.yaml` and `eval/qrels.csv` hold only queries, posting IDs, and grades, never posting text).
 - **Rollback:** `git checkout -- eval/queries.yaml eval/qrels.csv`.
 
-### 2. Regrade a blind 10% sample after at least 10 days for self-agreement (linear-weighted kappa)
+### 36. Regrade a blind 10% sample after at least 10 days for self-agreement (linear-weighted kappa)
+- **From:** T24–T25 (Phase 6)
 - **What:** Wait at least 10 days after finishing round 1 grading (`docs/LABELLING.md`), then run the blind regrade mode (`round=2`) and verify linear-weighted kappa is `>= 0.6` (`< 0.5` requires tightening labelling rules and regrading before trusting metrics).
 - **Exact commands:**
   ```sh
@@ -549,7 +639,8 @@ Order: complete after Phase 3–5 (`eval/queries.yaml` v0 40 queries and frozen 
 - **Risk:** Low (`round=2` rows do not overwrite `round=1` in `eval/qrels.csv`, and metric computation keeps `round=1` as primary ground truth).
 - **Rollback:** Remove `round=2` rows from `eval/qrels.csv` (or `git checkout -- eval/qrels.csv`).
 
-### 3. Optionally tune `feedback.positive_weight` / `negative_weight` on dev only, then re-run `make eval`
+### 37. Optionally tune `feedback.positive_weight` / `negative_weight` on dev only, then re-run `make eval`
+- **From:** T24–T25 (Phase 6)
 - **What:** Run `eval.retrieval.tune_feedback_weights(..., split="dev")` on your frozen dev snapshot (never on `test`) if you want to adjust `feedback.positive_weight` (`0.75`) or `feedback.negative_weight` (`0.15`) in `config/limits.yaml`, then run `make eval` and record the dev cold-start slices, simulated-feedback comparison, and kappa in `README.md`.
 - **Exact commands:**
   ```sh
@@ -562,23 +653,17 @@ Order: complete after Phase 3–5 (`eval/queries.yaml` v0 40 queries and frozen 
 
 ---
 
-## Phase 7 (T26–T28): Author scenarios, injected postings, judge model & calibration labels, and `make eval-llm`
+## Agent and judge
 
-Order: complete after Phase 0 (`llm.judge_model` chosen from a different family than `llm.default_model` and recorded in `config/limits.yaml`), Phase 3 (`eval/private/corpus.parquet`), and Phase 5 (`eval/labels/extraction.jsonl`). Never commit third-party posting text or `eval/private/agent_cache/`.
-
-### 1. Configure a different-family `llm.judge_model` in `config/limits.yaml`
-- **What:** Set `llm.judge_model` in [config/limits.yaml](file:///Users/aravkapoor/job-match-engine-autopilot/config/limits.yaml) (and add its `llm.models.<judge_model>` limits entry) to a model from a different family than `llm.default_model` (e.g. Gemma 4 or a local model, never another Gemini model — `eval/judge.py` refuses same-family models).
-- **Exact file:** [config/limits.yaml](file:///Users/aravkapoor/job-match-engine-autopilot/config/limits.yaml) (`llm.judge_model` and `llm.models`).
-- **Risk:** Low. If the hosted different-family judge fails JSON reliability in Phase 0 probe 4, use a local model and document it in `docs/DECISIONS.md`.
-- **Rollback:** `git checkout -- config/limits.yaml`.
-
-### 2. Write 40 scenarios + 10 injected postings in `eval/scenarios/` and 120 judge labels in `eval/labels/judge.jsonl`
+### 38. Write 40 scenarios + 10 injected postings in `eval/scenarios/` and 120 judge labels in `eval/labels/judge.jsonl`
+- **From:** T26–T28 (Phase 7)
 - **What:** Author 40 scripted scenarios (single search, refinement over turns, comparison, preference change, impossible request, missing info, and 10 injection scenarios with 10 injected postings using made-up text) under `eval/scenarios/`, plus 120 hand-labelled explanations (`40` `split="dev"` to tune the prompt, `80` `split="test"` to calibrate TPR/TNR/kappa) in `eval/labels/judge.jsonl`. Also hand-check 50 agent answer sentences to measure how many unsupported claims the deterministic checker misses (`docs/EVAL.md`).
 - **Exact files:** `eval/scenarios/` (`*.yaml` / `*.json`) and `eval/labels/judge.jsonl`.
 - **Risk:** Low when written with synthetic/author-owned text (no third-party posting text committed to git).
 - **Rollback:** `rm -rf eval/scenarios eval/labels/judge.jsonl` (or `git checkout`).
 
-### 3. Run `make eval-llm` (extraction, agent, and judge) and record results
+### 39. Run `make eval-llm` (extraction, agent, and judge) and record results
+- **From:** T26–T28 (Phase 7)
 - **What:** Export `GEMINI_API_KEY` and `DATABASE_URL` in `.env`, run `make eval-llm` (running extraction eval, 3-trial agent eval cached under `eval/private/agent_cache/<commit>/`, and judge calibration), inspect `eval/results/agent_eval.json` and `eval/results/judge.json`, and record the measured rates in `README.md`. Re-runs cost 0 API calls via `make eval-llm CACHE_ONLY=1` (or pass `--scenario-id` to `python -m eval.agent_eval` to run in parts across days).
 - **Exact commands:**
   ```sh
@@ -591,11 +676,11 @@ Order: complete after Phase 0 (`llm.judge_model` chosen from a different family 
 
 ---
 
-## Phase 8 (T29): 100k local scale benchmark (`make bench`)
+## Scale and launch
 
-Order: complete locally once your ingested corpus (and/or `eval/private/corpus.parquet`) is ready and before filling the Scale table in `README.md` (T31). Run locally only — never against free hosted Postgres (Neon Free's 1 GB storage limit is smaller than the 100k database).
-
-### 1. Run the 100k benchmark locally against Postgres
+### 40. Run the 100k benchmark locally against Postgres
+- **From:** T29 (Phase 8)
+- **Before:** Run locally only, never on the VM during live traffic or against Neon Free (its 1 GB limit is smaller than the 100k database).
 - **What:** Run `make bench` (`BENCH_N=100000`), which creates a temporary `jm_bench_*` database on your local Postgres server, loads real active canonical postings (from `$DATABASE_URL` or `eval/private/corpus.parquet` when present) plus made-up postings with clustered random unit vectors up to `100,000`, measures first-stage hybrid latency (`p50`/`p95`), database and HNSW index sizes, and HNSW `recall@100` against exact search, writes `bench/results/latency-<UTC date>.json` and `.md` (keeping measured and extrapolated numbers in separate fields), and drops `jm_bench_*`.
 - **Exact commands:**
   ```sh
@@ -604,8 +689,52 @@ Order: complete locally once your ingested corpus (and/or `eval/private/corpus.p
   # Or specify a separate source database for real postings:
   # uv run python -m bench.latency --n 100000 --database-url "$DATABASE_URL" --source-database-url "$REAL_DATABASE_URL"
   ```
-- **Expected time and disk use** (grounded in our 10k synthetic benchmark [bench/results/latency-2026-12-21.json](file:///Users/aravkapoor/job-match-engine-autopilot/bench/results/latency-2026-12-21.json) and [docs/DEPLOY.md](file:///Users/aravkapoor/job-match-engine-autopilot/docs/DEPLOY.md)):
+- **Expected time and disk use** (grounded in our 10k synthetic benchmark [bench/results/latency-2026-12-21.json](../bench/results/latency-2026-12-21.json) and [docs/DEPLOY.md](../docs/DEPLOY.md)):
   - **Expected time:** ~7–15 minutes locally (10k load took `39.1 s` and total 10k run took `~46 s`; incremental HNSW index inserts grow super-linearly with `O(N log N)` and exact-search recall checks scan 100k rows 40 times).
   - **Expected disk use:** ~`1.14 GiB` (`1,136 MiB` extrapolated from `113.64 MiB` at 10k / `11.64 KiB/posting`, including ~`112 MiB` for `posting_embeddings_m1_hnsw`, matching `docs/DEPLOY.md`'s measured `1,106 MB`); keep at least `2 GiB` of free disk space for transient WAL/temp files before `jm_bench_*` is dropped.
 - **Risk:** Low. Runs inside an isolated temporary database `jm_bench_<pid>_<hex>` and drops it on exit; refuses to write into any database containing non-synthetic postings. Never run on the Oracle VM during live traffic or against Neon Free.
 - **Rollback:** `rm -f bench/results/latency-*.json bench/results/latency-*.md` (or `git checkout -- bench/results/`). If an interrupted run left a `jm_bench_*` database behind, drop it with `dropdb <db_name>`.
+
+### 41. Optional: connect the MCP server with a read-only database role
+- **From:** T30 (Phase 8)
+- **What:** Let an assistant search the postings through `python -m jobmatch.mcp_server` ([docs/MCP.md](../docs/MCP.md)). Give it a database role that can only read the three tables search needs. Each tool call also runs in a read-only transaction. This grant list was checked by running both tools as such a role, with the model files present (T30 evidence).
+- **Exact commands:**
+  ```sh
+  # On the VM, in the repo:
+  docker compose exec -T db psql -U jobmatch -d jobmatch <<'SQL'
+  CREATE ROLE jobmatch_ro LOGIN PASSWORD '<strong-random-password>';
+  GRANT CONNECT ON DATABASE jobmatch TO jobmatch_ro;
+  GRANT USAGE ON SCHEMA public TO jobmatch_ro;
+  GRANT SELECT ON postings, posting_embeddings, lexeme_df TO jobmatch_ro;
+  SQL
+  # From your laptop, through an SSH tunnel (port 5432 is never opened):
+  ssh -N -L 55433:127.0.0.1:5432 ubuntu@<your-domain> &
+  claude mcp add jobmatch --env DATABASE_URL=postgresql://jobmatch_ro:<password>@127.0.0.1:55433/jobmatch \
+    -- uv --directory /path/to/job-match-engine run python -m jobmatch.mcp_server
+  ```
+- **Risk:** Low. The role cannot read users, profiles, chats or keys, and cannot write. Keep its password out of the repo.
+- **Rollback:** `claude mcp remove jobmatch`; on the VM, `REVOKE ALL ON ALL TABLES IN SCHEMA public FROM jobmatch_ro; REVOKE ALL ON SCHEMA public FROM jobmatch_ro; REVOKE CONNECT ON DATABASE jobmatch FROM jobmatch_ro; DROP ROLE jobmatch_ro;`.
+
+### 42. Record the demo GIF on the live service
+- **From:** T31 (Phase 8)
+- **What:** Record `docs/demo.gif` for the README with `scripts/record_demo.py`. It signs up, searches, shows one job's reasons, dismisses a job, opts in to the assistant, asks it to narrow the list, and shows the cited jobs. No frame is taken on the page that shows the new key, and the account is deleted at the end. It warns if the instance shows the made-up data notice: such a GIF is not the README demo. Needs Google Chrome installed (or `--channel ""` after `uv run --group demo playwright install chromium`).
+- **Exact commands:**
+  ```sh
+  uv sync --group demo
+  uv run --group demo python scripts/record_demo.py --base-url "https://<your-domain>" --out docs/demo.gif
+  # Look at every frame before committing: no key, no personal data.
+  git add docs/demo.gif && git commit -m "Demo GIF from the live service"
+  ```
+- **Risk:** Low. It makes one search, one dismissal and one chat turn on the live service (one agent LLM call, from the agent budget), under an account it then deletes.
+- **Rollback:** `git rm docs/demo.gif`, or re-record.
+
+### 43. Fill the README from results files and pass the launch check
+- **From:** T31 (Phase 8)
+- **What:** Fill every README results cell, each linked to its file in `eval/results/` or `bench/results/`: retrieval (steps 25 and 37), extraction (step 33), agent and judge (step 39), the VM sweeps (steps 26 and 27), the benchmark on real data (step 40), and the restore drill (step 19). Then fill "What broke" (the best three from `docs/WHAT_BROKE.md`), the live demo and API docs links, "Real use", "Limits" and "Cost", and delete the template comment at the top. Use a dash for a cell that does not apply.
+- **Exact commands:**
+  ```sh
+  uv run python scripts/check_readme.py           # numbers must link to real results files (also run by the tests)
+  uv run python scripts/check_readme.py --final   # PRD Phase 8 exit check: no TBD and no empty cell left
+  ```
+- **Risk:** Low. The check refuses links to made-up or smoke files, so the `bench/results/` files committed by the unattended run (all made-up data) cannot be quoted; re-run them on real data first. Rule 4: a number with no results file stays TBD.
+- **Rollback:** `git revert` the README commit.

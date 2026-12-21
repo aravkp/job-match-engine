@@ -32,21 +32,28 @@ Two processes share one image: `api` (FastAPI) and `worker` (scheduler plus queu
 ```
 src/jobmatch/
   config.py            loads config/*.yaml and .env; the only place that reads them
-  db/                  pool, migrations/, queries/ (plain .sql files)
-  models/              Pydantic: RawPosting, ExtractedFields, Profile, Filters, SearchResult, AgentAnswer
-  ingest/              adapters/{greenhouse,ashby,lever,hn}.py, registry.py, normalize.py, upsert.py, expire.py, dedup.py
-  queue/               claim, complete, retry with backoff, dead-letter
+  logging.py           JSON log lines with request_id; refuses field names that carry user text
+  probes.py            shared helpers for the Phase 0 probe scripts in scripts/probes/
+  worker.py  cli.py  mcp_server.py
+  db/                  pool.py, sql.py (loads queries/*.sql), migrations/env.py, migrations/versions/0001_initial_schema.py
+  models/              Pydantic at the boundaries: posting.py, extraction.py, profile.py, search.py, agent.py
+  ingest/              adapters/{base,greenhouse,ashby,lever,hn}.py, http.py (polite client), registry.py, boards.py,
+                       normalize.py, upsert.py, runs.py, expire.py, dedup.py, maintenance.py, seed.py, fixtures.py
+  queue/               jobs.py (claim, complete, retry with backoff, dead-letter), schedule.py (daily run)
   extraction/          rules.py, llm.py, batching.py, merge.py (precedence), skills.py
-  embed/               onnx_encoder.py, templates.py
-  search/              fulltext.py, vector.py, fusion.py, rerank.py, features.py, service.py
+  embed/               onnx_encoder.py, templates.py, fetch.py (pinned model files), handler.py (embed jobs)
+  search/              fulltext.py, vector.py, filters.py, fusion.py, rerank.py, features.py, service.py
   profile/             resume_parse.py, to_query.py, feedback.py
-  llm/                 base.py (Protocol), gemini.py, fake.py, quota.py, cache.py, prompts/
-  agent/               loop.py, tools.py, validate.py, memory.py
-  privacy/             redact.py, erase.py
-  api/                 main.py, routes/, auth.py, limits.py, web/ (Jinja templates + HTMX)
-  worker.py  cli.py
-eval/                  see docs/EVAL.md
-bench/                 load_synthetic.py, latency.py, explain/, results/
+  llm/                 base.py (Protocol), gemini.py, fake.py, quota.py, cache.py, call_log.py
+  agent/               loop.py, tools.py, validate.py, memory.py, chat.py
+  privacy/             redact.py, accounts.py (erase, export, inactivity purge)
+  ops/                 metrics.py (/metrics and /status), request_stats.py
+  api/                 main.py, runtime.py, auth.py, limits.py, errors.py, schemas.py, resume_upload.py,
+                       routes/{admin,agent,feedback,health,jobs,ops,profile,search,users,web,web_chat,web_profile}.py,
+                       web/{view,profile_view}.py (Jinja templates + HTMX)
+eval/                  snapshot.py, pool.py, label_app.py, retrieval.py, stats.py, report.py, gate.py, extraction.py,
+                       agent_eval.py, judge.py; see docs/EVAL.md
+bench/                 load_synthetic.py, latency.py, hnsw_recall.py, rerank_sweep.py, explain/capture.py, results/
 ```
 
 `search/service.py` is the single entry point for ranking. The API, the agent tool and the eval harness all call it, so the eval measures what users get.
