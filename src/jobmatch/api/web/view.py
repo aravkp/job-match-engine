@@ -171,6 +171,8 @@ class JobCardView:
     skills: list[str]
     source_url: str | None
     apply_url: str | None
+    rank: int | None = None
+    feedback_state: str | None = None
 
 
 @dataclass(frozen=True)
@@ -200,9 +202,15 @@ class JobPageView:
     source_url: str | None
     apply_url: str | None
     not_stated_labels: list[str]
+    feedback_state: str | None = None
 
 
-def to_job_card_view(result: SearchResult) -> JobCardView:
+def to_job_card_view(
+    result: SearchResult,
+    *,
+    rank: int | None = None,
+    feedback_state: str | None = None,
+) -> JobCardView:
     """Build an autoescape-ready JobCardView from a SearchResult."""
     return JobCardView(
         posting_id=result.posting_id,
@@ -219,10 +227,12 @@ def to_job_card_view(result: SearchResult) -> JobCardView:
         skills=list(result.skills),
         source_url=sanitize_external_url(result.source_url),
         apply_url=sanitize_external_url(result.apply_url),
+        rank=rank,
+        feedback_state=feedback_state,
     )
 
 
-def to_job_page_view(detail: JobDetail) -> JobPageView:
+def to_job_page_view(detail: JobDetail, *, feedback_state: str | None = None) -> JobPageView:
     """Build an autoescape-ready JobPageView from a JobDetail."""
     missing: list[str] = []
     if detail.remote_type is None:
@@ -266,6 +276,7 @@ def to_job_page_view(detail: JobDetail) -> JobPageView:
         source_url=sanitize_external_url(detail.source_url),
         apply_url=sanitize_external_url(detail.apply_url),
         not_stated_labels=format_not_stated_list(missing),
+        feedback_state=feedback_state,
     )
 
 

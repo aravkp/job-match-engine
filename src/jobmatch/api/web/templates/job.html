@@ -25,6 +25,11 @@
     {% endif %}
   </div>
 
+  {% set card = job %}
+  {% set search_id = "" %}
+  {% set next_path = "/jobs/" ~ job.posting_id %}
+  {% include "partials/card_feedback.html" %}
+
   <h2>Details</h2>
   <dl class="detail-dl">
     <div>

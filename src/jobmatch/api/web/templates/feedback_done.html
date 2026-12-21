@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+
+{% block title %}Feedback recorded — Job Match Engine{% endblock %}
+
+{% block content %}
+<h1>Feedback recorded</h1>
+
+<section class="panel" aria-labelledby="fb-done-heading">
+  <h2 id="fb-done-heading">{{ action_label }}</h2>
+  <p>
+    <strong>{{ job_title }}</strong> at {{ job_company }}
+  </p>
+  <p class="field-hint">Future recommendations will reflect your feedback.</p>
+  <div class="actions-row">
+    <a class="button" href="/recommendations">View recommendations</a>
+    <a class="button-secondary" href="/jobs/{{ posting_id }}">View job page</a>
+    <a class="button-secondary" href="/">Back to search</a>
+  </div>
+</section>
+{% endblock %}

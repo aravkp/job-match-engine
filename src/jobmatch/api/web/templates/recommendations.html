@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+
+{% block title %}Recommendations — Job Match Engine{% endblock %}
+
+{% block content %}
+<h1>Recommendations</h1>
+
+{% if not signed_in %}
+<section class="panel" aria-labelledby="rec-auth-heading">
+  <h2 id="rec-auth-heading">Sign in or create an account for recommendations</h2>
+  <p>Recommendations rank postings using your saved profile and feedback (no LLM).</p>
+  <div class="actions-row">
+    <a class="button" href="/signup">Sign up</a>
+    <a class="button-secondary" href="/signin">Sign in with a key</a>
+  </div>
+</section>
+{% elif needs_profile %}
+<section class="panel" aria-labelledby="rec-profile-heading">
+  <h2 id="rec-profile-heading">Add your profile first</h2>
+  <p>Save your skills, target role, or preferred locations to see profile-based recommendations.</p>
+  <div class="actions-row">
+    <a class="button" href="/profile">Go to Profile</a>
+    <a class="button-secondary" href="/">Search jobs</a>
+  </div>
+</section>
+{% else %}
+<p class="field-hint">
+  Ranked from your saved profile and saved/dismissed feedback through the hybrid search pipeline (no LLM).
+  <a href="/profile">Edit profile</a>
+</p>
+
+{% if error_message %}
+<div class="alert alert-error" role="alert">
+  {{ error_message }}
+</div>
+{% else %}
+<div id="recommendations-results">
+  {% include "partials/results.html" %}
+</div>
+{% endif %}
+{% endif %}
+{% endblock %}

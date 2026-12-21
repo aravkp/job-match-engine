@@ -1,0 +1,57 @@
+<div id="card-feedback-{{ card.posting_id }}" class="card-feedback">
+  <div class="feedback-actions">
+    <form
+      class="inline-form"
+      method="post"
+      action="/feedback"
+      hx-post="/feedback"
+      hx-target="#card-feedback-{{ card.posting_id }}"
+      hx-swap="outerHTML"
+    >
+      <input type="hidden" name="posting_id" value="{{ card.posting_id }}">
+      <input type="hidden" name="search_id" value="{{ search_id or '' }}">
+      <input type="hidden" name="rank" value="{{ card.rank or '' }}">
+      <input type="hidden" name="next_path" value="{{ next_path or '' }}">
+      {% if card.feedback_state == "saved" %}
+      <input type="hidden" name="kind" value="unsave">
+      <button type="submit" class="button-secondary is-saved" aria-pressed="true">Saved (Unsave)</button>
+      {% else %}
+      <input type="hidden" name="kind" value="save">
+      <button type="submit" class="button-secondary" aria-pressed="false">Save</button>
+      {% endif %}
+    </form>
+
+    {% if card.feedback_state == "dismissed" %}
+    <span class="feedback-badge feedback-dismissed" role="status">Dismissed</span>
+    {% else %}
+    <form
+      class="inline-form"
+      method="post"
+      action="/feedback"
+      hx-post="/feedback"
+      hx-target="#card-feedback-{{ card.posting_id }}"
+      hx-swap="outerHTML"
+    >
+      <input type="hidden" name="posting_id" value="{{ card.posting_id }}">
+      <input type="hidden" name="search_id" value="{{ search_id or '' }}">
+      <input type="hidden" name="rank" value="{{ card.rank or '' }}">
+      <input type="hidden" name="next_path" value="{{ next_path or '' }}">
+      <input type="hidden" name="kind" value="dismiss">
+      <button type="submit" class="button-secondary">Dismiss</button>
+    </form>
+    {% endif %}
+
+    {% if card.feedback_state == "saved" %}
+    <span class="feedback-badge feedback-saved" role="status">Saved</span>
+    {% elif card.feedback_state == "applied" %}
+    <span class="feedback-badge feedback-saved" role="status">Applied</span>
+    {% endif %}
+  </div>
+
+  {% if feedback_notice %}
+  <p class="field-hint feedback-status" role="status">{{ feedback_notice }}</p>
+  {% endif %}
+  {% if feedback_error %}
+  <div class="alert alert-error" role="alert">{{ feedback_error }}</div>
+  {% endif %}
+</div>

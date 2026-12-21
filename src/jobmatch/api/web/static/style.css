@@ -516,3 +516,48 @@ button[type="submit"].button-danger:hover {
 .privacy-table td:first-child {
   min-width: 6.5rem;
 }
+
+.card-feedback {
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--surface-muted);
+}
+
+.feedback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.button-secondary.is-saved {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-hover);
+  font-weight: 600;
+}
+
+.feedback-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 0.125rem 0.625rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.feedback-saved {
+  background: var(--accent-soft);
+  color: #1e3a8a;
+  border: 1px solid #93c5fd;
+}
+
+.feedback-dismissed {
+  background: var(--surface-muted);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+
+.feedback-status {
+  margin-top: 0.375rem;
+}

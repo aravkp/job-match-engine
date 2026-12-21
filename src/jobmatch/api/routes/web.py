@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Annotated
+from uuid import UUID
 
 import psycopg
 from fastapi import APIRouter, Depends, Form, Request, Response, status
@@ -19,10 +20,12 @@ from jobmatch.api.auth import (
     try_authenticated_user,
 )
 from jobmatch.api.errors import ApiError
+from jobmatch.api.routes.feedback import execute_user_feedback
 from jobmatch.api.routes.jobs import fetch_job_detail
-from jobmatch.api.routes.search import execute_user_search
+from jobmatch.api.routes.search import execute_user_recommendations, execute_user_search
 from jobmatch.api.routes.users import create_account
 from jobmatch.api.runtime import AppRuntime, get_pool, get_runtime
+from jobmatch.api.schemas import FeedbackRequest
 from jobmatch.api.web.view import (
     K_OPTIONS,
     REMOTE_TYPE_OPTIONS,
@@ -38,6 +41,7 @@ from jobmatch.api.web.view import (
 )
 from jobmatch.db.pool import DatabaseUnavailableError
 from jobmatch.ingest.maintenance import database_has_synthetic_data
+from jobmatch.profile.feedback import FeedbackKind, get_user_feedback_states
 
 router = APIRouter(tags=["web"], include_in_schema=False)
 
@@ -330,6 +334,8 @@ def _render_search_view(
     has_searched: bool,
     error_message: str | None,
     is_htmx: bool,
+    search_id: str = "",
+    next_path: str = "/",
     status_code: int = 200,
     headers: dict[str, str] | None = None,
 ) -> HTMLResponse:
@@ -340,6 +346,8 @@ def _render_search_view(
         "degraded": degraded,
         "has_searched": has_searched,
         "error_message": error_message,
+        "search_id": search_id,
+        "next_path": next_path,
         "remote_options": REMOTE_TYPE_OPTIONS,
         "seniority_options": SENIORITY_OPTIONS,
         "k_options": K_OPTIONS,
@@ -460,13 +468,20 @@ async def search_submit(
             headers=headers,
         )
 
+    pool = get_pool(runtime)
     try:
         search_resp = execute_user_search(
             body=search_req,
             user_id=user.user_id,
             runtime=runtime,
-            pool=get_pool(runtime),
+            pool=pool,
         )
+        with pool.connection() as conn:
+            feedback_states = get_user_feedback_states(
+                conn,
+                user_id=user.user_id,
+                posting_ids=[item.posting_id for item in search_resp.results],
+            )
     except ApiError as exc:
         merged_headers = {**headers, **(exc.headers or {})}
         return _render_search_view(
@@ -497,7 +512,14 @@ async def search_submit(
             headers=headers,
         )
 
-    cards: list[object] = [to_job_card_view(item) for item in search_resp.results]
+    cards: list[object] = [
+        to_job_card_view(
+            item,
+            rank=idx,
+            feedback_state=feedback_states.get(item.posting_id),
+        )
+        for idx, item in enumerate(search_resp.results, start=1)
+    ]
     return _render_search_view(
         request,
         runtime=runtime,
@@ -508,6 +530,8 @@ async def search_submit(
         has_searched=True,
         error_message=None,
         is_htmx=is_htmx,
+        search_id=str(search_resp.search_id),
+        next_path="/",
         headers=headers,
     )
 
@@ -583,7 +607,14 @@ def job_page(
         )
 
     try:
-        detail = fetch_job_detail(get_pool(runtime), parsed_id)
+        pool = get_pool(runtime)
+        detail = fetch_job_detail(pool, parsed_id)
+        with pool.connection() as conn:
+            feedback_state = get_user_feedback_states(
+                conn,
+                user_id=user.user_id,
+                posting_ids=[parsed_id],
+            ).get(parsed_id)
     except ApiError as exc:
         return _render_error_page(
             request,
@@ -612,7 +643,472 @@ def job_page(
         "job.html",
         context={
             **_base_context(runtime, signed_in=True),
-            "job": to_job_page_view(detail),
+            "job": to_job_page_view(detail, feedback_state=feedback_state),
         },
         headers=_rate_limit_headers(response),
+    )
+
+
+_ALLOWED_FEEDBACK_KINDS: dict[str, FeedbackKind] = {
+    "click": "click",
+    "save": "save",
+    "dismiss": "dismiss",
+    "apply": "apply",
+    "unsave": "unsave",
+}
+_FEEDBACK_NOTICES: dict[FeedbackKind, str] = {
+    "save": "Saved.",
+    "unsave": "Removed from saved.",
+    "dismiss": "Dismissed.",
+    "apply": "Marked as applied.",
+    "click": "Recorded.",
+}
+
+
+@router.get("/recommendations", response_class=HTMLResponse)
+def recommendations_page(
+    request: Request,
+    response: Response,
+    runtime: Annotated[AppRuntime, Depends(get_runtime)],
+) -> HTMLResponse:
+    """Render profile-only recommendations ranked through SearchService (no LLM)."""
+    try:
+        user = try_authenticated_user(request, response, runtime, enforce_rate_limit=True)
+    except ApiError as exc:
+        return _render_error_page(
+            request,
+            runtime=runtime,
+            signed_in=True,
+            error_title="Rate limit exceeded" if exc.status_code == 429 else "Request error",
+            error_message=exc.message,
+            show_auth_links=False,
+            status_code=exc.status_code,
+            headers=exc.headers,
+        )
+    except (DatabaseUnavailableError, PoolTimeout, psycopg.OperationalError):
+        return _render_error_page(
+            request,
+            runtime=runtime,
+            signed_in=False,
+            error_title="Service unavailable",
+            error_message="Database is temporarily unavailable. Please try again shortly.",
+            show_auth_links=False,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+    if user is None:
+        return templates.TemplateResponse(
+            request,
+            "recommendations.html",
+            context={
+                **_base_context(runtime, signed_in=False),
+                "needs_profile": False,
+                "cards": [],
+                "degraded": [],
+                "has_searched": False,
+                "error_message": None,
+                "search_id": "",
+                "next_path": "/recommendations",
+            },
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        )
+
+    headers = {**_rate_limit_headers(response), "Cache-Control": "no-store"}
+    try:
+        pool = get_pool(runtime)
+        rec_resp = execute_user_recommendations(
+            user_id=user.user_id,
+            runtime=runtime,
+            pool=pool,
+            k=10,
+        )
+        with pool.connection() as conn:
+            feedback_states = get_user_feedback_states(
+                conn,
+                user_id=user.user_id,
+                posting_ids=[item.posting_id for item in rec_resp.results],
+            )
+    except ApiError as exc:
+        if exc.code == "profile_required":
+            return templates.TemplateResponse(
+                request,
+                "recommendations.html",
+                context={
+                    **_base_context(runtime, signed_in=True),
+                    "needs_profile": True,
+                    "cards": [],
+                    "degraded": [],
+                    "has_searched": False,
+                    "error_message": None,
+                    "search_id": "",
+                    "next_path": "/recommendations",
+                },
+                headers=headers,
+            )
+        return templates.TemplateResponse(
+            request,
+            "recommendations.html",
+            context={
+                **_base_context(runtime, signed_in=True),
+                "needs_profile": False,
+                "cards": [],
+                "degraded": [],
+                "has_searched": False,
+                "error_message": exc.message,
+                "search_id": "",
+                "next_path": "/recommendations",
+            },
+            status_code=exc.status_code,
+            headers={**headers, **(exc.headers or {})},
+        )
+    except (DatabaseUnavailableError, PoolTimeout, psycopg.OperationalError):
+        return _render_error_page(
+            request,
+            runtime=runtime,
+            signed_in=True,
+            error_title="Service unavailable",
+            error_message="Database is temporarily unavailable. Please try again shortly.",
+            show_auth_links=False,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            headers=headers,
+        )
+
+    cards: list[object] = [
+        to_job_card_view(
+            item,
+            rank=idx,
+            feedback_state=feedback_states.get(item.posting_id),
+        )
+        for idx, item in enumerate(rec_resp.results, start=1)
+    ]
+    return templates.TemplateResponse(
+        request,
+        "recommendations.html",
+        context={
+            **_base_context(runtime, signed_in=True),
+            "needs_profile": False,
+            "cards": cards,
+            "degraded": rec_resp.degraded,
+            "has_searched": True,
+            "error_message": None,
+            "search_id": str(rec_resp.search_id),
+            "next_path": "/recommendations",
+        },
+        headers=headers,
+    )
+
+
+def _render_card_feedback_partial(
+    request: Request,
+    *,
+    posting_id: int,
+    rank: int | None,
+    feedback_state: str | None,
+    search_id: str,
+    next_path: str,
+    feedback_notice: str | None = None,
+    feedback_error: str | None = None,
+    status_code: int = 200,
+    headers: dict[str, str] | None = None,
+) -> HTMLResponse:
+    return templates.TemplateResponse(
+        request,
+        "partials/card_feedback.html",
+        context={
+            "card": {
+                "posting_id": posting_id,
+                "rank": rank,
+                "feedback_state": feedback_state,
+            },
+            "search_id": search_id,
+            "next_path": next_path,
+            "feedback_notice": feedback_notice,
+            "feedback_error": feedback_error,
+        },
+        status_code=status_code,
+        headers=headers,
+    )
+
+
+@router.post("/feedback", response_model=None)
+async def feedback_submit(
+    request: Request,
+    response: Response,
+    runtime: Annotated[AppRuntime, Depends(get_runtime)],
+) -> Response:
+    """Handle Save/Dismiss/Unsave button submissions for both HTMX partial swaps and plain POST."""
+    is_htmx = request.headers.get("hx-request", "").strip().lower() == "true"
+    try:
+        user = try_authenticated_user(request, response, runtime, enforce_rate_limit=True)
+    except ApiError as exc:
+        if is_htmx:
+            return HTMLResponse(
+                content=f'<div class="alert alert-error" role="alert">{exc.message}</div>',
+                status_code=exc.status_code,
+                headers=exc.headers,
+            )
+        return _render_error_page(
+            request,
+            runtime=runtime,
+            signed_in=True,
+            error_title="Rate limit exceeded" if exc.status_code == 429 else "Request error",
+            error_message=exc.message,
+            show_auth_links=False,
+            status_code=exc.status_code,
+            headers=exc.headers,
+        )
+    except (DatabaseUnavailableError, PoolTimeout, psycopg.OperationalError):
+        if is_htmx:
+            return HTMLResponse(
+                content='<div class="alert alert-error" role="alert">Database is temporarily unavailable.</div>',
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return _render_error_page(
+            request,
+            runtime=runtime,
+            signed_in=False,
+            error_title="Service unavailable",
+            error_message="Database is temporarily unavailable. Please try again shortly.",
+            show_auth_links=False,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+    if user is None:
+        if is_htmx:
+            return HTMLResponse(
+                content='<div class="alert alert-error" role="alert">Sign in required.</div>',
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                headers={"HX-Redirect": "/signin"},
+            )
+        return _render_error_page(
+            request,
+            runtime=runtime,
+            signed_in=False,
+            error_title="Sign in required",
+            error_message="Sign in with your account key or create an account to save or dismiss jobs.",
+            show_auth_links=True,
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        )
+
+    form = await request.form()
+    posting_raw = _form_str(form, "posting_id").strip()
+    kind_raw = _form_str(form, "kind").strip().lower()
+    search_id_raw = _form_str(form, "search_id").strip()
+    rank_raw = _form_str(form, "rank").strip()
+    next_path_raw = _form_str(form, "next_path").strip()
+    headers = _rate_limit_headers(response)
+
+    if not posting_raw.isascii() or not posting_raw.isdigit():
+        if is_htmx:
+            return HTMLResponse(
+                content='<div class="alert alert-error" role="alert">Invalid job identifier.</div>',
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                headers=headers,
+            )
+        return _render_error_page(
+            request,
+            runtime=runtime,
+            signed_in=True,
+            error_title="Invalid request",
+            error_message="Invalid job identifier.",
+            show_auth_links=False,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            headers=headers,
+        )
+    posting_id = int(posting_raw)
+    if posting_id <= 0 or posting_id > _MAX_PG_BIGINT:
+        return _render_error_page(
+            request,
+            runtime=runtime,
+            signed_in=True,
+            error_title="Job not found",
+            error_message="Job not found.",
+            show_auth_links=False,
+            status_code=status.HTTP_404_NOT_FOUND,
+            headers=headers,
+        )
+
+    kind = _ALLOWED_FEEDBACK_KINDS.get(kind_raw)
+    parsed_rank: int | None = None
+    if rank_raw:
+        if not rank_raw.isascii() or not rank_raw.isdigit():
+            rank_err = "Rank must be a positive whole number."
+            if is_htmx:
+                return _render_card_feedback_partial(
+                    request,
+                    posting_id=posting_id,
+                    rank=None,
+                    feedback_state=None,
+                    search_id=search_id_raw,
+                    next_path=next_path_raw,
+                    feedback_error=rank_err,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    headers=headers,
+                )
+            return _render_error_page(
+                request,
+                runtime=runtime,
+                signed_in=True,
+                error_title="Invalid feedback",
+                error_message=rank_err,
+                show_auth_links=False,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                headers=headers,
+            )
+        parsed_rank = int(rank_raw)
+        if parsed_rank < 1 or parsed_rank > 32767:
+            parsed_rank = None
+
+    parsed_search_id: UUID | None = None
+    if search_id_raw:
+        try:
+            parsed_search_id = UUID(search_id_raw)
+        except ValueError:
+            err_msg = "Invalid search identifier."
+            if is_htmx:
+                return _render_card_feedback_partial(
+                    request,
+                    posting_id=posting_id,
+                    rank=parsed_rank,
+                    feedback_state=None,
+                    search_id="",
+                    next_path=next_path_raw,
+                    feedback_error=err_msg,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    headers=headers,
+                )
+            return _render_error_page(
+                request,
+                runtime=runtime,
+                signed_in=True,
+                error_title="Invalid feedback",
+                error_message=err_msg,
+                show_auth_links=False,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                headers=headers,
+            )
+
+    if kind is None:
+        err_msg = "Unsupported feedback action."
+        if is_htmx:
+            return _render_card_feedback_partial(
+                request,
+                posting_id=posting_id,
+                rank=parsed_rank,
+                feedback_state=None,
+                search_id=search_id_raw,
+                next_path=next_path_raw,
+                feedback_error=err_msg,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                headers=headers,
+            )
+        return _render_error_page(
+            request,
+            runtime=runtime,
+            signed_in=True,
+            error_title="Invalid feedback",
+            error_message=err_msg,
+            show_auth_links=False,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            headers=headers,
+        )
+
+    safe_next = next_path_raw if next_path_raw in {"/recommendations", f"/jobs/{posting_id}"} else ""
+
+    try:
+        pool = get_pool(runtime)
+        execute_user_feedback(
+            body=FeedbackRequest(
+                posting_id=posting_id,
+                kind=kind,
+                search_id=parsed_search_id,
+                rank=parsed_rank,
+            ),
+            user_id=user.user_id,
+            runtime=runtime,
+            pool=pool,
+        )
+        with pool.connection() as conn:
+            new_state = get_user_feedback_states(
+                conn,
+                user_id=user.user_id,
+                posting_ids=[posting_id],
+            ).get(posting_id)
+        detail = None if (is_htmx or safe_next) else fetch_job_detail(pool, posting_id)
+    except ApiError as exc:
+        merged_headers = {**headers, **(exc.headers or {})}
+        if is_htmx:
+            return _render_card_feedback_partial(
+                request,
+                posting_id=posting_id,
+                rank=parsed_rank,
+                feedback_state=None,
+                search_id=search_id_raw,
+                next_path=safe_next,
+                feedback_error=exc.message,
+                status_code=exc.status_code,
+                headers=merged_headers,
+            )
+        return _render_error_page(
+            request,
+            runtime=runtime,
+            signed_in=True,
+            error_title="Job not found" if exc.status_code == 404 else "Request error",
+            error_message=exc.message,
+            show_auth_links=False,
+            status_code=exc.status_code,
+            headers=merged_headers,
+        )
+    except (DatabaseUnavailableError, PoolTimeout, psycopg.OperationalError):
+        if is_htmx:
+            return _render_card_feedback_partial(
+                request,
+                posting_id=posting_id,
+                rank=parsed_rank,
+                feedback_state=None,
+                search_id=search_id_raw,
+                next_path=safe_next,
+                feedback_error="Database is temporarily unavailable. Please try again shortly.",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                headers=headers,
+            )
+        return _render_error_page(
+            request,
+            runtime=runtime,
+            signed_in=True,
+            error_title="Service unavailable",
+            error_message="Database is temporarily unavailable. Please try again shortly.",
+            show_auth_links=False,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            headers=headers,
+        )
+
+    if is_htmx:
+        return _render_card_feedback_partial(
+            request,
+            posting_id=posting_id,
+            rank=parsed_rank,
+            feedback_state=new_state,
+            search_id=search_id_raw,
+            next_path=safe_next,
+            feedback_notice=_FEEDBACK_NOTICES[kind],
+            headers=headers,
+        )
+
+    if safe_next:
+        return RedirectResponse(url=safe_next, status_code=status.HTTP_303_SEE_OTHER, headers=headers)
+
+    if detail is None:
+        raise RuntimeError("Job detail missing after non-HTMX feedback submission")
+    return templates.TemplateResponse(
+        request,
+        "feedback_done.html",
+        context={
+            **_base_context(runtime, signed_in=True),
+            "action_label": _FEEDBACK_NOTICES[kind],
+            "posting_id": posting_id,
+            "job_title": detail.title,
+            "job_company": detail.company,
+        },
+        headers=headers,
     )
