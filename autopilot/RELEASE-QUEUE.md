@@ -515,3 +515,47 @@ Order: complete after Phase 1–3 (`config/fx.yaml`, `config/boards.yaml` with `
   ```
 - **Risk:** Low (`rules` values remain the fallback whenever LLM quota is spent or key is absent; `config/limits.yaml` changes are reversible).
 - **Rollback:** Set `extraction.llm_fields_enabled` flags back to `false` in `config/limits.yaml` and re-run `make eval`.
+
+---
+
+## Phase 6 (T24–T25): Second labelling round to 75 queries, 10-day regrade kappa, and real-corpus personalisation eval
+
+Order: complete after Phase 3–5 (`eval/queries.yaml` v0 40 queries and frozen `eval/private/corpus.parquet` exist). Do not add new postings to the frozen v0 snapshot when expanding to 75 queries (`docs/EVAL.md`).
+
+### 1. Expand `eval/queries.yaml` by hand to 75 queries (20 dev, 55 test) and label pools
+- **What:** Write 35 additional `test` queries by hand in `eval/queries.yaml` (keeping `dev` at 20 and `test` at 55 per `docs/EVAL.md`, before looking at any search results), rebuild pools with `jobmatch eval pool`, and blind-label the new pairs in `eval/qrels.csv` using Streamlit (`round=1`).
+- **Exact commands:**
+  ```sh
+  # After adding the 35 test queries to eval/queries.yaml:
+  uv run jobmatch eval pool --split test
+  uv run --group label streamlit run eval/label_app.py \
+    --server.port 8501 --server.address localhost --browser.gatherUsageStats false
+  # Verify dev and test coverage >= 0.95:
+  uv run jobmatch eval unjudged --split dev --min-judged 0.95
+  ```
+- **Risk:** Low (`eval/queries.yaml` and `eval/qrels.csv` hold only queries, posting IDs, and grades, never posting text).
+- **Rollback:** `git checkout -- eval/queries.yaml eval/qrels.csv`.
+
+### 2. Regrade a blind 10% sample after at least 10 days for self-agreement (linear-weighted kappa)
+- **What:** Wait at least 10 days after finishing round 1 grading (`docs/LABELLING.md`), then run the blind regrade mode (`round=2`) and verify linear-weighted kappa is `>= 0.6` (`< 0.5` requires tightening labelling rules and regrading before trusting metrics).
+- **Exact commands:**
+  ```sh
+  uv run --group label streamlit run eval/label_app.py \
+    --server.port 8501 --server.address localhost --browser.gatherUsageStats false \
+    -- --mode regrade
+  # Report linear-weighted kappa and dev cold-start / simulated-feedback numbers:
+  make eval
+  ```
+- **Risk:** Low (`round=2` rows do not overwrite `round=1` in `eval/qrels.csv`, and metric computation keeps `round=1` as primary ground truth).
+- **Rollback:** Remove `round=2` rows from `eval/qrels.csv` (or `git checkout -- eval/qrels.csv`).
+
+### 3. Optionally tune `feedback.positive_weight` / `negative_weight` on dev only, then re-run `make eval`
+- **What:** Run `eval.retrieval.tune_feedback_weights(..., split="dev")` on your frozen dev snapshot (never on `test`) if you want to adjust `feedback.positive_weight` (`0.75`) or `feedback.negative_weight` (`0.15`) in `config/limits.yaml`, then run `make eval` and record the dev cold-start slices, simulated-feedback comparison, and kappa in `README.md`.
+- **Exact commands:**
+  ```sh
+  make eval
+  # At a Phase 6 milestone only, run test once with an explicit reason:
+  make eval-test REASON="Phase 6 milestone: 75 queries + personalisation eval"
+  ```
+- **Risk:** Low when tuning strictly on `dev` and keeping `make eval-test` to rare milestone runs logged in `eval/results/test_runs.jsonl`.
+- **Rollback:** Restore `feedback:` weights in `config/limits.yaml` to `0.75` / `0.15`.
