@@ -917,6 +917,12 @@ async def feedback_submit(
         )
     posting_id = int(posting_raw)
     if posting_id <= 0 or posting_id > _MAX_PG_BIGINT:
+        if is_htmx:
+            return HTMLResponse(
+                content='<div class="alert alert-error" role="alert">Job not found.</div>',
+                status_code=status.HTTP_404_NOT_FOUND,
+                headers=headers,
+            )
         return _render_error_page(
             request,
             runtime=runtime,

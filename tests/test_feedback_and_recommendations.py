@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -204,6 +205,8 @@ def test_recommendations_rank_through_search_service_with_no_llm_and_reflect_fee
 ) -> None:
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    llm_prefixes = ("jobmatch.llm", "jobmatch.agent", "google.genai")
+    before_llm = {m for m in sys.modules if m.startswith(llm_prefixes)}
 
     cfg = _make_config(tmp_path)
     emb_cfg = cfg.limits.embedding
@@ -372,8 +375,26 @@ def test_recommendations_rank_through_search_service_with_no_llm_and_reflect_fee
             ).fetchall()
         ]
     assert surfaces == ["recommend", "recommend"]
-    loaded_llm = [m for m in sys.modules if m.startswith(("jobmatch.llm", "jobmatch.agent", "google.genai"))]
-    assert loaded_llm == [], f"Unexpected LLM modules loaded: {loaded_llm}"
+    after_llm = {m for m in sys.modules if m.startswith(llm_prefixes)}
+    assert after_llm - before_llm == set(), f"Unexpected LLM modules loaded: {sorted(after_llm - before_llm)}"
+
+    # Verify in a clean Python process that the recommendation & feedback modules import zero LLM/agent modules.
+    proc = subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, jobmatch.profile.feedback, jobmatch.api.routes.feedback, "
+                "jobmatch.api.routes.search, jobmatch.search.service; "
+                "bad = [m for m in sys.modules if m.startswith(('jobmatch.llm', 'jobmatch.agent', 'google.genai'))]; "
+                "assert not bad, bad"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_web_job_cards_save_and_dismiss_with_and_without_js(

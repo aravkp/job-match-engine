@@ -82,6 +82,7 @@ def test_smoke_gate_passes_uses_exact_vector_and_blocks_llm(
         exact_vector: bool = False,
         query_vector: Sequence[float] | NDArray[np.float32] | None = None,
         mode: SearchMode = "hybrid",
+        exclude_posting_ids: Sequence[int] | None = None,
     ) -> SearchResponse:
         if mode in {"vector", "hybrid"}:
             observed_exact_flags.append(exact_vector)
@@ -97,6 +98,7 @@ def test_smoke_gate_passes_uses_exact_vector_and_blocks_llm(
             exact_vector=exact_vector,
             query_vector=query_vector,
             mode=mode,
+            exclude_posting_ids=exclude_posting_ids,
         )
 
     monkeypatch.setattr(SearchService, "search", spy_search)

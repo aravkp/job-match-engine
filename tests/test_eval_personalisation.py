@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -10,7 +11,6 @@ import pytest
 from eval.pool import DeterministicFakeReranker, load_qrels, load_queries
 from eval.report import format_ablation_report
 from eval.retrieval import (
-    assert_no_llm_imported,
     evaluate_personalisation,
     run_retrieval_eval,
     tune_feedback_weights,
@@ -24,6 +24,9 @@ def test_cold_start_slices_and_simulated_feedback_remove_shown_items_in_both_arm
     migrated_db_url: str,
     tmp_path: Path,
 ) -> None:
+    llm_prefixes = ("jobmatch.llm", "jobmatch.agent", "google.genai")
+    before_llm = {m for m in sys.modules if m.startswith(llm_prefixes)}
+
     parquet_path, manifest_path, _ = build_smoke_snapshot(tmp_path / "snap")
     result = run_retrieval_eval(
         server_database_url=migrated_db_url,
@@ -33,10 +36,10 @@ def test_cold_start_slices_and_simulated_feedback_remove_shown_items_in_both_arm
         manifest_path=manifest_path,
         split="dev",
         n_resamples=200,
-        enforce_no_llm=True,
     )
 
-    assert_no_llm_imported()
+    after_llm = {m for m in sys.modules if m.startswith(llm_prefixes)}
+    assert after_llm - before_llm == set()
     assert result.is_synthetic is True
 
     # Three cold-start slices: query_only, profile_without_feedback, profile_with_feedback.
@@ -63,8 +66,21 @@ def test_cold_start_slices_and_simulated_feedback_remove_shown_items_in_both_arm
     assert "[SYNTHETIC] Cold-start slices:" in report
     assert "[SYNTHETIC] Simulated-feedback personalisation eval (SIMULATION)" in report
     assert "[SYNTHETIC] Simulation note: Offline simulation:" in report
-    loaded_llm = [m for m in sys.modules if m.startswith(("jobmatch.llm", "jobmatch.agent", "google.genai"))]
-    assert loaded_llm == []
+    final_llm = {m for m in sys.modules if m.startswith(llm_prefixes)}
+    assert final_llm - before_llm == set()
+
+    # In a clean subprocess, personalisation eval modules must import zero LLM/agent modules.
+    proc = subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            "-c",
+            "import eval.retrieval, eval.stats, eval.report; eval.retrieval.assert_no_llm_imported()",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_simulated_feedback_both_arms_exclude_page_one_and_tuning_is_dev_only(
