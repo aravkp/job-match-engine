@@ -1,0 +1,117 @@
+{% if notice %}
+<div class="alert alert-info" role="status">{{ notice }}</div>
+{% endif %}
+
+{% if error_message %}
+<div class="alert alert-error" role="alert">
+  {{ error_message }}
+</div>
+{% endif %}
+
+<section class="panel" aria-label="Conversation">
+  {% if turns %}
+  <div class="chat-thread">
+    {% for item in turns %}
+    <div class="chat-turn">
+      <div class="chat-bubble chat-bubble-user">
+        <p class="chat-role">You (turn {{ item.turn }})</p>
+        <p class="chat-text">{{ item.user_text }}</p>
+      </div>
+
+      {% if item.assistant_text is not none %}
+      <div class="chat-bubble chat-bubble-assistant">
+        <div class="chat-role-row">
+          <p class="chat-role">Assistant</p>
+          {% if item.status == "resting" %}
+          <span class="status-badge status-resting">Resting (search fallback)</span>
+          {% elif item.status == "templated" %}
+          <span class="status-badge status-templated">Templated fallback</span>
+          {% endif %}
+        </div>
+        <p class="chat-text">{{ item.assistant_text }}</p>
+
+        {% if item.cited_jobs %}
+        <div class="cited-jobs">
+          <p class="chat-role">Cited jobs</p>
+          <ul class="cited-jobs-list">
+            {% for job in item.cited_jobs %}
+            <li class="cited-job-item">
+              <a href="{{ job.job_url }}"><strong>{{ job.title }}</strong></a>
+              <span> — {{ job.company }}</span>
+              · <span class="{% if job.location_display == 'not stated' %}not-stated{% endif %}">{{ job.location_display }}</span>
+              · <span class="{% if job.remote_display == 'not stated' %}not-stated{% endif %}">{{ job.remote_display }}</span>
+              · <span class="{% if job.salary_display == 'not stated' %}not-stated{% endif %}">{{ job.salary_display }}</span>
+            </li>
+            {% endfor %}
+          </ul>
+        </div>
+        {% endif %}
+
+        {% if item.follow_up %}
+        <p class="field-hint">{{ item.follow_up }}</p>
+        {% endif %}
+      </div>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="results-summary">Ask about roles, skills, locations, or salaries to start chatting.</p>
+  {% endif %}
+
+  <form
+    method="post"
+    action="/chat"
+    hx-post="/chat"
+    hx-target="#chat-workspace"
+    hx-swap="innerHTML"
+    hx-indicator="#chat-loading"
+    class="form-grid"
+  >
+    <input type="hidden" name="conversation_id" value="{{ conversation_id }}">
+    <div class="field">
+      <label for="chat-message">Your message</label>
+      <textarea
+        id="chat-message"
+        name="message"
+        rows="3"
+        maxlength="{{ max_message_chars }}"
+        placeholder="e.g. python backend engineer in Bengaluru"
+        required
+      >{{ draft_message }}</textarea>
+    </div>
+    <div class="actions-row">
+      <button type="submit">Send</button>
+      <span id="chat-loading" class="htmx-indicator" role="status">Thinking…</span>
+    </div>
+  </form>
+
+  <div class="actions-row chat-secondary-actions">
+    <form method="post" action="/chat/new" class="inline-form">
+      <button type="submit" class="button-secondary">New conversation</button>
+    </form>
+  </div>
+</section>
+
+<section class="panel" aria-labelledby="memory-heading">
+  <h2 id="memory-heading">Stored chat memory</h2>
+  <p class="field-hint">Showing up to the last {{ history_turns_limit }} turns in this conversation and preferences saved from your messages.</p>
+  {% if preferences %}
+  <ul class="reasons-list">
+    {% for pref in preferences %}
+    <li>
+      <strong>{{ pref.key_label }}:</strong> {{ pref.value_display }}
+      {% if pref.message_id is not none %}
+      <span class="muted">(from message #{{ pref.message_id }})</span>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="muted">No saved chat preferences yet.</p>
+  {% endif %}
+
+  <form method="post" action="/chat/memory/delete" class="actions-row">
+    <button type="submit" class="button-secondary">Clear chat history and preferences</button>
+  </form>
+</section>

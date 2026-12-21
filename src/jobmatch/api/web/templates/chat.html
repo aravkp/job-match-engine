@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+
+{% block title %}Assistant chat — Job Match Engine{% endblock %}
+
+{% block content %}
+<h1>Assistant chat</h1>
+
+{% if not signed_in %}
+<section class="panel" aria-labelledby="chat-auth-heading">
+  <h2 id="chat-auth-heading">Sign in or create an account to use chat</h2>
+  <p>Accounts use a random key with no email or name. Search and recommendations work without an assistant.</p>
+  <div class="actions-row">
+    <a class="button" href="/signup">Sign up</a>
+    <a class="button-secondary" href="/signin">Sign in with a key</a>
+  </div>
+</section>
+{% elif not agent_enabled %}
+<section class="panel" aria-labelledby="opt-in-heading">
+  <h2 id="opt-in-heading">Enable the assistant (separate opt-in)</h2>
+
+  <div class="alert alert-info">
+    <p>{{ opt_in_text }}</p>
+  </div>
+
+  {% if error_message %}
+  <div class="alert alert-error" role="alert">
+    {{ error_message }}
+  </div>
+  {% endif %}
+
+  <form method="post" action="/chat/opt-in" class="form-grid">
+    <label class="checkbox-item" for="optin-adult">
+      <input type="checkbox" id="optin-adult" name="is_adult" value="true" required {% if is_adult_checked %}checked{% endif %}>
+      <span>I am 18 or older</span>
+    </label>
+
+    <label class="checkbox-item" for="optin-region">
+      <input type="checkbox" id="optin-region" name="not_in_eea_ch_uk" value="true" required {% if not_in_eea_checked %}checked{% endif %}>
+      <span>I confirm that I am not in the EEA, Switzerland, or the UK</span>
+    </label>
+
+    <label class="checkbox-item" for="optin-accept">
+      <input type="checkbox" id="optin-accept" name="accepted" value="true" required {% if accepted_checked %}checked{% endif %}>
+      <span>I have read the notice above and want to enable assistant chat.</span>
+    </label>
+
+    <div class="actions-row">
+      <button type="submit">Enable assistant</button>
+      <a class="button-secondary" href="/">Back to search</a>
+    </div>
+  </form>
+</section>
+{% else %}
+<p class="field-hint">
+  Do not type your name, email, phone number, or anything private. Messages are pattern-redacted before storage or sending.
+  Limit: {{ max_turns_per_day }} turns/day, {{ max_message_chars }} chars/message.
+</p>
+
+<div id="chat-workspace">
+  {% include "partials/chat_workspace.html" %}
+</div>
+{% endif %}
+{% endblock %}
