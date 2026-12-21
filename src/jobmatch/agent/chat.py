@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from datetime import datetime
+from typing import Protocol
 from uuid import UUID
 
 from psycopg import Connection
@@ -48,6 +49,21 @@ from jobmatch.search.features import PostingRecord
 from jobmatch.search.service import SearchService, load_postings_map
 
 AGENT_SEARCH_SYSTEM_VERSION = "agent-fallback-search-v1"
+
+
+class DailyTurnTracker(Protocol):
+    """Per-user daily turn tracker that persists across privacy memory clears."""
+
+    def try_consume(
+        self,
+        user_id: UUID,
+        *,
+        day_start: datetime,
+        db_count: int,
+        limit: int,
+    ) -> bool: ...
+
+    def rollback(self, user_id: UUID, *, day_start: datetime) -> None: ...
 
 
 class ChatPolicyError(Exception):
@@ -177,6 +193,7 @@ def execute_chat_turn(
     llm_client: LLMClient,
     limits: LimitsConfig,
     now: datetime,
+    turn_counter: DailyTurnTracker | None = None,
 ) -> AgentAnswer:
     """Run one validated chat turn: opt-in/limits, redaction, history, loop, and fallbacks."""
     if not is_adult or not agent_enabled:
@@ -212,50 +229,70 @@ def execute_chat_turn(
 
     now_utc = ensure_utc(now)
     agent_cfg = limits.agent
+    day_start, next_reset = day_window_utc(now_utc, limits.llm.rpd_reset_timezone)
+    retry_after = max(1, int((next_reset - now_utc).total_seconds()))
 
-    with pool.connection() as conn, conn.transaction():
-        turns_today = count_user_turns_today(
-            conn,
-            user_id,
-            now=now_utc,
-            timezone_name=limits.llm.rpd_reset_timezone,
-        )
-        if turns_today >= agent_cfg.max_turns_per_user_per_day:
-            _, next_reset = day_window_utc(now_utc, limits.llm.rpd_reset_timezone)
-            retry_after = max(1, int((next_reset - now_utc).total_seconds()))
-            raise ChatPolicyError(
-                status_code=429,
-                code="daily_turn_limit_exceeded",
-                message=(
-                    f"Daily chat turn limit ({agent_cfg.max_turns_per_user_per_day} turns per day) reached. "
-                    "Try again after the daily reset."
-                ),
-                headers={"Retry-After": str(retry_after)},
+    reserved_turn = False
+    try:
+        with pool.connection() as conn, conn.transaction():
+            if conversation_id is not None:
+                if not conversation_owned_by_user(conn, conversation_id, user_id):
+                    raise ChatPolicyError(
+                        status_code=404,
+                        code="conversation_not_found",
+                        message="Conversation not found.",
+                    )
+                active_conv_id = conversation_id
+            else:
+                active_conv_id = None
+
+            turns_today = count_user_turns_today(
+                conn,
+                user_id,
+                now=now_utc,
+                timezone_name=limits.llm.rpd_reset_timezone,
             )
-
-        if conversation_id is not None:
-            if not conversation_owned_by_user(conn, conversation_id, user_id):
-                raise ChatPolicyError(
-                    status_code=404,
-                    code="conversation_not_found",
-                    message="Conversation not found.",
+            if turn_counter is not None:
+                allowed = turn_counter.try_consume(
+                    user_id,
+                    day_start=day_start,
+                    db_count=turns_today,
+                    limit=agent_cfg.max_turns_per_user_per_day,
                 )
-            active_conv_id = conversation_id
-        else:
-            active_conv_id = create_conversation(conn, user_id)
+            else:
+                allowed = turns_today < agent_cfg.max_turns_per_user_per_day
 
-        turn_num = next_turn_number(conn, active_conv_id)
-        prior_turns = load_recent_turns(conn, active_conv_id, config=agent_cfg)
-        earlier_job_ids = collect_conversation_job_ids(conn, active_conv_id)
-        profile = _load_profile(conn, user_id)
-        preferences, _ = load_preferences(conn, user_id)
-        user_message_id, redacted_stored = append_user_message(
-            conn,
-            conversation_id=active_conv_id,
-            turn=turn_num,
-            message=redacted_message,
-            now=now_utc,
-        )
+            if not allowed:
+                raise ChatPolicyError(
+                    status_code=429,
+                    code="daily_turn_limit_exceeded",
+                    message=(
+                        f"Daily chat turn limit ({agent_cfg.max_turns_per_user_per_day} turns per day) reached. "
+                        "Try again after the daily reset."
+                    ),
+                    headers={"Retry-After": str(retry_after)},
+                )
+            reserved_turn = turn_counter is not None
+
+            if active_conv_id is None:
+                active_conv_id = create_conversation(conn, user_id)
+
+            turn_num = next_turn_number(conn, active_conv_id)
+            prior_turns = load_recent_turns(conn, active_conv_id, config=agent_cfg)
+            earlier_job_ids = collect_conversation_job_ids(conn, active_conv_id)
+            profile = _load_profile(conn, user_id)
+            preferences, _ = load_preferences(conn, user_id)
+            user_message_id, redacted_stored = append_user_message(
+                conn,
+                conversation_id=active_conv_id,
+                turn=turn_num,
+                message=redacted_message,
+                now=now_utc,
+            )
+    except Exception:
+        if reserved_turn and turn_counter is not None:
+            turn_counter.rollback(user_id, day_start=day_start)
+        raise
 
     # Run the tool loop with a connection for read-only lookups and preference updates.
     contents = [*turns_to_llm_contents(prior_turns), user_text(redacted_stored)]

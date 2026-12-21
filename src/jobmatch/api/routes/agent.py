@@ -102,6 +102,7 @@ def run_user_chat_turn(
             llm_client=llm_client,
             limits=runtime.config.limits,
             now=runtime.clock(),
+            turn_counter=runtime.daily_turn_counter,
         )
     except ChatPolicyError as exc:
         raise ApiError(

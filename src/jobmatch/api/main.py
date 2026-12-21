@@ -14,7 +14,7 @@ from psycopg.rows import TupleRow
 from psycopg_pool import ConnectionPool
 
 from jobmatch.api.errors import register_exception_handlers
-from jobmatch.api.limits import InProcessRateLimiter, RequestIdMiddleware
+from jobmatch.api.limits import DailyTurnCounter, InProcessRateLimiter, RequestIdMiddleware
 from jobmatch.api.routes import admin, agent, feedback, health, jobs, profile, search, users, web, web_chat, web_profile
 from jobmatch.api.runtime import (
     AppRuntime,
@@ -51,6 +51,7 @@ def create_app(
     llm_client: LLMClient | None = None,
     llm_client_factory: Callable[[], LLMClient] | None = None,
     rate_limiter: InProcessRateLimiter | None = None,
+    daily_turn_counter: DailyTurnCounter | None = None,
     ingest_runner: IngestRunner | None = None,
     clock: Callable[[], datetime] = utc_now,
     rate_limit_clock: Callable[[], float] | None = None,
@@ -74,6 +75,7 @@ def create_app(
         reranker_factory if reranker_factory is not None else default_reranker_factory(resolved_config)
     )
     resolved_ingest_runner = ingest_runner if ingest_runner is not None else _default_ingest_runner(resolved_config)
+    resolved_turn_counter = daily_turn_counter if daily_turn_counter is not None else DailyTurnCounter()
 
     runtime = AppRuntime(
         config=resolved_config,
@@ -87,6 +89,7 @@ def create_app(
         reranker_factory=resolved_reranker_factory,
         llm_client=llm_client,
         llm_client_factory=llm_client_factory,
+        daily_turn_counter=resolved_turn_counter,
         clock=clock,
     )
 

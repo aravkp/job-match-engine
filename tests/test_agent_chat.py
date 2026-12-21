@@ -6,6 +6,7 @@ import html
 import io
 import json
 import re
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -155,7 +156,9 @@ def test_chat_text_is_redacted_before_storage_model_and_logs(
 
     # Check what the fake model saw
     assert len(spy.seen_contents) >= 1
-    first_user_part = spy.seen_contents[0][-1].parts[0].text or ""  # type: ignore[index]
+    last_parts = spy.seen_contents[0][-1].parts
+    assert last_parts is not None and len(last_parts) >= 1
+    first_user_part = last_parts[0].text or ""
     for secret in (raw_email, raw_phone, raw_linkedin, raw_pan, raw_aadhaar):
         assert secret not in first_user_part
     assert "[email]" in first_user_part
@@ -416,3 +419,88 @@ def test_chat_web_page_renders_cited_jobs_preferences_and_escapes_html(
         assert f'href="/jobs/{posting_ids[1]}"' in page.text
         assert "from message #" in page.text
         assert "not stated" in page.text
+
+
+def test_clearing_memory_does_not_reset_daily_turn_limit(
+    db_pool: ConnectionPool[Connection[TupleRow]], tmp_path: Path
+) -> None:
+    base_cfg = _make_config(tmp_path)
+    limits = base_cfg.limits.model_copy(
+        update={
+            "agent": AgentConfig.model_validate(
+                {**base_cfg.limits.agent.model_dump(), "max_user_message_chars": 40, "max_turns_per_user_per_day": 2}
+            )
+        }
+    )
+    cfg = base_cfg.model_copy(update={"limits": limits})
+    encoder = DeterministicFakeEncoder(cfg.limits.embedding)
+    _seed_postings(db_pool, encoder)
+
+    now = [datetime(2026, 12, 21, 12, 0, tzinfo=UTC)]
+    no_key_client = GeminiLLMClient(limits=limits, settings=Settings(_env_file=None))
+    limiter = InProcessRateLimiter(max_requests=50, window_seconds=60.0)
+    app = create_app(
+        config=cfg,
+        pool=db_pool,
+        encoder=encoder,
+        llm_client=no_key_client,
+        rate_limiter=limiter,
+        clock=lambda: now[0],
+    )
+
+    with TestClient(app, base_url="http://localhost") as client:
+        # 1) API flow: DELETE /v1/memory must not reset daily turn limit
+        headers = _signup_and_headers(client)
+        _opt_in(client, headers)
+
+        # Rejected 404/422 requests must not consume turns
+        bad_conv = client.post(
+            "/v1/agent/chat",
+            json={"conversation_id": str(uuid.uuid4()), "message": "python"},
+            headers=headers,
+        )
+        assert bad_conv.status_code == 404
+        assert client.post("/v1/agent/chat", json={"message": "x" * 41}, headers=headers).status_code == 422
+
+        assert client.post("/v1/agent/chat", json={"message": "python jobs"}, headers=headers).status_code == 200
+        assert client.post("/v1/agent/chat", json={"message": "backend jobs"}, headers=headers).status_code == 200
+        over = client.post("/v1/agent/chat", json={"message": "more jobs"}, headers=headers)
+        assert over.status_code == 429 and over.json()["error"]["code"] == "daily_turn_limit_exceeded"
+
+        assert client.delete("/v1/memory", headers=headers).status_code == 204
+        mem = client.get("/v1/memory", headers=headers)
+        assert mem.status_code == 200 and mem.json()["turns"] == [] and mem.json()["preferences"] == {}
+
+        still_limited = client.post("/v1/agent/chat", json={"message": "after clear"}, headers=headers)
+        assert still_limited.status_code == 429
+        assert still_limited.json()["error"]["code"] == "daily_turn_limit_exceeded"
+
+        # 2) Web /chat flow: POST /chat/memory/delete must not reset daily turn limit
+        su = client.post("/signup", data={"is_adult": "true", "consent": "true"}, follow_redirects=False)
+        assert su.status_code == 303
+        opt = client.post(
+            "/chat/opt-in",
+            data={"is_adult": "true", "not_in_eea_ch_uk": "true", "accepted": "true"},
+            follow_redirects=False,
+        )
+        assert opt.status_code == 303
+
+        assert client.post("/chat", data={"message": "python"}).status_code == 200
+        assert client.post("/chat", data={"message": "backend"}).status_code == 200
+        web_over = client.post("/chat", data={"message": "third"})
+        assert web_over.status_code == 429 and "Daily chat turn limit" in web_over.text
+
+        assert client.post("/chat/memory/delete", follow_redirects=True).status_code == 200
+
+        web_still_nojs = client.post("/chat", data={"message": "after clear"})
+        assert web_still_nojs.status_code == 429
+        assert 'role="alert"' in web_still_nojs.text and "Daily chat turn limit" in web_still_nojs.text
+
+        web_still_htmx = client.post("/chat", data={"message": "after clear"}, headers={"HX-Request": "true"})
+        assert web_still_htmx.status_code == 429
+        assert 'role="alert"' in web_still_htmx.text and "Daily chat turn limit" in web_still_htmx.text
+
+        # Next day after quota reset -> allowed again for both users
+        now[0] = now[0] + timedelta(days=1, hours=1)
+        assert client.post("/v1/agent/chat", json={"message": "next day"}, headers=headers).status_code == 200
+        assert client.post("/chat", data={"message": "next day"}).status_code == 200

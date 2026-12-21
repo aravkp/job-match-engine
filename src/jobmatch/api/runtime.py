@@ -14,7 +14,7 @@ from psycopg import Connection
 from psycopg.rows import TupleRow
 from psycopg_pool import ConnectionPool
 
-from jobmatch.api.limits import InProcessRateLimiter
+from jobmatch.api.limits import DailyTurnCounter, InProcessRateLimiter
 from jobmatch.config import AppConfig
 from jobmatch.db.pool import DatabaseUnavailableError
 from jobmatch.embed.onnx_encoder import OnnxEncoder, TextEncoder
@@ -51,6 +51,7 @@ class AppRuntime:
     reranker_factory: Callable[[], Reranker] | None = None
     llm_client: LLMClient | None = None
     llm_client_factory: Callable[[], LLMClient] | None = None
+    daily_turn_counter: DailyTurnCounter = field(default_factory=DailyTurnCounter)
     clock: Callable[[], datetime] = utc_now
     _encoder_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
     _reranker_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)

@@ -10,7 +10,8 @@ import time
 from collections import deque
 from collections.abc import Callable, MutableMapping
 from dataclasses import dataclass
-from uuid import uuid4
+from datetime import datetime
+from uuid import UUID, uuid4
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -102,6 +103,52 @@ class InProcessRateLimiter:
                 remaining=remaining,
                 retry_after_seconds=0,
             )
+
+
+class DailyTurnCounter:
+    """Thread-safe per-user daily turn counter that survives privacy memory deletion."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._counts: dict[UUID, tuple[datetime, int]] = {}
+
+    def _prune_stale(self, current_day_start: datetime) -> None:
+        stale_users = [uid for uid, (day_start, _) in self._counts.items() if day_start < current_day_start]
+        for uid in stale_users:
+            del self._counts[uid]
+
+    def try_consume(
+        self,
+        user_id: UUID,
+        *,
+        day_start: datetime,
+        db_count: int,
+        limit: int,
+    ) -> bool:
+        """Reserve one turn for `user_id` on `day_start` if `max(tracked, db_count) < limit`."""
+        with self._lock:
+            if len(self._counts) >= _MAX_TRACKED_KEYS and user_id not in self._counts:
+                self._prune_stale(day_start)
+            entry = self._counts.get(user_id)
+            tracked = entry[1] if entry is not None and entry[0] == day_start else 0
+            effective = max(tracked, db_count)
+            if effective >= limit:
+                self._counts[user_id] = (day_start, effective)
+                return False
+            self._counts[user_id] = (day_start, effective + 1)
+            return True
+
+    def rollback(self, user_id: UUID, *, day_start: datetime) -> None:
+        """Release one reserved turn when the DB transaction fails before committing."""
+        with self._lock:
+            entry = self._counts.get(user_id)
+            if entry is not None and entry[0] == day_start and entry[1] > 0:
+                self._counts[user_id] = (day_start, entry[1] - 1)
+
+    def forget(self, user_id: UUID) -> None:
+        """Remove tracked turn state when an account is erased (never on memory-only clear)."""
+        with self._lock:
+            self._counts.pop(user_id, None)
 
 
 def _extract_incoming_request_id(scope: Scope) -> str:

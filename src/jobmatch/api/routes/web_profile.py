@@ -192,6 +192,7 @@ def account_delete(
         )
     with runtime.pool.connection() as conn, conn.transaction():
         delete_user(conn, user.user_id)
+    runtime.daily_turn_counter.forget(user.user_id)
     page = templates.TemplateResponse(
         request,
         "account_deleted.html",

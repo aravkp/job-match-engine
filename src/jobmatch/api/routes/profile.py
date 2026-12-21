@@ -118,11 +118,13 @@ async def post_resume(
 @router.delete("/me", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
 def delete_me(
     user: Annotated[AuthenticatedUser, Depends(require_authenticated_user)],
+    runtime: Annotated[AppRuntime, Depends(get_runtime)],
     pool: Annotated[ConnectionPool[Connection[TupleRow]], Depends(get_pool)],
 ) -> Response:
     """Delete the account and everything tied to it."""
     with pool.connection() as conn, conn.transaction():
         delete_user(conn, user.user_id)
+    runtime.daily_turn_counter.forget(user.user_id)
     response = Response(status_code=status.HTTP_204_NO_CONTENT)
     response.delete_cookie(SESSION_COOKIE_NAME, path="/")
     return response
