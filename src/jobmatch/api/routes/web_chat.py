@@ -372,10 +372,12 @@ def chat_opt_in_submit(
 
 
 @router.post("/chat", response_class=HTMLResponse)
-async def chat_submit(
+def chat_submit(
     request: Request,
     response: Response,
     runtime: Annotated[AppRuntime, Depends(get_runtime)],
+    message: Annotated[str | None, Form()] = None,
+    conversation_id: Annotated[str | None, Form()] = None,
 ) -> HTMLResponse:
     """Handle chat message POST submissions for both plain HTML POST (no JS) and HTMX."""
     is_htmx = request.headers.get("hx-request", "").strip().lower() == "true"
@@ -420,11 +422,8 @@ async def chat_submit(
             status_code=status.HTTP_401_UNAUTHORIZED,
         )
 
-    form = await request.form()
-    raw_msg = form.get("message")
-    message_text = raw_msg if isinstance(raw_msg, str) else ""
-    raw_conv = form.get("conversation_id")
-    conv_str = raw_conv.strip() if isinstance(raw_conv, str) else ""
+    message_text = message if isinstance(message, str) else ""
+    conv_str = conversation_id.strip() if isinstance(conversation_id, str) else ""
     conv_uuid: UUID | None = None
     if conv_str:
         try:
