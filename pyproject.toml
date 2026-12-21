@@ -62,7 +62,7 @@ init_typed = true
 warn_required_dynamic_aliases = true
 
 [[tool.mypy.overrides]]
-module = ["onnxruntime", "onnxruntime.*", "datasketch", "datasketch.*", "pyarrow", "pyarrow.*", "bm25s", "bm25s.*", "ranx", "ranx.*"]
+module = ["onnxruntime", "onnxruntime.*", "datasketch", "datasketch.*", "pyarrow", "pyarrow.*", "bm25s", "bm25s.*", "ranx", "ranx.*", "playwright", "playwright.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
