@@ -1,0 +1,150 @@
+{
+  "benchmark": "scale_latency",
+  "data_origin": "made-up data (SYNTHETIC)",
+  "what_was_measured": "First-stage hybrid retrieval (Postgres full-text + HNSW vector + RRF, no rerank), Postgres database and HNSW index byte sizes, and HNSW recall@100 against exact search on 10,000 postings (0 real, 10,000 made-up) using clustered random unit vectors (36 clusters, seeded from track summaries via query encoder, sigma=0.45, seed=42) and OnnxEncoder query vectors.",
+  "corpus": {
+    "total_postings": 10000,
+    "real_postings": 0,
+    "synthetic_postings": 10000,
+    "active_canonical": 10000,
+    "embedded_postings": 10000,
+    "avg_description_chars": 3104.0,
+    "vector_description": "clustered random unit vectors (36 clusters, seeded from track summaries via query encoder, sigma=0.45, seed=42)",
+    "vector_method": "clustered_random_unit_vectors",
+    "real_vectors": 0,
+    "synthetic_vectors": 10000,
+    "cluster_count": 36,
+    "cluster_sigma": 0.45,
+    "cluster_basis": "encoder_track_seeds",
+    "seed": 42,
+    "real_source": "none",
+    "query_encoder": "OnnxEncoder",
+    "embedding_model": "bge-small-en-v1.5",
+    "embedding_model_id": 1,
+    "embedding_dims": 384
+  },
+  "host": {
+    "os": "Darwin 27.0.0",
+    "machine": "arm64",
+    "processor": "arm",
+    "cpu_count": 8,
+    "python": "3.12.16",
+    "label": "local Darwin arm64, 8 logical cores"
+  },
+  "database": {
+    "name": "jm_bench_76608_49cf71f2",
+    "server_version": "PostgreSQL 18.3 (Postgres.app)",
+    "pgvector_version": "0.8.1"
+  },
+  "config": {
+    "ef_search": 100,
+    "iterative_scan": "strict_order",
+    "candidates_per_retriever": 100,
+    "rrf_k": 60,
+    "fts_max_df_ratio": 0.2,
+    "query_count": 20,
+    "repeats": 3,
+    "filter_label": "remote_types=[hybrid], include_unknown=False",
+    "filter_fraction": 0.273
+  },
+  "measured": {
+    "posting_count": 10000,
+    "load_seconds": 39.13,
+    "first_stage_unfiltered": {
+      "count": 60,
+      "p50_ms": 39.545,
+      "p95_ms": 46.884,
+      "mean_ms": 40.588,
+      "min_ms": 35.453,
+      "max_ms": 61.539
+    },
+    "first_stage_filtered_quarter": {
+      "count": 60,
+      "p50_ms": 27.285,
+      "p95_ms": 33.079,
+      "mean_ms": 27.947,
+      "min_ms": 26.31,
+      "max_ms": 33.777
+    },
+    "end_to_end_no_rerank": {
+      "count": 60,
+      "p50_ms": 40.037,
+      "p95_ms": 47.376,
+      "mean_ms": 41.092,
+      "min_ms": 35.919,
+      "max_ms": 62.032
+    },
+    "stages_unfiltered": {
+      "fulltext": {
+        "count": 60,
+        "p50_ms": 27.466,
+        "p95_ms": 34.481,
+        "mean_ms": 28.45,
+        "min_ms": 23.661,
+        "max_ms": 49.422
+      },
+      "vector": {
+        "count": 60,
+        "p50_ms": 11.558,
+        "p95_ms": 12.718,
+        "mean_ms": 11.673,
+        "min_ms": 10.986,
+        "max_ms": 13.986
+      },
+      "fusion": {
+        "count": 60,
+        "p50_ms": 0.463,
+        "p95_ms": 0.485,
+        "mean_ms": 0.465,
+        "min_ms": 0.429,
+        "max_ms": 0.644
+      }
+    },
+    "storage": {
+      "posting_count": 10000,
+      "embedded_count": 10000,
+      "database_bytes": 119158463,
+      "database_mb": 113.64,
+      "postings_table_bytes": 73883648,
+      "postings_table_mb": 70.46,
+      "fts_and_skills_gin_bytes": 12492800,
+      "fts_and_skills_gin_mb": 11.91,
+      "embeddings_table_and_pkey_bytes": 9805824,
+      "embeddings_table_and_pkey_mb": 9.35,
+      "hnsw_index_bytes": 11714560,
+      "hnsw_index_mb": 11.17,
+      "bytes_per_posting": 11915.85,
+      "kb_per_posting": 11.637,
+      "hnsw_bytes_per_posting": 1171.46
+    },
+    "hnsw_recall_at_100": {
+      "ef_search": 100,
+      "unfiltered_mean": 0.854,
+      "unfiltered_min": 0.16,
+      "filtered_quarter_mean": 0.8355,
+      "filtered_quarter_min": 0.17,
+      "queries": 20
+    }
+  },
+  "extrapolated": {
+    "method": "Linear byte scaling from measured bytes_per_posting and hnsw_bytes_per_posting. Latency and recall are NOT linearly extrapolated because HNSW and GIN search scale sub-linearly while memory working-set spills cause non-linear tail latency jumps.",
+    "targets": [
+      {
+        "target_postings": 100000,
+        "estimated_database_bytes": 1191585000,
+        "estimated_database_mb": 1136.38,
+        "estimated_hnsw_index_bytes": 117146000,
+        "estimated_hnsw_index_mb": 111.72,
+        "note": "Linear byte scaling from 10,000 measured postings; does not account for shared_buffers fit vs disk I/O at larger RAM footprints."
+      },
+      {
+        "target_postings": 1000000,
+        "estimated_database_bytes": 11915850000,
+        "estimated_database_mb": 11363.84,
+        "estimated_hnsw_index_bytes": 1171460000,
+        "estimated_hnsw_index_mb": 1117.19,
+        "note": "Linear byte scaling from 10,000 measured postings; does not account for shared_buffers fit vs disk I/O at larger RAM footprints."
+      }
+    ]
+  }
+}

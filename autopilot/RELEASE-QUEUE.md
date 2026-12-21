@@ -588,3 +588,24 @@ Order: complete after Phase 0 (`llm.judge_model` chosen from a different family 
   ```
 - **Risk:** Medium on free-tier RPD (~360 agent calls across 40 scenarios × 3 trials, plus 80 judge calls); per-trial caching by `(scenario, trial, commit)` and `llm_cache` prevent duplicate spend if interrupted.
 - **Rollback:** `rm -f eval/results/agent_eval.json eval/results/judge.json` (or `git checkout -- eval/results/`).
+
+---
+
+## Phase 8 (T29): 100k local scale benchmark (`make bench`)
+
+Order: complete locally once your ingested corpus (and/or `eval/private/corpus.parquet`) is ready and before filling the Scale table in `README.md` (T31). Run locally only — never against free hosted Postgres (Neon Free's 1 GB storage limit is smaller than the 100k database).
+
+### 1. Run the 100k benchmark locally against Postgres
+- **What:** Run `make bench` (`BENCH_N=100000`), which creates a temporary `jm_bench_*` database on your local Postgres server, loads real active canonical postings (from `$DATABASE_URL` or `eval/private/corpus.parquet` when present) plus made-up postings with clustered random unit vectors up to `100,000`, measures first-stage hybrid latency (`p50`/`p95`), database and HNSW index sizes, and HNSW `recall@100` against exact search, writes `bench/results/latency-<UTC date>.json` and `.md` (keeping measured and extrapolated numbers in separate fields), and drops `jm_bench_*`.
+- **Exact commands:**
+  ```sh
+  # Ensure local Postgres is running and DATABASE_URL points to it (e.g., postgresql://postgres@localhost:5432/jobmatch):
+  make bench
+  # Or specify a separate source database for real postings:
+  # uv run python -m bench.latency --n 100000 --database-url "$DATABASE_URL" --source-database-url "$REAL_DATABASE_URL"
+  ```
+- **Expected time and disk use** (grounded in our 10k synthetic benchmark [bench/results/latency-2026-12-21.json](file:///Users/aravkapoor/job-match-engine-autopilot/bench/results/latency-2026-12-21.json) and [docs/DEPLOY.md](file:///Users/aravkapoor/job-match-engine-autopilot/docs/DEPLOY.md)):
+  - **Expected time:** ~7–15 minutes locally (10k load took `39.1 s` and total 10k run took `~46 s`; incremental HNSW index inserts grow super-linearly with `O(N log N)` and exact-search recall checks scan 100k rows 40 times).
+  - **Expected disk use:** ~`1.14 GiB` (`1,136 MiB` extrapolated from `113.64 MiB` at 10k / `11.64 KiB/posting`, including ~`112 MiB` for `posting_embeddings_m1_hnsw`, matching `docs/DEPLOY.md`'s measured `1,106 MB`); keep at least `2 GiB` of free disk space for transient WAL/temp files before `jm_bench_*` is dropped.
+- **Risk:** Low. Runs inside an isolated temporary database `jm_bench_<pid>_<hex>` and drops it on exit; refuses to write into any database containing non-synthetic postings. Never run on the Oracle VM during live traffic or against Neon Free.
+- **Rollback:** `rm -f bench/results/latency-*.json bench/results/latency-*.md` (or `git checkout -- bench/results/`). If an interrupted run left a `jm_bench_*` database behind, drop it with `dropdb <db_name>`.
