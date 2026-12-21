@@ -1,6 +1,6 @@
 # Autopilot status
 
-Updated 21/12/2026, 5:29:53 am. 25 of 31 done, 0 blocked.
+Updated 21/12/2026, 9:44:17 am. 26 of 31 done, 0 blocked.
 
 | Task | Phase | What | Status | Notes |
 |---|---|---|---|---|
@@ -28,7 +28,7 @@ Updated 21/12/2026, 5:29:53 am. 25 of 31 done, 0 blocked.
 | T22 | 5 LLM extraction | LLM extractor in batches of 8, and the Hacker News adapter | done | verify.sh passes (839 tests). Read the diff for hn.py, registry (one file, one line), llm.py evidence-quote check, and config (all 11 llm_fields_enabled still false, no limits changed). Tests cover batching by item id, single-item retry, split of unparsable batch, quote drop, 0 requests on rerun, bu |
 | T23 | 5 LLM extraction | Extraction eval and filter eval, and Phase 5 report | done | Ran verify.sh: passed, 845 tests, ruff and mypy clean, make eval-smoke ok. (1) Hand-example test checks every metric with hand-worked numbers: skills P/R/F1 after alias mapping, seniority/remote/visa accuracy and per-class F1 including unknown, countries and eligible set F1, salary within 5% after F |
 | T24 | 6 Profiles | Profiles, local resume parsing that stores nothing, erasure, export and the privacy page | done | Checked: verify.sh passes on ea0d4eb (817 tests, ruff, mypy, migrations up/down/up, eval smoke). Read the diff: resume_parse, resume_upload, profile and web_profile routes, accounts.sql/py, profile_view, the middleware change, schedule, and the tests. Acceptance: (1) GET/PUT /v1/profile tried live,  |
-| T25 | 6 Profiles | Feedback, feedback shift, recommendations and cold start | todo |  |
+| T25 | 6 Profiles | Feedback, feedback shift, recommendations and cold start | done | verify.sh passes (854 tests, eval smoke). Checked: feedback records kind/search_id/rank; shift matches hand example with config weights; /v1/recommendations goes through SearchService with no LLM imports; smoke output has the 3 cold-start slices + simulated-feedback comparison, all [SYNTHETIC] and l |
 | T26 | 7 Agent | Agent tools and the tool loop | done | verify.sh passes (772 tests, lint, mypy, migrations, smoke eval). Read loop.py against the ARCHITECTURE run_turn sketch: call limit, forced final on the last step, extras beyond max_parallel_tool_calls answered with an error, one response per call in order with id and name, content appended unmodifi |
 | T27 | 7 Agent | Answer validation, memory, chat endpoints and chat page | todo |  |
 | T28 | 7 Agent | Agent eval and judge harness, and Phase 7 report | todo |  |
