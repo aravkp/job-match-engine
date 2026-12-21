@@ -14,6 +14,7 @@ AGENT_CACHE_DIR ?= eval/private/agent_cache
 AGENT_EVAL_OUT ?= eval/results/agent_eval.json
 JUDGE_LABELS ?= eval/labels/judge.jsonl
 JUDGE_OUT ?= eval/results/judge.json
+BENCH_N ?= 100000
 
 up:
 	docker compose up -d db
@@ -64,5 +65,4 @@ eval-llm:
 	uv run --group label python -m eval.judge --labels "$(JUDGE_LABELS)" --out "$(JUDGE_OUT)" $(if $(CACHE_ONLY),--cache-only,)
 
 bench:
-	@echo "not built yet (see autopilot/tasks.json)"
-	@exit 2
+	uv run python -m bench.latency --n $(BENCH_N)
