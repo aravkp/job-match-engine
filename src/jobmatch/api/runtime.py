@@ -7,7 +7,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 from fastapi import Depends, Request
 from psycopg import Connection
@@ -18,10 +18,11 @@ from jobmatch.api.limits import InProcessRateLimiter
 from jobmatch.config import AppConfig
 from jobmatch.db.pool import DatabaseUnavailableError
 from jobmatch.embed.onnx_encoder import OnnxEncoder, TextEncoder
-from jobmatch.llm.base import LLMClient
-from jobmatch.llm.gemini import build_llm_client
 from jobmatch.queue.schedule import IngestTriggerResult
 from jobmatch.search.rerank import NoopReranker, OnnxReranker, Reranker
+
+if TYPE_CHECKING:
+    from jobmatch.llm.base import LLMClient
 
 IngestRunner = Callable[[ConnectionPool[Connection[TupleRow]]], IngestTriggerResult]
 
@@ -86,6 +87,8 @@ class AppRuntime:
                 if self.llm_client_factory is not None:
                     self.llm_client = self.llm_client_factory()
                 else:
+                    from jobmatch.llm.gemini import build_llm_client
+
                     self.llm_client = build_llm_client(
                         limits=self.config.limits,
                         settings=self.config.settings,
