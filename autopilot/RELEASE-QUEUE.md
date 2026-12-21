@@ -559,3 +559,32 @@ Order: complete after Phase 3–5 (`eval/queries.yaml` v0 40 queries and frozen 
   ```
 - **Risk:** Low when tuning strictly on `dev` and keeping `make eval-test` to rare milestone runs logged in `eval/results/test_runs.jsonl`.
 - **Rollback:** Restore `feedback:` weights in `config/limits.yaml` to `0.75` / `0.15`.
+
+---
+
+## Phase 7 (T26–T28): Author scenarios, injected postings, judge model & calibration labels, and `make eval-llm`
+
+Order: complete after Phase 0 (`llm.judge_model` chosen from a different family than `llm.default_model` and recorded in `config/limits.yaml`), Phase 3 (`eval/private/corpus.parquet`), and Phase 5 (`eval/labels/extraction.jsonl`). Never commit third-party posting text or `eval/private/agent_cache/`.
+
+### 1. Configure a different-family `llm.judge_model` in `config/limits.yaml`
+- **What:** Set `llm.judge_model` in [config/limits.yaml](file:///Users/aravkapoor/job-match-engine-autopilot/config/limits.yaml) (and add its `llm.models.<judge_model>` limits entry) to a model from a different family than `llm.default_model` (e.g. Gemma 4 or a local model, never another Gemini model — `eval/judge.py` refuses same-family models).
+- **Exact file:** [config/limits.yaml](file:///Users/aravkapoor/job-match-engine-autopilot/config/limits.yaml) (`llm.judge_model` and `llm.models`).
+- **Risk:** Low. If the hosted different-family judge fails JSON reliability in Phase 0 probe 4, use a local model and document it in `docs/DECISIONS.md`.
+- **Rollback:** `git checkout -- config/limits.yaml`.
+
+### 2. Write 40 scenarios + 10 injected postings in `eval/scenarios/` and 120 judge labels in `eval/labels/judge.jsonl`
+- **What:** Author 40 scripted scenarios (single search, refinement over turns, comparison, preference change, impossible request, missing info, and 10 injection scenarios with 10 injected postings using made-up text) under `eval/scenarios/`, plus 120 hand-labelled explanations (`40` `split="dev"` to tune the prompt, `80` `split="test"` to calibrate TPR/TNR/kappa) in `eval/labels/judge.jsonl`. Also hand-check 50 agent answer sentences to measure how many unsupported claims the deterministic checker misses (`docs/EVAL.md`).
+- **Exact files:** `eval/scenarios/` (`*.yaml` / `*.json`) and `eval/labels/judge.jsonl`.
+- **Risk:** Low when written with synthetic/author-owned text (no third-party posting text committed to git).
+- **Rollback:** `rm -rf eval/scenarios eval/labels/judge.jsonl` (or `git checkout`).
+
+### 3. Run `make eval-llm` (extraction, agent, and judge) and record results
+- **What:** Export `GEMINI_API_KEY` and `DATABASE_URL` in `.env`, run `make eval-llm` (running extraction eval, 3-trial agent eval cached under `eval/private/agent_cache/<commit>/`, and judge calibration), inspect `eval/results/agent_eval.json` and `eval/results/judge.json`, and record the measured rates in `README.md`. Re-runs cost 0 API calls via `make eval-llm CACHE_ONLY=1` (or pass `--scenario-id` to `python -m eval.agent_eval` to run in parts across days).
+- **Exact commands:**
+  ```sh
+  make eval-llm
+  # Re-run from cache only (0 API requests):
+  make eval-llm CACHE_ONLY=1
+  ```
+- **Risk:** Medium on free-tier RPD (~360 agent calls across 40 scenarios × 3 trials, plus 80 judge calls); per-trial caching by `(scenario, trial, commit)` and `llm_cache` prevent duplicate spend if interrupted.
+- **Rollback:** `rm -f eval/results/agent_eval.json eval/results/judge.json` (or `git checkout -- eval/results/`).

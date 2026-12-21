@@ -9,6 +9,11 @@ EVAL_TEST_OUT ?= eval/results/retrieval_test.json
 TEST_RUNS_LOG ?= eval/results/test_runs.jsonl
 EXTRACTION_LABELS ?= eval/labels/extraction.jsonl
 EXTRACTION_OUT ?= eval/results/extraction.json
+SCENARIOS_DIR ?= eval/scenarios
+AGENT_CACHE_DIR ?= eval/private/agent_cache
+AGENT_EVAL_OUT ?= eval/results/agent_eval.json
+JUDGE_LABELS ?= eval/labels/judge.jsonl
+JUDGE_OUT ?= eval/results/judge.json
 
 up:
 	docker compose up -d db
@@ -55,6 +60,8 @@ eval-test:
 
 eval-llm:
 	uv run --group label python -m eval.extraction --labels "$(EXTRACTION_LABELS)" --snapshot "$(SNAPSHOT)" --manifest "$(MANIFEST)" --out "$(EXTRACTION_OUT)" $(if $(CACHE_ONLY),--cache-only,)
+	uv run --group label python -m eval.agent_eval --scenarios "$(SCENARIOS_DIR)" --snapshot "$(SNAPSHOT)" --manifest "$(MANIFEST)" --cache-dir "$(AGENT_CACHE_DIR)" --out "$(AGENT_EVAL_OUT)" $(if $(CACHE_ONLY),--cache-only,)
+	uv run --group label python -m eval.judge --labels "$(JUDGE_LABELS)" --out "$(JUDGE_OUT)" $(if $(CACHE_ONLY),--cache-only,)
 
 bench:
 	@echo "not built yet (see autopilot/tasks.json)"
