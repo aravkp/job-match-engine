@@ -5,12 +5,11 @@ llm:
   judge_model: null            # chosen in Phase 0; must be a different model family from default_model
   models:
     gemini-3.5-flash-lite:
-      # UNCONFIRMED: from third-party readings of AI Studio (Oct 2026). Google does not publish them.
-      # Replace with your own numbers: AI Studio > your project > rate limits.
+      # Read from AI Studio > Default Gemini Project > rate limits (free tier, no billing).
       rpm: 15
       rpd: 500
       input_tpm: 250000
-      checked_on: null         # fill in the date you read it
+      checked_on: 2026-12-21
       # Paid-tier prices in USD per million tokens, used only to report "what this would cost"
       paid_input_usd: 0.30
       paid_output_usd: 2.50
