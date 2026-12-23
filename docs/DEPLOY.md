@@ -6,10 +6,10 @@ Provider limits change often. Checked 15 December 2026, AWS rows 23 December 202
 
 | | Primary | Fallback |
 |---|---|---|
-| App and worker | AWS EC2 `t4g.small` (2 vCPU Graviton, 2 GB, ARM64), Mumbai, Free plan | Render free web service; ingestion in GitHub Actions |
+| App and worker | AWS EC2 `t4g.small` (2 vCPU Graviton, 2 GB, ARM64), Sydney, Free plan | Render free web service; ingestion in GitHub Actions |
 | Database | Postgres in the same compose file | Neon Free |
 | Models | fp32 ONNX | int8 ONNX, to fit 512 MB |
-| Cost | About $14 a month, paid from the $100 sign-up credit for the Free plan's 6 months; then a paid plan or a move | $0 |
+| Cost | About $21 a month, paid from Free plan credits ($101.59 left on 2026-12-23, plan ends 2027-06-05); then a paid plan or a move | $0 |
 
 Oracle was the first plan; the author chose AWS instead on 2026-12-23 (`docs/DECISIONS.md` #59). If the AWS account fails, use the fallback and move on.
 
@@ -17,8 +17,8 @@ Oracle was the first plan; the author chose AWS instead on 2026-12-23 (`docs/DEC
 
 | Provider | Limit | Effect on the design |
 |---|---|---|
-| [AWS Free plan](https://aws.amazon.com/free/free-tier-faqs/) | $100 credit at sign-up, up to $100 more for set tasks. Ends when the credits run out **or after 6 months**, whichever is first. The account is deleted 90 days later unless upgraded to a paid plan | Size the server so $100 lasts 6 months. Calendar reminder at 5 months: upgrade or move. Keep backups outside AWS (R2) |
-| [EC2 `t4g.small`](https://aws-pricing.com/t4g.small.html), Mumbai | About $0.0112 an hour (third-party price lists, not confirmed on AWS's page), so about $8 a month. Plus about $3.60 for the public IPv4 address and about $2 for 20 GB of gp3 disk | 2 GB RAM is tight: small Postgres cache, swap file, measure on the host. Credit specification Standard, so CPU bursts never bill extra |
+| [AWS Free plan](https://aws.amazon.com/free/free-tier-faqs/) | $100 credit at sign-up, up to $100 more for set tasks. Ends when the credits run out **or after 6 months**, whichever is first. The account is deleted 90 days later unless upgraded to a paid plan | At $21 a month the remaining credits last until about mid-May 2027; the budget and EC2 launch tasks ($20 each) would cover the rest. Calendar reminder for 1 May 2027: upgrade or move. Keep backups outside AWS (R2) |
+| EC2 `t4g.small`, Sydney | $0.0212 an hour (AWS Price List API, 2026-12-23), so about $15.50 a month. Plus about $3.60 for the public IPv4 address and about $2 for 20 GB of gp3 disk | 2 GB RAM is tight: small Postgres cache, swap file, measure on the host. Credit specification Standard, so CPU bursts never bill extra |
 | Oracle A1 (not used) | 2 OCPU / 12 GB, free indefinitely, but capacity and sign-up uncertain | Revisit if the AWS bill after the Free plan is unwelcome |
 | [Neon Free](https://neon.com/faqs/free-plan-limits-and-quotas) | 1 GB storage and 5 GB transfer per project, 100 compute hours a month, sleeps after 5 minutes | Writes fail at 1 GB. Keep to 40k postings or fewer. Do not poll the queue from an always-on process, or the hours run out |
 | [Render free](https://render.com/articles/do-render-apps-sleep-or-have-cold-starts) | 512 MB RAM, sleeps after 15 minutes, about 1 minute to wake | int8 models only. Say "first load takes a minute" on the page |
@@ -62,9 +62,9 @@ At 500 requests a day (unconfirmed), keeping 350 for extraction and 8 postings p
 
 ## Server checklist
 
-- Region `ap-south-1` (Mumbai). Build the image on the server (native `linux/arm64`); the multi-arch build is only for the Render fallback.
-- Open only ports 80, 443 and SSH (your IP only) in the security group. Key-only SSH, IMDSv2 only, Elastic IP.
-- 2 GB swap file. Credit specification Standard. A $20 monthly budget alert.
+- Region `ap-southeast-2` (Sydney): an organization policy on the account denies EC2 in Mumbai. Build the image on the server (native `linux/arm64`); the multi-arch build is only for the Render fallback.
+- Open only ports 80 and 443 in the security group. No SSH: administer through SSM Session Manager and Run Command. IMDSv2 only, Elastic IP.
+- 2 GB swap file. Credit specification Standard. A $30 monthly budget alert that ignores credits.
 - Free HTTPS needs a hostname; a free dynamic DNS name works.
 - `PG_SHARED_BUFFERS=256MB` and `PG_MAINTENANCE_WORK_MEM=128MB` in `.env`. Set log rotation for Docker.
 - Nightly `pg_dump`, encrypted, to object storage outside the VM. It contains user data, so never store it on GitHub. Test a restore in Phase 8.

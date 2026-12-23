@@ -28,7 +28,7 @@ Finished work that a person has to switch on, as one ordered list. Nothing here 
 | 11 | Eyeball check 10 random postings per source against their live web pages | T11 | Low |
 | 12 | Hand-check 50 candidate duplicate pairs and measure dedup precision | T11 | Low |
 | 13 | Multi-arch container image build (`linux/amd64` and `linux/arm64`) | T15 | Medium |
-| 14 | Provision the AWS t4g.small server (Mumbai), security group, Elastic IP, swap, DNS, and HTTPS prerequisites | T15 | High |
+| 14 | Provision the AWS t4g.small server (Sydney), security group, Elastic IP, swap, DNS, and HTTPS prerequisites | T15 | High |
 | 15 | First deploy with HTTPS (`Caddyfile` + `docker-compose.yml` `--profile prod`) | T15 | Medium |
 | 16 | Rebuild and redeploy with the reranker, then confirm search is not degraded | T19 | Low |
 | 17 | Verify the daily schedule (`worker`) and three consecutive daily runs | T15 | Low |
@@ -225,20 +225,19 @@ Finished work that a person has to switch on, as one ordered list. Nothing here 
 - **Risk:** Medium. First build downloads Debian slim layers, Python wheels from `uv.lock`, and ~130 MB of ONNX weights from Hugging Face. Ensure `.env` exists locally (copied from `.env.example`) before running `docker compose`.
 - **Rollback:** `docker compose down` stops local containers; `docker buildx rm jobmatch-builder` removes the builder instance.
 
-### 14. Provision the AWS t4g.small server (Mumbai), security group, Elastic IP, swap, DNS, and HTTPS prerequisites
+### 14. Provision the AWS t4g.small server (Sydney), security group, Elastic IP, swap, DNS, and HTTPS prerequisites
 - **From:** T15 (Phase 2), moved from Oracle to AWS by `docs/DECISIONS.md` #59
-- **Before:** An AWS account on the **Free plan** in `ap-south-1` (Mumbai), and `aws login` working on your Mac. The Free plan ends when the credits run out or after 6 months, whichever comes first; AWS deletes the account 90 days later unless you upgrade to a paid plan. Put a reminder in your calendar for 5 months after sign-up. An SSH key at `~/.ssh/id_ed25519.pub`.
-- **What:** Create one `t4g.small` instance (2 vCPU Graviton, 2 GB RAM, `linux/arm64`) with a security group that allows only 80, 443 and your own IP on 22, a 20 GB gp3 disk, an Elastic IP, and IMDSv2 required. On the server: a 2 GB swap file, key-only SSH, Docker with log rotation. Point DNS at the Elastic IP before starting Caddy.
+- **Before:** An AWS account on the **Free plan** in `ap-southeast-2` (Sydney; an organization policy denies EC2 in Mumbai), and `aws login` working on your Mac. The Free plan ends when the credits run out or after 6 months, whichever comes first; AWS deletes the account 90 days later unless you upgrade to a paid plan. This plan ends 2027-06-05, and the credits may run out around mid-May: put a reminder in your calendar for 1 May 2027.
+- **What:** Create one `t4g.small` instance (2 vCPU Graviton, 2 GB RAM, `linux/arm64`) with a security group that allows only 80 and 443, a 20 GB gp3 disk, an Elastic IP, and IMDSv2 required. On the server: a 2 GB swap file, Docker with log rotation. Point DNS at the Elastic IP before starting Caddy.
 - **Exact click-path and commands:**
-  1. **Instance (EC2 console, region Asia Pacific (Mumbai) `ap-south-1`):** Launch instance -> name `jobmatch` -> AMI **Ubuntu Server 24.04 LTS, 64-bit (Arm)** -> type **`t4g.small`** (must show "Free tier eligible") -> key pair: import `~/.ssh/id_ed25519.pub` -> storage **20 GiB gp3** -> Advanced details: **Credit specification: Standard** (the default for t4g is Unlimited, which bills extra CPU against your credits) and **Metadata version: V2 only**.
-  2. **Security group (the only firewall layer on AWS):** inbound TCP `80` from `0.0.0.0/0` and `::/0`, TCP `443` from `0.0.0.0/0` and `::/0`, TCP `22` from **My IP** only. Never open `5432`. If your home IP changes, edit the SSH rule rather than opening it to everyone. Ubuntu on AWS has no host firewall rules to edit, so there is no Oracle-style iptables step.
+  1. **Instance (EC2 console, region Asia Pacific (Sydney) `ap-southeast-2`):** Launch instance -> name `jobmatch` -> AMI **Ubuntu Server 24.04 LTS, 64-bit (Arm)** -> type **`t4g.small`** (must show "Free tier eligible") -> key pair: none; IAM instance profile with only `AmazonSSMManagedInstanceCore` -> storage **20 GiB gp3** -> Advanced details: **Credit specification: Standard** (the default for t4g is Unlimited, which bills extra CPU against your credits) and **Metadata version: V2 only**.
+  2. **Security group (the only firewall layer on AWS):** inbound TCP `80` from `0.0.0.0/0` and `::/0`, TCP `443` from `0.0.0.0/0` and `::/0`. Never open `22` or `5432`; log in through EC2 -> Connect -> Session Manager. Ubuntu on AWS has no host firewall rules to edit, so there is no Oracle-style iptables step.
   3. **Elastic IP:** EC2 -> Elastic IPs -> Allocate -> Associate with the `jobmatch` instance, so the address survives a stop and start. It costs the same as any public IPv4 address; release it if you delete the server, because an unattached one still costs money.
-  4. **Swap, SSH, Docker (on the server, `ssh ubuntu@<elastic-ip>`):**
+  4. **Swap and Docker (on the server, through Session Manager):**
      ```sh
      sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
      echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
      echo 'vm.swappiness=10' | sudo tee /etc/sysctl.d/99-swappiness.conf && sudo sysctl --system
-     sudo grep -E '^\s*PasswordAuthentication' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/* # must say "no"
      ```
      Install Docker Engine and the Compose v2 plugin from Docker's apt repository, add `ubuntu` to the `docker` group, and set log rotation in `/etc/docker/daemon.json`:
      ```json
@@ -248,9 +247,9 @@ Finished work that a person has to switch on, as one ordered list. Nothing here 
      }
      ```
      Then `sudo systemctl restart docker`.
-  5. **Budget alert (Billing console):** Budgets -> create a monthly cost budget of `$20` with an email alert at 80%, so an unexpected charge shows up before the credits are gone.
+  5. **Budget alert (Billing console):** Budgets -> create a monthly cost budget of `$30`, with credits excluded so real usage shows, with an email alert at 80%, so an unexpected charge shows up before the credits are gone.
   6. **DNS:** Create an `A` record (or free DuckDNS name) pointing `<your-domain>` at the Elastic IP and wait for propagation (`dig +short <your-domain>`).
-- **Risk:** High if misconfigured: opening `5432` or password SSH exposes the host; a missing 80/443 rule blocks Let's Encrypt; Unlimited credit mode or a forgotten Elastic IP spends credits quietly; the Free plan's 6-month end closes the account if nobody upgrades in time.
+- **Risk:** High if misconfigured: opening `5432` or `22` exposes the host; a missing 80/443 rule blocks Let's Encrypt; Unlimited credit mode or a forgotten Elastic IP spends credits quietly; the Free plan's 6-month end closes the account if nobody upgrades in time.
 - **Rollback:** Terminate the instance, then release the Elastic IP, delete the security group and the DNS `A` record. Check the Billing console's Free Tier page afterwards to confirm nothing is still running.
 
 ### 15. First deploy with HTTPS (`Caddyfile` + `docker-compose.yml` `--profile prod`)
