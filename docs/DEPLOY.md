@@ -1,24 +1,25 @@
 # Deployment and free-tier limits
 
-Provider limits change often. Checked 15 December 2026; re-check before relying on them.
+Provider limits change often. Checked 15 December 2026, AWS rows 23 December 2026; re-check before relying on them.
 
 ## Plan
 
 | | Primary | Fallback |
 |---|---|---|
-| App and worker | Oracle Cloud Always Free, Ampere A1 (ARM64) | Render free web service; ingestion in GitHub Actions |
+| App and worker | AWS EC2 `t4g.small` (2 vCPU Graviton, 2 GB, ARM64), Mumbai, Free plan | Render free web service; ingestion in GitHub Actions |
 | Database | Postgres in the same compose file | Neon Free |
 | Models | fp32 ONNX | int8 ONNX, to fit 512 MB |
-| Cost | $0 | $0 |
+| Cost | About $14 a month, paid from the $100 sign-up credit for the Free plan's 6 months; then a paid plan or a move | $0 |
 
-Try Oracle for up to 3 days in Phase 2. If there is no capacity or the account fails, use the fallback and move on.
+Oracle was the first plan; the author chose AWS instead on 2026-12-23 (`docs/DECISIONS.md` #59). If the AWS account fails, use the fallback and move on.
 
 ## Limits that matter
 
 | Provider | Limit | Effect on the design |
 |---|---|---|
-| [Oracle A1](https://docs.oracle.com/en-us/iaas/Content/FreeTier/resourceref.htm) | **2 OCPU and 12 GB in total**, halved in June 2026. Many pages, including some of Oracle's own, still say 4 and 24 | Create one VM of exactly 2 OCPU / 12 GB, even during the trial. If a free tenancy is over the limit, **all** its A1 instances are disabled, then deleted after 30 days |
-| | Idle VMs may be reclaimed when 7-day CPU, network and memory use are all under 20% | Real ingestion and loaded models help. Monitor, and keep off-machine backups |
+| [AWS Free plan](https://aws.amazon.com/free/free-tier-faqs/) | $100 credit at sign-up, up to $100 more for set tasks. Ends when the credits run out **or after 6 months**, whichever is first. The account is deleted 90 days later unless upgraded to a paid plan | Size the server so $100 lasts 6 months. Calendar reminder at 5 months: upgrade or move. Keep backups outside AWS (R2) |
+| [EC2 `t4g.small`](https://aws-pricing.com/t4g.small.html), Mumbai | About $0.0112 an hour (third-party price lists, not confirmed on AWS's page), so about $8 a month. Plus about $3.60 for the public IPv4 address and about $2 for 20 GB of gp3 disk | 2 GB RAM is tight: small Postgres cache, swap file, measure on the host. Credit specification Standard, so CPU bursts never bill extra |
+| Oracle A1 (not used) | 2 OCPU / 12 GB, free indefinitely, but capacity and sign-up uncertain | Revisit if the AWS bill after the Free plan is unwelcome |
 | [Neon Free](https://neon.com/faqs/free-plan-limits-and-quotas) | 1 GB storage and 5 GB transfer per project, 100 compute hours a month, sleeps after 5 minutes | Writes fail at 1 GB. Keep to 40k postings or fewer. Do not poll the queue from an always-on process, or the hours run out |
 | [Render free](https://render.com/articles/do-render-apps-sleep-or-have-cold-starts) | 512 MB RAM, sleeps after 15 minutes, about 1 minute to wake | int8 models only. Say "first load takes a minute" on the page |
 | Render free Postgres | Deleted after 30 days | Do not use |
@@ -26,7 +27,7 @@ Try Oracle for up to 3 days in Phase 2. If there is no capacity or the account f
 | Hugging Face Docker Spaces | Reported to need a paid plan now | Not a $0 option |
 | GitHub Actions schedules | Can be late or dropped. Disabled after 60 days without repo activity | Fine for evals. For ingestion, catch up on the next run and alert on age |
 
-Card requirements were not verified for Oracle; expect to need one at sign-up.
+AWS asks for a card at sign-up; the Free plan does not charge it unless you upgrade.
 
 ## Storage, measured
 
@@ -51,7 +52,9 @@ So about 220 MB for 20k postings and 330 MB for 30k. The stored full-text column
 | Python, FastAPI, ONNX Runtime | 200-300 MB |
 | PyTorch, if it were installed | +300-500 MB |
 
-On Render, the int8 version should fit and fp32 probably will not. On Oracle there is plenty: give Postgres 3 GB of `shared_buffers`.
+On Render, the int8 version should fit and fp32 probably will not.
+
+On the 2 GB `t4g.small`, a rough budget with fp32 models: `api` with both models 0.5 GB, `worker` with the embedder 0.4 GB, Postgres with 256 MB `shared_buffers` 0.4 GB, Caddy and the OS 0.4 GB. About 1.7 GB, plus a 2 GB swap file for spikes. These are estimates: measure with `free -m` and `docker stats` after the first ingest. If it swaps under normal load, int8 weights are the next step, with their own decision entry and an eval re-run, because they change the vectors.
 
 ## LLM throughput
 
@@ -59,10 +62,11 @@ At 500 requests a day (unconfirmed), keeping 350 for extraction and 8 postings p
 
 ## Server checklist
 
-- Pick the home region with care; it cannot be changed later. Build images for `linux/arm64` and `linux/amd64`.
-- Open only ports 80, 443 and SSH, in **both** the Oracle security list and the VM firewall. Key-only SSH.
+- Region `ap-south-1` (Mumbai). Build the image on the server (native `linux/arm64`); the multi-arch build is only for the Render fallback.
+- Open only ports 80, 443 and SSH (your IP only) in the security group. Key-only SSH, IMDSv2 only, Elastic IP.
+- 2 GB swap file. Credit specification Standard. A $20 monthly budget alert.
 - Free HTTPS needs a hostname; a free dynamic DNS name works.
-- `PG_SHARED_BUFFERS=3GB` in `.env`. Set log rotation for Docker.
+- `PG_SHARED_BUFFERS=256MB` and `PG_MAINTENANCE_WORK_MEM=128MB` in `.env`. Set log rotation for Docker.
 - Nightly `pg_dump`, encrypted, to object storage outside the VM. It contains user data, so never store it on GitHub. Test a restore in Phase 8.
 - External uptime check on `/readyz`.
 

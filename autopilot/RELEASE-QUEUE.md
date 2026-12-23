@@ -28,7 +28,7 @@ Finished work that a person has to switch on, as one ordered list. Nothing here 
 | 11 | Eyeball check 10 random postings per source against their live web pages | T11 | Low |
 | 12 | Hand-check 50 candidate duplicate pairs and measure dedup precision | T11 | Low |
 | 13 | Multi-arch container image build (`linux/amd64` and `linux/arm64`) | T15 | Medium |
-| 14 | Provision Oracle Cloud Always Free Ampere A1 VM, firewalls (both places), DNS, and HTTPS prerequisites | T15 | High |
+| 14 | Provision the AWS t4g.small server (Mumbai), security group, Elastic IP, swap, DNS, and HTTPS prerequisites | T15 | High |
 | 15 | First deploy with HTTPS (`Caddyfile` + `docker-compose.yml` `--profile prod`) | T15 | Medium |
 | 16 | Rebuild and redeploy with the reranker, then confirm search is not degraded | T19 | Low |
 | 17 | Verify the daily schedule (`worker`) and three consecutive daily runs | T15 | Low |
@@ -209,6 +209,7 @@ Finished work that a person has to switch on, as one ordered list. Nothing here 
 ### 13. Multi-arch container image build (`linux/amd64` and `linux/arm64`)
 - **From:** T15 (Phase 2)
 - **What:** Verify `Dockerfile` builds cleanly for both `linux/amd64` and `linux/arm64` (fetching SHA-256 pinned `bge-small-en-v1.5` weights with `onnxruntime`, zero PyTorch, and non-root `jobmatch` user) and runs `docker compose` locally.
+- **On AWS (`docs/DECISIONS.md` #59):** build on the t4g.small server itself after step 14 (native `linux/arm64`, `docker compose --profile prod up -d --build` in step 15). Do not build the two-architecture image on an 8 GB laptop: it filled the disk and memory on 2026-12-21. The multi-arch build below is needed only for the Render fallback, and belongs in CI or on a machine with room.
 - **Exact commands:**
   ```sh
   # Build multi-arch image locally with Docker Buildx (push to GHCR/registry if deploying prebuilt, or build on the VM)
@@ -224,33 +225,22 @@ Finished work that a person has to switch on, as one ordered list. Nothing here 
 - **Risk:** Medium. First build downloads Debian slim layers, Python wheels from `uv.lock`, and ~130 MB of ONNX weights from Hugging Face. Ensure `.env` exists locally (copied from `.env.example`) before running `docker compose`.
 - **Rollback:** `docker compose down` stops local containers; `docker buildx rm jobmatch-builder` removes the builder instance.
 
-### 14. Provision Oracle Cloud Always Free Ampere A1 VM, firewalls (both places), DNS, and HTTPS prerequisites
-- **From:** T15 (Phase 2)
-- **Before:** If Oracle Always Free A1 capacity is unavailable in your home region after 3 days of trying, use the Render free web service + Neon Free fallback in [docs/DEPLOY.md](../docs/DEPLOY.md) (with int8 ONNX weights).
-- **What:** Provision the Oracle Cloud Always Free VM per [docs/DEPLOY.md](../docs/DEPLOY.md), configure firewalls in **both** the Oracle VCN Security List and the VM OS firewall, harden SSH, configure Docker log rotation, and point DNS at the VM before starting Caddy.
+### 14. Provision the AWS t4g.small server (Mumbai), security group, Elastic IP, swap, DNS, and HTTPS prerequisites
+- **From:** T15 (Phase 2), moved from Oracle to AWS by `docs/DECISIONS.md` #59
+- **Before:** An AWS account on the **Free plan** in `ap-south-1` (Mumbai), and `aws login` working on your Mac. The Free plan ends when the credits run out or after 6 months, whichever comes first; AWS deletes the account 90 days later unless you upgrade to a paid plan. Put a reminder in your calendar for 5 months after sign-up. An SSH key at `~/.ssh/id_ed25519.pub`.
+- **What:** Create one `t4g.small` instance (2 vCPU Graviton, 2 GB RAM, `linux/arm64`) with a security group that allows only 80, 443 and your own IP on 22, a 20 GB gp3 disk, an Elastic IP, and IMDSv2 required. On the server: a 2 GB swap file, key-only SSH, Docker with log rotation. Point DNS at the Elastic IP before starting Caddy.
 - **Exact click-path and commands:**
-  1. **Home region & tenancy limit (Oracle Cloud Console):** Pick your home region carefully (immutable after creation). Create **one** Ampere A1 (`VM.Standard.A1.Flex`, `linux/arm64`) instance with **exactly 2 OCPU and 12 GB RAM** (the total Always Free A1 cap since June 2026; never exceed 2 OCPU / 12 GB even during free trial, or all A1 instances are disabled and deleted after 30 days). Use key-only SSH (`~/.ssh/id_ed25519.pub`).
-  2. **Oracle Cloud firewall (VCN -> Security List / NSG):** Add ingress rules only for TCP `80` (`0.0.0.0/0`), TCP `443` (`0.0.0.0/0`), and TCP `22` (restricted to your own IP CIDR where possible). Never open port `5432`.
-  3. **VM OS firewall & SSH hardening (on the VM):**
-     **Do not use `ufw` on an Oracle Ubuntu image.** Oracle warns that enabling UFW can stop the instance from booting, because UFW can drop the preinstalled iptables rules the boot volume needs (Oracle Compute known issues: "Ubuntu instance fails to reboot after enabling Uncomplicated Firewall (UFW)"). Oracle's Ubuntu images already run iptables from `/etc/iptables/rules.v4`, which allows SSH and ends `INPUT` with a `REJECT`. Add 80 and 443 there, and leave every other line (link-local, iSCSI, SSH) as it is:
+  1. **Instance (EC2 console, region Asia Pacific (Mumbai) `ap-south-1`):** Launch instance -> name `jobmatch` -> AMI **Ubuntu Server 24.04 LTS, 64-bit (Arm)** -> type **`t4g.small`** (must show "Free tier eligible") -> key pair: import `~/.ssh/id_ed25519.pub` -> storage **20 GiB gp3** -> Advanced details: **Credit specification: Standard** (the default for t4g is Unlimited, which bills extra CPU against your credits) and **Metadata version: V2 only**.
+  2. **Security group (the only firewall layer on AWS):** inbound TCP `80` from `0.0.0.0/0` and `::/0`, TCP `443` from `0.0.0.0/0` and `::/0`, TCP `22` from **My IP** only. Never open `5432`. If your home IP changes, edit the SSH rule rather than opening it to everyone. Ubuntu on AWS has no host firewall rules to edit, so there is no Oracle-style iptables step.
+  3. **Elastic IP:** EC2 -> Elastic IPs -> Allocate -> Associate with the `jobmatch` instance, so the address survives a stop and start. It costs the same as any public IPv4 address; release it if you delete the server, because an unattached one still costs money.
+  4. **Swap, SSH, Docker (on the server, `ssh ubuntu@<elastic-ip>`):**
      ```sh
-     # Ubuntu (Oracle image). Keep a copy for rollback first:
-     sudo cp /etc/iptables/rules.v4 /etc/iptables/rules.v4.bak
-     sudo grep -n 'dport 22' /etc/iptables/rules.v4   # the SSH ACCEPT line in the INPUT chain
-     sudo nano /etc/iptables/rules.v4
-     #   Directly below that SSH line, and above the final "-A INPUT -j REJECT ..." line, add:
-     #   -A INPUT -p tcp -m state --state NEW -m tcp --dport 80 -j ACCEPT
-     #   -A INPUT -p tcp -m state --state NEW -m tcp --dport 443 -j ACCEPT
-     sudo iptables-restore < /etc/iptables/rules.v4
-     sudo iptables -L INPUT -n --line-numbers         # 80 and 443 must appear above the REJECT line
-
-     # Oracle Linux instead (firewalld):
-     # sudo firewall-cmd --permanent --add-service=http --add-service=https && sudo firewall-cmd --reload
-
-     # Confirm PasswordAuthentication no in /etc/ssh/sshd_config and reload sshd
+     sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+     echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+     echo 'vm.swappiness=10' | sudo tee /etc/sysctl.d/99-swappiness.conf && sudo sysctl --system
+     sudo grep -E '^\s*PasswordAuthentication' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/* # must say "no"
      ```
-     Rollback for this sub-step: `sudo cp /etc/iptables/rules.v4.bak /etc/iptables/rules.v4 && sudo iptables-restore < /etc/iptables/rules.v4`. Keep your current SSH session open until a second SSH login works.
-  4. **Docker + log rotation (on the VM):** Install Docker Engine + Compose v2 plugin, and configure `/etc/docker/daemon.json` so container logs never fill the disk:
+     Install Docker Engine and the Compose v2 plugin from Docker's apt repository, add `ubuntu` to the `docker` group, and set log rotation in `/etc/docker/daemon.json`:
      ```json
      {
        "log-driver": "json-file",
@@ -258,9 +248,10 @@ Finished work that a person has to switch on, as one ordered list. Nothing here 
      }
      ```
      Then `sudo systemctl restart docker`.
-  5. **DNS:** Create an `A` record (or free dynamic DNS hostname) pointing `<your-domain>` to the VM's reserved public IPv4 address and wait for propagation (`dig +short <your-domain>`).
-- **Risk:** High if misconfigured: exceeding 2 OCPU / 12 GB triggers tenancy-wide A1 termination; opening `5432` or password SSH exposes the host; missing either firewall layer blocks Let's Encrypt HTTP-01/TLS-ALPN-01 challenges on ports `80`/`443`.
-- **Rollback:** Terminate the VM / delete the DNS `A` record / remove ingress rules in Oracle Cloud Console if provisioning fails.
+  5. **Budget alert (Billing console):** Budgets -> create a monthly cost budget of `$20` with an email alert at 80%, so an unexpected charge shows up before the credits are gone.
+  6. **DNS:** Create an `A` record (or free DuckDNS name) pointing `<your-domain>` at the Elastic IP and wait for propagation (`dig +short <your-domain>`).
+- **Risk:** High if misconfigured: opening `5432` or password SSH exposes the host; a missing 80/443 rule blocks Let's Encrypt; Unlimited credit mode or a forgotten Elastic IP spends credits quietly; the Free plan's 6-month end closes the account if nobody upgrades in time.
+- **Rollback:** Terminate the instance, then release the Elastic IP, delete the security group and the DNS `A` record. Check the Billing console's Free Tier page afterwards to confirm nothing is still running.
 
 ### 15. First deploy with HTTPS (`Caddyfile` + `docker-compose.yml` `--profile prod`)
 - **From:** T15 (Phase 2)
@@ -275,8 +266,8 @@ Finished work that a person has to switch on, as one ordered list. Nothing here 
   #   ADMIN_API_KEY=<long-random-secret>
   #   JOBMATCH_HOSTNAME=<your-domain>
   #   PUBLIC_BASE_URL=https://<your-domain>
-  #   PG_SHARED_BUFFERS=3GB
-  #   PG_MAINTENANCE_WORK_MEM=512MB
+  #   PG_SHARED_BUFFERS=256MB          # t4g.small has 2 GB in total (DECISIONS #59)
+  #   PG_MAINTENANCE_WORK_MEM=128MB
   #   GEMINI_TIER=free
   # Copy your curated config/boards.yaml (and config/fx.yaml) into ./config/
   chmod 600 .env
@@ -293,6 +284,7 @@ Finished work that a person has to switch on, as one ordered list. Nothing here 
   # docker compose exec -T api python bench/explain/capture.py --out-dir /tmp/explain
   # docker compose cp api:/tmp/explain/. bench/explain/
   ```
+- **Memory check (2 GB server):** after the first ingest and a few searches, run `free -m` and `docker stats --no-stream`. If swap use stays above a few hundred MB or searches slow down, record the numbers in `docs/DEPLOY.md` and raise it before changing models (int8 weights would need their own decision entry and an eval re-run).
 - **Risk:** Medium. If `JOBMATCH_HOSTNAME` DNS has not propagated yet, Caddy's ACME certificate issuance fails and rate-limits after repeated retries; test `dig +short` first. Never commit `.env` or `config/boards.yaml`.
 - **Rollback:** `docker compose --profile prod down` stops all containers cleanly while preserving `pgdata` and `caddy_data` volumes; revert to a previous git commit and re-run `docker compose --profile prod up -d --build` if an image change breaks.
 
@@ -312,7 +304,7 @@ Finished work that a person has to switch on, as one ordered list. Nothing here 
 
 ### 17. Verify the daily schedule (`worker`) and three consecutive daily runs
 - **From:** T15 (Phase 2)
-- **What:** Confirm the `worker` container stays up, triggers `ingest.daily_cron_utc` (`17 1 * * *` UTC in [config/limits.yaml](../config/limits.yaml)), drains `extract` -> `embed` -> `dedup` jobs, and succeeds for **three consecutive daily runs** (PRD.md Phase 2 exit check). Also keep an eye on Oracle's 7-day <20% utilization idle reclamation rule ([docs/DEPLOY.md](../docs/DEPLOY.md)).
+- **What:** Confirm the `worker` container stays up, triggers `ingest.daily_cron_utc` (`17 1 * * *` UTC in [config/limits.yaml](../config/limits.yaml)), drains `extract` -> `embed` -> `dedup` jobs, and succeeds for **three consecutive daily runs** (PRD.md Phase 2 exit check). On the 2 GB server, also check `free -m` once a day during these three days (see step 15's memory check).
 - **Exact commands:**
   ```sh
   # On the VM: inspect worker logs and recent runs
