@@ -3,130 +3,93 @@
 {% block title %}Search jobs — Job Match Engine{% endblock %}
 
 {% block content %}
-<h1>Job search</h1>
-
 {% if not signed_in %}
-<section class="panel" aria-labelledby="auth-prompt-heading">
-  <h2 id="auth-prompt-heading">Sign in or create an account to search</h2>
+<section class="intro" aria-labelledby="intro-heading">
+  <h1 id="intro-heading">Search jobs straight from company careers pages</h1>
+  <p class="intro-text">Describe the work you want. Jobs are ranked by how well they match, and each one links to the original posting.</p>
+  <h2>Sign in or create an account to search</h2>
   <p>Accounts use a random key with no email or name.</p>
   <div class="actions-row">
-    <a class="button" href="/signup">Sign up</a>
+    <a class="button" href="/signup">Create an account</a>
     <a class="button-secondary" href="/signin">Sign in with a key</a>
   </div>
 </section>
 {% else %}
-<section class="panel" aria-label="Search form">
-  <form
-    method="post"
-    action="/"
-    hx-post="/"
-    hx-target="#search-results"
-    hx-swap="innerHTML"
-    hx-indicator="#search-loading"
-    class="form-grid"
-  >
-    <div class="field">
-      <label for="query">Role, skill, or keyword</label>
-      <input
-        type="search"
-        id="query"
-        name="query"
-        value="{{ form_state.query }}"
-        placeholder="e.g. python fastapi engineer"
-        required
-      >
-    </div>
+<h1 class="visually-hidden">Job search</h1>
+<form
+  method="post"
+  action="/"
+  hx-post="/"
+  hx-target="#search-results"
+  hx-swap="innerHTML"
+  hx-indicator="#search-loading, #search-results"
+  hx-disabled-elt="find button[type='submit']"
+  class="search-form"
+  aria-label="Search form"
+>
+  <div class="search-bar">
+    <label class="visually-hidden" for="query">Role, skill, or keyword</label>
+    <input
+      type="search"
+      id="query"
+      name="query"
+      value="{{ form_state.query }}"
+      placeholder="Role or skill, e.g. python backend"
+      required
+    >
+    <button type="submit">Search</button>
+  </div>
 
-    <div class="form-grid form-grid-two">
-      <fieldset>
-        <legend>Workplace</legend>
-        <div class="checkbox-row">
-          {% for value, label in remote_options %}
-          <label class="checkbox-item" for="remote-{{ value }}">
-            <input
-              type="checkbox"
-              id="remote-{{ value }}"
-              name="remote_types"
-              value="{{ value }}"
-              {% if value in form_state.remote_types %}checked{% endif %}
-            >
-            <span>{{ label }}</span>
-          </label>
-          {% endfor %}
-        </div>
-      </fieldset>
+  <div class="quick-filters">
+    <label class="switch" for="india_only">
+      <input type="checkbox" role="switch" id="india_only" name="india_only" value="true" {% if form_state.india_only %}checked{% endif %}>
+      <span>India only</span>
+    </label>
 
-      <fieldset>
-        <legend>Seniority</legend>
-        <div class="checkbox-row">
-          {% for value, label in seniority_options %}
-          <label class="checkbox-item" for="seniority-{{ value }}">
-            <input
-              type="checkbox"
-              id="seniority-{{ value }}"
-              name="seniority"
-              value="{{ value }}"
-              {% if value in form_state.seniority %}checked{% endif %}
-            >
-            <span>{{ label }}</span>
-          </label>
-          {% endfor %}
-        </div>
-      </fieldset>
-    </div>
+    <fieldset class="chip-group">
+      <legend>Workplace</legend>
+      {% for value, label in remote_options %}
+      <label class="chip" for="remote-{{ value }}">
+        <input type="checkbox" id="remote-{{ value }}" name="remote_types" value="{{ value }}" {% if value in form_state.remote_types %}checked{% endif %}>
+        <span>{{ label }}</span>
+      </label>
+      {% endfor %}
+    </fieldset>
+  </div>
 
+  <details class="more-filters"{% if form_state.has_more_filters %} open{% endif %}>
+    <summary>More filters</summary>
+    <fieldset class="chip-group">
+      <legend>Seniority</legend>
+      {% for value, label in seniority_options %}
+      <label class="chip" for="seniority-{{ value }}">
+        <input type="checkbox" id="seniority-{{ value }}" name="seniority" value="{{ value }}" {% if value in form_state.seniority %}checked{% endif %}>
+        <span>{{ label }}</span>
+      </label>
+      {% endfor %}
+    </fieldset>
     <div class="form-grid form-grid-two">
       <div class="field">
-        <label for="countries">Countries (ISO codes, comma-separated)</label>
-        <input
-          type="text"
-          id="countries"
-          name="countries"
-          value="{{ form_state.countries_text }}"
-          placeholder="e.g. IN, US"
-        >
+        <label for="cities">Cities</label>
+        <input type="text" id="cities" name="cities" value="{{ form_state.cities_text }}" placeholder="Bengaluru, Hyderabad">
       </div>
 
       <div class="field">
-        <label for="cities">Cities (comma-separated)</label>
-        <input
-          type="text"
-          id="cities"
-          name="cities"
-          value="{{ form_state.cities_text }}"
-          placeholder="e.g. Bengaluru, Hyderabad"
-        >
-      </div>
-    </div>
-
-    <div class="form-grid form-grid-two">
-      <div class="field">
-        <label for="apply_from">I can apply from (ISO country code)</label>
-        <input
-          type="text"
-          id="apply_from"
-          name="apply_from"
-          value="{{ form_state.apply_from }}"
-          placeholder="e.g. IN"
-          maxlength="8"
-        >
+        <label for="min_salary_inr">Minimum salary (₹ per year)</label>
+        <input type="number" id="min_salary_inr" name="min_salary_inr" value="{{ form_state.min_salary_inr_text }}" min="0" step="1" inputmode="numeric" placeholder="1200000">
       </div>
 
       <div class="field">
-        <label for="min_salary_inr">Minimum annual salary (INR)</label>
-        <input
-          type="number"
-          id="min_salary_inr"
-          name="min_salary_inr"
-          value="{{ form_state.min_salary_inr_text }}"
-          min="0"
-          step="1"
-          placeholder="e.g. 1200000"
-        >
+        <label for="countries">Countries (two-letter codes)</label>
+        <input type="text" id="countries" name="countries" value="{{ form_state.countries_text }}" placeholder="US, GB" aria-describedby="countries-hint">
+        <p class="field-hint" id="countries-hint">Not used while "India only" is on.</p>
       </div>
-    </div>
 
-    <div class="form-grid form-grid-two">
+      <div class="field">
+        <label for="apply_from">Country you would apply from</label>
+        <input type="text" id="apply_from" name="apply_from" value="{{ form_state.apply_from }}" placeholder="IN" maxlength="8">
+      </div>
+
       <div class="field">
         <label for="k">Results to show</label>
         <select id="k" name="k">
@@ -138,26 +101,17 @@
 
       <div class="field">
         <label class="checkbox-item" for="exclude_unknown">
-          <input
-            type="checkbox"
-            id="exclude_unknown"
-            name="exclude_unknown"
-            value="true"
-            {% if form_state.exclude_unknown %}checked{% endif %}
-          >
-          <span>Exclude postings with "not stated" values for active filters</span>
+          <input type="checkbox" id="exclude_unknown" name="exclude_unknown" value="true" aria-describedby="unknown-hint" {% if form_state.exclude_unknown %}checked{% endif %}>
+          <span>Hide jobs that don't state what I filter on</span>
         </label>
-        <p class="field-hint">By default, jobs with "not stated" values remain visible so valid matches are not hidden.</p>
+        <p class="field-hint" id="unknown-hint">Otherwise they stay in the results, because they may still match.</p>
       </div>
     </div>
+    <a class="button-secondary" href="/">Clear all</a>
+  </details>
 
-    <div class="actions-row">
-      <button type="submit">Search</button>
-      <a class="button-secondary" href="/">Clear</a>
-      <span id="search-loading" class="htmx-indicator" role="status">Searching…</span>
-    </div>
-  </form>
-</section>
+  <p id="search-loading" class="htmx-indicator" role="status">Ranking jobs. This takes a few seconds.</p>
+</form>
 
 <div id="search-results" aria-live="polite">
   {% include "partials/results.html" %}

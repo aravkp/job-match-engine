@@ -3,32 +3,47 @@
 {% block title %}{{ job.title }} — {{ job.company }} — Job Match Engine{% endblock %}
 
 {% block content %}
-<p><a href="/">Back to search</a></p>
+<p class="back-link"><a href="/">Back to search</a></p>
 
-<article class="panel" aria-labelledby="job-heading">
+<article class="job-page" aria-labelledby="job-heading">
   <h1 id="job-heading">{{ job.title }}</h1>
   <p class="job-card-meta">
     <strong>{{ job.company }}</strong>
-    ·
-    <span class="{% if job.location_display == 'not stated' %}not-stated{% endif %}">{{ job.location_display }}</span>
-    {% if job.status != "active" %}
-    · <span class="tag">{{ job.status }}</span>
-    {% endif %}
+    {% if job.location_display != "not stated" %}<span>{{ job.location_display }}</span>{% endif %}
+    {% if job.status != "active" %}<span class="tag">{{ job.status }}</span>{% endif %}
   </p>
+  {% if job.salary_display != "not stated" %}
+  <p class="job-salary"><span class="visually-hidden">Salary: </span>{{ job.salary_display }}</p>
+  {% endif %}
 
-  <div class="card-links">
-    {% if job.apply_url %}
-    <a class="button" href="{{ job.apply_url }}" target="_blank" rel="noopener noreferrer">Apply</a>
-    {% endif %}
-    {% if job.source_url %}
-    <a class="button-secondary" href="{{ job.source_url }}" target="_blank" rel="noopener noreferrer">Source posting</a>
-    {% endif %}
-  </div>
-
+  <div class="card-actions">
+    <div class="card-links">
+      {% if job.apply_url %}
+      <a class="button" href="{{ job.apply_url }}" target="_blank" rel="noopener noreferrer">Apply</a>
+      {% endif %}
+      {% if job.source_url %}
+      <a class="button-secondary" href="{{ job.source_url }}" target="_blank" rel="noopener noreferrer">Original posting</a>
+      {% endif %}
+    </div>
   {% set card = job %}
   {% set search_id = "" %}
   {% set next_path = "/jobs/" ~ job.posting_id %}
-  {% include "partials/card_feedback.html" %}
+    {% include "partials/card_feedback.html" %}
+  </div>
+
+  <h2>Skills</h2>
+  {% if job.skills %}
+  <ul class="tag-list" aria-label="Extracted skills">
+    {% for skill in job.skills %}
+    <li class="tag">{{ skill }}</li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="not-stated">not stated</p>
+  {% endif %}
+
+  <h2>Description</h2>
+  <p class="job-description">{{ job.description }}</p>
 
   <h2>Details</h2>
   <dl class="detail-dl">
@@ -81,19 +96,5 @@
   {% if job.not_stated_labels %}
   <p class="field-hint">Not stated in posting: {{ job.not_stated_labels | join(", ") }}</p>
   {% endif %}
-
-  <h2>Skills</h2>
-  {% if job.skills %}
-  <ul class="tag-list" aria-label="Extracted skills">
-    {% for skill in job.skills %}
-    <li class="tag">{{ skill }}</li>
-    {% endfor %}
-  </ul>
-  {% else %}
-  <p class="not-stated">not stated</p>
-  {% endif %}
-
-  <h2>Description</h2>
-  <p class="job-description">{{ job.description }}</p>
 </article>
 {% endblock %}

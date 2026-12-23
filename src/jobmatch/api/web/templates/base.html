@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <meta name="htmx-config" content='{"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"422|403|429|5..","swap":true},{"code":"[45]..","swap":false,"error":true}]}'>
   <title>{% block title %}Job Match Engine{% endblock %}</title>
   <link rel="icon" href="data:,">
@@ -23,18 +24,19 @@
   <header class="site-header">
     <div class="container header-inner">
       <a class="brand" href="/">Job Match Engine</a>
+      {% set path = request.url.path %}
       <nav class="primary-nav" aria-label="Primary">
-        <a href="/">Search</a>
+        <a href="/"{% if path == "/" %} aria-current="page"{% endif %}>Search</a>
         {% if signed_in %}
-        <a href="/recommendations">Recommendations</a>
-        <a href="/chat">Chat</a>
-        <a href="/profile">Profile</a>
+        <a href="/recommendations"{% if path == "/recommendations" %} aria-current="page"{% endif %}>For you</a>
+        <a href="/chat"{% if path.startswith("/chat") %} aria-current="page"{% endif %}>Chat</a>
+        <a href="/profile"{% if path.startswith("/profile") %} aria-current="page"{% endif %}>Profile</a>
         <form class="inline-form" method="post" action="/signout">
-          <button type="submit" class="button-secondary">Sign out</button>
+          <button type="submit" class="button-secondary button-quiet">Sign out</button>
         </form>
         {% else %}
-        <a href="/signup">Sign up</a>
-        <a href="/signin">Sign in</a>
+        <a href="/signup"{% if path.startswith("/signup") %} aria-current="page"{% endif %}>Sign up</a>
+        <a href="/signin"{% if path == "/signin" %} aria-current="page"{% endif %}>Sign in</a>
         {% endif %}
       </nav>
     </div>

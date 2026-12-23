@@ -22,6 +22,7 @@ from jobmatch.api.web.view import (
     format_inr_digits,
     format_salary_range,
     parse_search_form,
+    reasons_for_card,
     sanitize_external_url,
 )
 from jobmatch.config import DEFAULT_LIMITS_PATH, AppConfig, Settings, load_limits
@@ -644,3 +645,38 @@ def test_min_salary_inr_input_accepts_any_non_negative_whole_rupee(
         assert search_resp.status_code == 200
         assert "Python Backend Engineer" in search_resp.text
         assert salary_str in search_resp.text
+
+
+def test_india_only_requires_a_stated_country_but_keeps_other_unknowns() -> None:
+    state, req, error = parse_search_form(query="python", countries_text="US", india_only_raw="true")
+    assert error is None and req is not None and req.filters is not None
+    assert state.india_only and state.countries_text == "US"
+    assert req.filters.countries == ["IN"]
+    assert req.filters.allows_unknown("countries") is False
+    assert req.filters.allows_unknown("salary") is True
+
+    state, req, error = parse_search_form(query="python", countries_text="US")
+    assert error is None and req is not None and req.filters is not None
+    assert not state.india_only
+    assert req.filters.countries == ["US"]
+    assert req.filters.allows_unknown("countries") is True
+
+
+def test_more_filters_section_opens_only_when_one_of_its_filters_is_set() -> None:
+    assert not parse_search_form(query="python", remote_types=["remote"], india_only_raw="true")[0].has_more_filters
+    assert parse_search_form(query="python", seniority=["senior"])[0].has_more_filters
+    assert parse_search_form(query="python", k_raw="20")[0].has_more_filters
+
+
+def test_card_reasons_drop_only_what_the_card_already_shows() -> None:
+    assert reasons_for_card(
+        [
+            "matches Python, SQL",
+            "asks for 3 years, you have 5",
+            "asks for 3 years",
+            "workplace: remote",
+            "seniority: mid",
+            "salary: not stated",
+            "salary below minimum",
+        ]
+    ) == ["Matches Python, SQL", "Asks for 3 years, you have 5", "Salary below minimum"]

@@ -114,6 +114,27 @@ def format_utc_date(dt: datetime | None) -> str:
     return utc_dt.strftime("%Y-%m-%d %H:%M UTC")
 
 
+def format_short_date(dt: datetime | None) -> str | None:
+    """Format a UTC date for a card, such as '3 Dec 2026', or None when absent."""
+    if dt is None:
+        return None
+    utc_dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    return f"{utc_dt.day} {utc_dt.strftime('%b %Y')}"
+
+
+def reasons_for_card(reasons: Sequence[str]) -> list[str]:
+    """Drop reasons that only repeat a fact or "not stated" value the card already shows elsewhere."""
+    kept: list[str] = []
+    for reason in reasons:
+        repeats_fact = reason.startswith(("workplace: ", "seniority: ")) or (
+            reason.startswith("asks for ") and "you have" not in reason
+        )
+        if repeats_fact or reason.endswith(": not stated"):
+            continue
+        kept.append(reason[:1].upper() + reason[1:])
+    return kept
+
+
 def format_not_stated_list(fields: Sequence[str]) -> list[str]:
     """Map internal not_stated field keys to human-readable labels."""
     return [_NOT_STATED_LABELS.get(item, item.replace("_", " ")) for item in fields]
@@ -148,6 +169,7 @@ class JobCardView:
     apply_url: str | None
     rank: int | None = None
     feedback_state: str | None = None
+    posted_short: str | None = None
 
 
 @dataclass(frozen=True)
@@ -197,13 +219,14 @@ def to_job_card_view(
         min_years_display=format_min_years(result.min_years),
         salary_display=format_salary_range(result.salary_min_inr, result.salary_max_inr),
         posted_display=format_utc_date(result.posted_at),
-        reasons=list(result.reasons),
+        reasons=reasons_for_card(result.reasons),
         not_stated_labels=format_not_stated_list(result.not_stated),
         skills=list(result.skills),
         source_url=sanitize_external_url(result.source_url),
         apply_url=sanitize_external_url(result.apply_url),
         rank=rank,
         feedback_state=feedback_state,
+        posted_short=format_short_date(result.posted_at),
     )
 
 
@@ -268,6 +291,20 @@ class SearchFormState:
     min_salary_inr_text: str = ""
     exclude_unknown: bool = False
     k: int = 10
+    india_only: bool = False
+
+    @property
+    def has_more_filters(self) -> bool:
+        """True when a filter inside the collapsed "More filters" section is set, so the section starts open."""
+        return bool(
+            self.seniority
+            or self.countries_text
+            or self.cities_text
+            or self.apply_from
+            or self.min_salary_inr_text
+            or self.exclude_unknown
+            or self.k != 10
+        )
 
 
 def _split_csv_values(raw: str) -> list[str] | None:
@@ -312,11 +349,13 @@ def parse_search_form(
     exclude_unknown_raw: str | None = None,
     include_unknown_raw: str | None = None,
     k_raw: str = "10",
+    india_only_raw: str | None = None,
 ) -> tuple[SearchFormState, SearchRequest | None, str | None]:
     """Parse HTML form inputs into SearchFormState and a validated SearchRequest."""
     exclude_flag = _parse_bool_flag(exclude_unknown_raw)
     include_flag = _parse_bool_flag(include_unknown_raw)
     exclude_unknown = exclude_flag is True or include_flag is False
+    india_only = _parse_bool_flag(india_only_raw) is True
 
     try:
         parsed_k = int(k_raw)
@@ -337,6 +376,7 @@ def parse_search_form(
         min_salary_inr_text=_clean_form_text(min_salary_inr_text),
         exclude_unknown=exclude_unknown,
         k=parsed_k,
+        india_only=india_only,
     )
 
     if has_nul:
@@ -355,11 +395,13 @@ def parse_search_form(
             {
                 "remote_types": list(state.remote_types) or None,
                 "seniority": list(state.seniority) or None,
-                "countries": _split_csv_values(state.countries_text),
+                "countries": ["IN"] if state.india_only else _split_csv_values(state.countries_text),
                 "cities": _split_csv_values(state.cities_text),
                 "apply_from": state.apply_from or None,
                 "min_salary_inr": min_salary_inr,
                 "include_unknown": not state.exclude_unknown,
+                # "India only" hides postings with no known country, but keeps unknown salary, seniority and so on.
+                "include_unknown_countries": False if state.india_only else None,
             }
         )
         search_req = SearchRequest(

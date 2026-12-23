@@ -5,15 +5,21 @@
 {% elif has_searched %}
   {% if degraded %}
   <div class="alert alert-warn" role="status">
-    Some ranking stages were skipped ({{ degraded | join(", ") }}). Showing available results.
+    {% if "embedding_unavailable" in degraded %}
+    Search is matching on keywords only right now, so some good matches may be missing.
+    {% elif "rerank_timeout" in degraded %}
+    The final ranking step ran out of time, so the order is rougher than usual. Searching again may help.
+    {% else %}
+    The final ranking step was skipped, so the order is rougher than usual.
+    {% endif %}
   </div>
   {% endif %}
 
   <p class="results-summary">
     {% if cards %}
-    Showing {{ cards | length }} {{ "result" if cards | length == 1 else "results" }}.
+    {{ cards | length }} {{ "job" if cards | length == 1 else "jobs" }}, best match first
     {% else %}
-    No active postings matched your query and filters.
+    No jobs matched. Try fewer filters or a broader search.
     {% endif %}
   </p>
 
@@ -21,40 +27,33 @@
   <div class="results-list">
     {% for card in cards %}
     <article class="job-card" aria-labelledby="job-title-{{ card.posting_id }}">
-      <h2 id="job-title-{{ card.posting_id }}">
-        <a href="/jobs/{{ card.posting_id }}">{{ card.title }}</a>
-      </h2>
-      <p class="job-card-meta">
-        <strong>{{ card.company }}</strong>
-        ·
-        <span class="{% if card.location_display == 'not stated' %}not-stated{% endif %}">{{ card.location_display }}</span>
-      </p>
-
-      <div class="facts-grid">
-        <div class="fact-row">
-          <span class="fact-label">Workplace:</span>
-          <span class="{% if card.remote_display == 'not stated' %}not-stated{% endif %}">{{ card.remote_display }}</span>
+      <div class="job-card-head">
+        <div>
+          <h2 id="job-title-{{ card.posting_id }}">
+            <a href="/jobs/{{ card.posting_id }}">{{ card.title }}</a>
+          </h2>
+          <p class="job-card-meta">
+            <strong>{{ card.company }}</strong>
+            {% if card.location_display != "not stated" %}<span>{{ card.location_display }}</span>{% endif %}
+            {% if card.posted_short %}<span>Posted {{ card.posted_short }}</span>{% endif %}
+          </p>
         </div>
-        <div class="fact-row">
-          <span class="fact-label">Seniority:</span>
-          <span class="{% if card.seniority_display == 'not stated' %}not-stated{% endif %}">{{ card.seniority_display }}</span>
-        </div>
-        <div class="fact-row">
-          <span class="fact-label">Experience:</span>
-          <span class="{% if card.min_years_display == 'not stated' %}not-stated{% endif %}">{{ card.min_years_display }}</span>
-        </div>
-        <div class="fact-row">
-          <span class="fact-label">Salary:</span>
-          <span class="{% if card.salary_display == 'not stated' %}not-stated{% endif %}">{{ card.salary_display }}</span>
-        </div>
+        {% if card.salary_display != "not stated" %}
+        <p class="job-salary"><span class="visually-hidden">Salary: </span>{{ card.salary_display }}</p>
+        {% endif %}
       </div>
 
-      {% if card.not_stated_labels %}
-      <p class="field-hint">Not stated: {{ card.not_stated_labels | join(", ") }}</p>
+      {% set facts = [card.remote_display, card.seniority_display, card.min_years_display] | reject("equalto", "not stated") | list %}
+      {% if facts %}
+      <ul class="fact-list" aria-label="Key facts">
+        {% for fact in facts %}
+        <li>{{ fact }}</li>
+        {% endfor %}
+      </ul>
       {% endif %}
 
       {% if card.reasons %}
-      <ul class="reasons-list" aria-label="Match reasons">
+      <ul class="reasons-list" aria-label="Why it matches">
         {% for reason in card.reasons %}
         <li>{{ reason }}</li>
         {% endfor %}
@@ -66,24 +65,31 @@
         {% for skill in card.skills[:8] %}
         <li class="tag">{{ skill }}</li>
         {% endfor %}
+        {% if card.skills | length > 8 %}
+        <li class="tag-more">+{{ card.skills | length - 8 }} more</li>
+        {% endif %}
       </ul>
       {% endif %}
 
-      <div class="card-links">
-        <a href="/jobs/{{ card.posting_id }}">Job page</a>
-        {% if card.source_url %}
-        <a href="{{ card.source_url }}" target="_blank" rel="noopener noreferrer">Source posting</a>
-        {% endif %}
-        {% if card.apply_url %}
-        <a href="{{ card.apply_url }}" target="_blank" rel="noopener noreferrer">Apply</a>
-        {% endif %}
-      </div>
+      {% if card.not_stated_labels %}
+      <p class="not-stated-line">{{ card.not_stated_labels | join(", ") | capitalize }}: not stated</p>
+      {% endif %}
 
-      {% include "partials/card_feedback.html" %}
+      <div class="card-actions">
+        <div class="card-links">
+          {% if card.apply_url %}
+          <a class="button" href="{{ card.apply_url }}" target="_blank" rel="noopener noreferrer">Apply</a>
+          {% endif %}
+          {% if card.source_url %}
+          <a href="{{ card.source_url }}" target="_blank" rel="noopener noreferrer">Original posting</a>
+          {% endif %}
+        </div>
+        {% include "partials/card_feedback.html" %}
+      </div>
     </article>
     {% endfor %}
   </div>
   {% endif %}
 {% else %}
-<p class="results-summary">Enter a search query and press Search to find matching jobs.</p>
+<p class="results-empty">Enter a search query and press Search to find matching jobs. Plain descriptions work, such as "junior data analyst who knows SQL".</p>
 {% endif %}

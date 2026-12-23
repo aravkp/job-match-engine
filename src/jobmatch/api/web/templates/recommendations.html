@@ -1,14 +1,14 @@
 {% extends "base.html" %}
 
-{% block title %}Recommendations — Job Match Engine{% endblock %}
+{% block title %}Jobs for you — Job Match Engine{% endblock %}
 
 {% block content %}
-<h1>Recommendations</h1>
+<h1>Jobs for you</h1>
 
 {% if not signed_in %}
 <section class="panel" aria-labelledby="rec-auth-heading">
   <h2 id="rec-auth-heading">Sign in or create an account for recommendations</h2>
-  <p>Recommendations rank postings using your saved profile and feedback (no LLM).</p>
+  <p>Jobs are ranked from your profile and the jobs you save or dismiss.</p>
   <div class="actions-row">
     <a class="button" href="/signup">Sign up</a>
     <a class="button-secondary" href="/signin">Sign in with a key</a>
@@ -25,7 +25,7 @@
 </section>
 {% else %}
 <p class="field-hint">
-  Ranked from your saved profile and saved/dismissed feedback through the hybrid search pipeline (no LLM).
+  Ranked from your profile and the jobs you save or dismiss.
   <a href="/profile">Edit profile</a>
 </p>
 
