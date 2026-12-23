@@ -222,6 +222,9 @@ _EMEA = list(EMEA_COUNTRIES)
         # A country code after a full state name must be that state's own country.
         ("Bangalore, Karnataka, IN", None, ["IN"], ["Bengaluru"], None),
         ("Karnataka, IN", None, ["IN"], None, None),
+        ("Bangalore, India, IN", None, ["IN"], ["Bengaluru"], None),
+        ("United States, IN", None, None, None, None),
+        ("Paris, India, IN", None, None, None, None),
         ("Toronto, Ontario, CA", None, ["CA"], ["Toronto"], None),
         ("Indiana, IN", None, None, None, None),
         ("San Francisco, California, CA", None, None, None, None),
