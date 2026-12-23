@@ -149,3 +149,9 @@ Add an entry when it happens, not from memory at the end. The best three go into
 - **Cause:** The test removed `DATABASE_URL` from the environment and expected an error, but `Settings` also reads `./.env` (`env_file=".env"`, relative to the working directory). With the `.env` the step asks for, the URL came from the file. CI and the autopilot never had a `.env`, so they never saw it.
 - **Fix:** The test now runs from an empty `tmp_path` (`monkeypatch.chdir`), so only the environment it set up counts. The assertion is unchanged.
 - **Prevented by:** The test itself, which now passes with and without a `.env` in the checkout (checked both ways). Step 1 also found that a local Postgres on port 5432 blocks the compose port; the release queue now says so.
+
+### Jobs in "Bangalore, Karnataka, IN" had no country (2026-12-23)
+- **Symptom:** After the first live ingest, 57 Meesho postings with that location had `countries = NULL`, so a strict India filter left them out.
+- **Cause:** `_parse_segment` accepted a two-letter code only straight after a city, because "IN" is also Indiana. With the state written in full between them, the whole location was rejected as unknown.
+- **Fix:** A code after a full state name is accepted when it is that state's own country, and still rejected otherwise ("Indiana, IN", "California, CA").
+- **Prevented by:** Accepting and rejecting cases in `tests/test_extraction_rules.py`.

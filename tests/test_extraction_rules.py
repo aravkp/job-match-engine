@@ -219,6 +219,13 @@ _EMEA = list(EMEA_COUNTRIES)
         ("Remote - IN", None, None, None, None),
         # Cities: a state or country next to the city decides; one that does not fit gives unknown
         ("Bengaluru, Karnataka, India", None, ["IN"], ["Bengaluru"], None),
+        # A country code after a full state name must be that state's own country.
+        ("Bangalore, Karnataka, IN", None, ["IN"], ["Bengaluru"], None),
+        ("Karnataka, IN", None, ["IN"], None, None),
+        ("Toronto, Ontario, CA", None, ["CA"], ["Toronto"], None),
+        ("Indiana, IN", None, None, None, None),
+        ("San Francisco, California, CA", None, None, None, None),
+        ("Bangalore, Karnataka, DE", None, None, None, None),
         ("Bengaluru, IN", None, ["IN"], ["Bengaluru"], None),
         ("Berlin, DE", None, ["DE"], ["Berlin"], None),
         ("San Francisco, CA", None, ["US"], ["San Francisco"], None),

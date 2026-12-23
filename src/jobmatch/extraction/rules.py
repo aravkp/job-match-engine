@@ -928,7 +928,11 @@ def _parse_segment(text: str) -> _Segment | None:
     city_countries: list[str | None] = []
     previous: _Entry | None = None
     for idx, entry in meaningful:
-        if entry.kind == "code":
+        if entry.kind == "code" and previous is not None and previous.kind == "state":
+            # "Bangalore, Karnataka, IN": after a full state name, a code can only be that state's own country.
+            if entry.name != previous.countries[0]:
+                return None
+        elif entry.kind == "code":
             if previous is None or previous.kind != "city":
                 return None
             resolved = _resolve_code(previous, entry.name)
