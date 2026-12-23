@@ -290,7 +290,7 @@ Finished work that a person has to switch on, as one ordered list. Nothing here 
 ### 16. Rebuild and redeploy with the reranker, then confirm search is not degraded
 - **From:** T19 (Phase 4)
 - **Before:** The first deploy (step 15) already builds an image with both models: `jobmatch models fetch` in the `Dockerfile` downloads the pinned cross-encoder (`cross-encoder/ms-marco-MiniLM-L6-v2` at revision `233902d25c44`, about 91 MB) next to the embedder. This step confirms it; repeat it after any model change.
-- **What:** Hybrid search now reranks the top `retrieval.rerank_depth` (40) candidates with a `retrieval.rerank_timeout_ms` (2500 ms) budget. If the model files are missing or wrong, search still works and reports `degraded: ["rerank_unavailable"]`; over budget it reports `["rerank_timeout"]`.
+- **What:** Hybrid search now reranks the top `retrieval.rerank_depth` (16) candidates with a `retrieval.rerank_timeout_ms` (2500 ms) budget. If the model files are missing or wrong, search still works and reports `degraded: ["rerank_unavailable"]`; over budget it reports `["rerank_timeout"]`.
 - **Exact commands (on the VM, in the repo):**
   ```sh
   git pull
@@ -459,10 +459,11 @@ Finished work that a person has to switch on, as one ordered list. Nothing here 
 
 ### 26. Rerank depth sweep on the real host (PRD Phase 4: "Does reranking 40 candidates meet the latency target on 2 ARM cores?")
 - **From:** T19 (Phase 4)
+- **Done 2026-12-23:** depth 16 fits the 2.5 s target and depth 20 times out ([results](evidence/rerank_sweep-2026-12-23.md), DECISIONS #60). Repeat it if the server or the models change.
 - **What:** Run `bench/rerank_sweep.py` on the VM against the live database (it only reads) to get rerank and total latency at depths 10, 20 and 40 on the deployment hardware. The committed `bench/results/rerank_sweep-2026-12-20.*` is a local Mac on made-up data and says so; it is not the answer to the PRD question.
 - **Exact commands (on the VM, in the repo):**
   ```sh
-  docker compose exec -T api python -m bench.rerank_sweep --out-dir /tmp/bench
+  docker compose exec -T api python -m bench.rerank_sweep --deployment-host --depths 8 16 20 --out-dir /tmp/bench
   docker compose cp api:/tmp/bench/. bench/results/
   git add bench/results/rerank_sweep-*.json bench/results/rerank_sweep-*.md && git commit -m "Rerank depth sweep on the deployment VM"
   ```

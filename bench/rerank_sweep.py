@@ -48,6 +48,7 @@ def run_sweep(
     queries: Sequence[str] = BENCH_QUERIES,
     depths: Sequence[int] = DEPTHS,
     repeats: int = DEFAULT_REPEATS,
+    deployment_host: bool = False,
 ) -> dict[str, Any]:
     if repeats <= 0:
         raise ValueError("repeats must be > 0")
@@ -90,6 +91,7 @@ def run_sweep(
         "benchmark": "rerank_sweep",
         "data_origin": data_origin(summary.is_synthetic),
         "host": host_description(),
+        "deployment_host": deployment_host,
         "database": {
             "name": summary.database_name,
             "server_version": summary.server_version,
@@ -108,10 +110,11 @@ def run_sweep(
 
 def format_markdown(payload: dict[str, Any]) -> str:
     db = payload["database"]
+    host_note = "The deployment VM." if payload["deployment_host"] else "Not the deployment VM."
     lines = [
         "# Rerank depth against latency",
         "",
-        f"- Host: **{payload['host']['label']}** ({payload['host']['os']}). Not the deployment VM.",
+        f"- Host: **{payload['host']['label']}** ({payload['host']['os']}). {host_note}",
         f"- Data: **{payload['data_origin']}**, {db['postings_active_canonical']} active postings; "
         f"{db['server_version']}, pgvector {db['pgvector_version']}",
         f"- Reranker: {payload['reranker']}, {payload['rerank_doc_tokens']} tokens per document, "
@@ -140,6 +143,8 @@ def main(
     parser.add_argument("--database-url", default=os.environ.get("DATABASE_URL", ""))
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_RESULTS_DIR)
     parser.add_argument("--repeats", type=int, default=DEFAULT_REPEATS)
+    parser.add_argument("--depths", type=int, nargs="+", default=list(DEPTHS))
+    parser.add_argument("--deployment-host", action="store_true", help="say in the results that this is the live VM")
     args = parser.parse_args(argv)
     if not str(args.database_url).strip():
         print("DATABASE_URL must be set or passed via --database-url", file=sys.stderr)
@@ -161,7 +166,13 @@ def main(
     try:
         with psycopg.connect(args.database_url) as conn:
             payload = run_sweep(
-                conn, encoder=active_encoder, reranker=reranker, reranker_label=label, repeats=args.repeats
+                conn,
+                encoder=active_encoder,
+                reranker=reranker,
+                reranker_label=label,
+                depths=args.depths,
+                repeats=args.repeats,
+                deployment_host=args.deployment_host,
             )
     except (ValueError, psycopg.errors.UndefinedTable) as exc:
         print(f"Cannot run the rerank sweep: {exc}", file=sys.stderr)

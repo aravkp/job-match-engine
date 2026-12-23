@@ -1,0 +1,57 @@
+{
+  "benchmark": "rerank_sweep",
+  "data_origin": "real data",
+  "host": {
+    "os": "Linux 7.0.0-1021-aws",
+    "machine": "aarch64",
+    "processor": "unknown",
+    "cpu_count": 2,
+    "python": "3.12.16",
+    "label": "AWS t4g.small, Linux aarch64, 2 vCPU"
+  },
+  "database": {
+    "name": "jobmatch",
+    "server_version": "PostgreSQL 17.12 (Debian 17.12-1.pgdg13+1)",
+    "pgvector_version": "1.0.0",
+    "postings_active_canonical": 2384
+  },
+  "reranker": "ms-marco-MiniLM-L6-v2 (ONNX, pinned revision 233902d25c44)",
+  "encoder": "OnnxEncoder",
+  "rerank_doc_tokens": 256,
+  "rerank_timeout_ms": 2500,
+  "query_count": 20,
+  "repeats": 1,
+  "results": [
+    {
+      "depth": 8,
+      "searches": 20,
+      "rerank_p50_ms": 1100.26,
+      "rerank_p95_ms": 1239.2,
+      "total_p50_ms": 1164.46,
+      "total_p95_ms": 1588.64,
+      "rerank_mean_ms": 1114.79,
+      "timeouts": 0
+    },
+    {
+      "depth": 16,
+      "searches": 20,
+      "rerank_p50_ms": 2202.77,
+      "rerank_p95_ms": 2316.84,
+      "total_p50_ms": 2260.21,
+      "total_p95_ms": 2375.2,
+      "rerank_mean_ms": 2201.22,
+      "timeouts": 0
+    },
+    {
+      "depth": 20,
+      "searches": 20,
+      "rerank_p50_ms": 2758.46,
+      "rerank_p95_ms": 2878.96,
+      "total_p50_ms": 2814.64,
+      "total_p95_ms": 2936.2,
+      "rerank_mean_ms": 2746.87,
+      "timeouts": 20
+    }
+  ],
+  "deployment_host": true
+}

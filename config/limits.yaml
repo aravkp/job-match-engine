@@ -78,7 +78,7 @@ retrieval:
   rrf_k: 60
   ef_search: 100
   fts_max_df_ratio: 0.2             # drop query terms found in more than 20 percent of postings
-  rerank_depth: 40                  # lower it if the latency target is missed on the real host
+  rerank_depth: 16                  # 20 and 40 time out on the t4g.small (DECISIONS #60)
   rerank_timeout_ms: 2500
   rerank_doc_tokens: 256
 
