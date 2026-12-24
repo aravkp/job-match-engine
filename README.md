@@ -1,105 +1,92 @@
-<!--
-README template. Rules:
-- Every number comes from a file in eval/results/ or bench/results/. Leave TBD until then.
-- Keep the first screen to: one sentence, live link, GIF, results table.
-- Delete these comments before publishing.
--->
-
 # Job matching engine
 
-Finds jobs that fit a person, from postings refreshed daily, and measures how well it does.
+Describe the job you want and get recent openings from company career pages, ranked by how well they fit, with the reasons shown.
 
-**[Live demo](TBD)** · [API docs](TBD) · [Eval design](docs/EVAL.md) · [What broke](docs/WHAT_BROKE.md)
+**[Live site](https://jobsieve.duckdns.org)** · [API docs](https://jobsieve.duckdns.org/docs) · [Architecture](docs/ARCHITECTURE.md) · [Decisions](docs/DECISIONS.md) · [What broke](docs/WHAT_BROKE.md)
 
-![Demo: search, save, then refine with the assistant](docs/demo.gif)
-<!-- 20-30 s. Type a search, open one job's reasons, dismiss one, ask the assistant to narrow it down, show the cited jobs. -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/search-dark.png">
+  <img src="docs/images/search.png" alt="Search results for 'python backend engineer' with India only switched on: each card shows title, company, location, salary, matching skills and an Apply button">
+</picture>
+
+*The screenshot uses made-up postings, as the banner in it says. The live site has real ones.*
+
+## What it does
+
+- **Searches by meaning and by keyword.** Both run on every search, and a small ranking model orders the best candidates.
+- **Shows why each job matched**, and says "not stated" when a posting leaves something out, instead of guessing.
+- **Only shows recent jobs.** Anything older than 30 days, or with no date, is dropped.
+- **Has an "India only" switch**, plus filters for workplace, seniority, city, salary and where you can apply from.
+- **Recommends jobs** from a saved profile and from the jobs you save or dismiss.
+- **Needs no email or name.** An account is a random key. A resume can pre-fill your profile; it is read in memory and discarded.
+- **Works on a phone, in dark mode and with JavaScript off.**
+
+There is also a chat assistant built on Gemini. It is switched off on the live site for now, so chat falls back to plain search results.
 
 ## Results
 
-TBD test queries, graded 0-3 by hand, on a frozen set of TBD postings. Ranges are 95% paired-bootstrap intervals.
+**Search quality is not measured yet.** The code to measure it is finished: it compares full-text search, BM25, vectors, both combined, and the ranking model on the same queries, with confidence intervals. It needs relevance grades given by hand, and those are not done. There are no quality claims here until they are.
 
-| System | nDCG@10 | Change from the row above | MRR@10 | Recall@100* | p95 latency |
-|---|---|---|---|---|---|
-| Postgres full-text | TBD | | TBD | TBD | TBD |
-| BM25 | TBD | TBD | TBD | TBD | offline |
-| Vector (bge-small) | TBD | TBD | TBD | TBD | TBD |
-| Hybrid (RRF) | TBD | TBD | TBD | TBD | TBD |
-| **Hybrid + cross-encoder** | TBD | TBD | TBD | TBD | TBD |
-| + profile features | TBD | TBD | TBD | TBD | TBD |
-
-\* Of postings judged relevant. Results file: TBD. The test split has been run TBD times.
-
-**What this shows:** TBD <!-- Two sentences. Name the step that helped most, and one that did not help. -->
-
-**What it does not show:** TBD <!-- One labeller, my idea of relevance, TBD queries, so differences under about TBD can't be detected. -->
-
-### LLM extraction
-
-| Field | Rules F1 | LLM F1 | LLM, 8 per request | Invented values |
-|---|---|---|---|---|
-| Skills | TBD | TBD | TBD | TBD |
-| Seniority | TBD | TBD | TBD | TBD |
-| Remote type | TBD | TBD | TBD | TBD |
-| Who can apply | TBD | TBD | TBD | TBD |
-| Salary | TBD | TBD | TBD | TBD |
-
-Effect on retrieval for queries with hard constraints: TBD.
-
-### Agent
-
-| Metric, 40 scenarios x 3 runs | Result |
-|---|---|
-| Right tool and arguments | TBD |
-| Success on all 3 runs | TBD |
-| Cited jobs are real (before / after repair) | TBD / TBD |
-| Unsupported claims | TBD |
-| Injected postings that changed the output (of 10) | TBD |
-| Judge against my labels (true positive / true negative) | TBD / TBD |
-
-### Scale
-
-| | Live service | Local benchmark (100,000 postings) |
+| System | nDCG@10 | Recall@100 |
 |---|---|---|
-| Postings | TBD real | TBD real, TBD synthetic |
-| First-stage search p50 / p95 | TBD | TBD |
-| Database size / HNSW index size | TBD | TBD |
-| HNSW recall@100 against exact search | TBD | TBD |
+| Postgres full-text | TBD | TBD |
+| BM25 | TBD | TBD |
+| Vectors | TBD | TBD |
+| Full-text + vectors | TBD | TBD |
+| Full-text + vectors + ranking model | TBD | TBD |
 
-Extrapolated, not measured: TBD <!-- What would change at 1M+ postings, and why you think so. -->
+The design is in [docs/EVAL.md](docs/EVAL.md) and the grading guide in [docs/LABELLING.md](docs/LABELLING.md).
+
+## Speed and size, on made-up data
+
+Measured on a laptop with 10,000 made-up postings, so this shows how the design behaves. It is not a result about the live site. Source: [latency-2026-12-21.md](bench/results/latency-2026-12-21.md).
+
+| | Measured |
+|---|---|
+| Finding candidates, before the ranking model, p50 / p95 | 39.55 ms / 46.88 ms |
+| Database size | 113.64 MiB |
+| Vector index recall@100 against exact search, mean / worst query | 0.8540 / 0.1600 |
+
+The worst query matters: on random clustered vectors, the approximate index can miss most of the right answers for some searches.
+
+On the live site, a search takes a few seconds. Nearly all of that is the ranking model running on a small two-core server. [Measurements on that server](autopilot/evidence/rerank_sweep-2026-12-23.md) set how many jobs it ranks.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-  A[Company job boards<br/>daily] --> B[(Postgres + pgvector)]
+  A[Job sources<br/>once a day] --> B[(Postgres + pgvector)]
   B --> C[Full-text] & D[Vectors]
-  C & D --> E[RRF fusion] --> F[Cross-encoder] --> G[Ranked jobs with reasons]
+  C & D --> E[Rank fusion] --> F[Ranking model] --> G[Jobs with reasons]
   H[Assistant with tools] -- search_jobs --> C & D
 ```
 
-- **No LLM in search.** It extracts fields at ingestion and runs the assistant. If it is down or out of quota, search still works.
-- **Only changed postings are reprocessed.** A failed or partial fetch never expires jobs.
-- **Resumes stay local.** They are parsed on the server, in memory, and discarded.
-- **Answers are checked in code.** Every job the assistant cites must have come from a tool call.
+- **No LLM in search or recommendations.** Both work with no API key.
+- **Only new or changed postings are processed.** A failed or short fetch never removes jobs.
+- **Every job the assistant cites** must have come from one of its tool calls, and code checks that.
+- **If the ranking model runs out of time**, the search still returns results and says the order is rougher.
 
-More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and the reasons in [docs/DECISIONS.md](docs/DECISIONS.md).
+Built with Python 3.12, FastAPI, Postgres 17 with pgvector, ONNX Runtime (`bge-small-en-v1.5` and `ms-marco-MiniLM-L6-v2`), HTMX and Docker Compose. It runs on one AWS `t4g.small` server.
 
 ## What broke and how I fixed it
 
-<!-- The best three from docs/WHAT_BROKE.md: symptom with a number, cause, fix, what prevents it now. Only things that really happened. -->
+Three of the entries in [docs/WHAT_BROKE.md](docs/WHAT_BROKE.md):
 
-1. TBD
-2. TBD
-3. TBD
+1. **A benchmark reported perfect recall because it compared exact search with itself.** Postgres had quietly ignored the vector index on a small table. The benchmark now forces the index, checks every query plan, and stops if the index was not used.
+2. **One bad character could stop the whole job queue.** An error message containing a NUL byte could not be saved, so the worker crashed, retried the same job and never reached the ones behind it. Error text is now cleaned, and a job that keeps failing is set aside.
+3. **Different jobs at one company looked like duplicates.** Companies reuse the same long description, so "Backend Engineer" and "Frontend Engineer" passed both similarity checks. Titles must now match too.
 
-## The eval can fail the build
+## Where the jobs come from
 
-`make eval` runs the table above on the dev queries, with no LLM and no API key. A pull request that lowers nDCG@10 by more than 0.02 fails. [Here is one that did](TBD).
+Public job-board APIs from Greenhouse, Ashby, Lever, SmartRecruiters and Recruitee, for a list of companies picked by hand, plus [Jobicy](https://jobicy.com) and Hacker News "Who is hiring". Each source is fetched once a day, and every job links to the original posting. LinkedIn, Indeed and Naukri are not used. Rules and terms for each source are in [docs/SOURCES.md](docs/SOURCES.md).
+
+To have a company's jobs removed, [open an issue](https://github.com/aravkp/job-match-engine/issues).
 
 ## Run it
 
 ```bash
-cp .env.example .env          # set POSTGRES_PASSWORD; GEMINI_API_KEY is optional
+cp .env.example .env                                # set POSTGRES_PASSWORD; GEMINI_API_KEY is optional
+cp config/boards.example.yaml config/boards.yaml    # replace the example companies with your own
 docker compose up -d --build
 docker compose exec api python -m jobmatch.cli ingest
 # open http://localhost:8000
@@ -107,30 +94,26 @@ docker compose exec api python -m jobmatch.cli ingest
 
 | Command | Does |
 |---|---|
-| `make check` | Lint, types, tests |
-| `make eval` | Retrieval eval on dev queries |
-| `make eval-llm` | Extraction, agent and judge evals (uses free quota) |
-| `make bench` | 100k-posting benchmark |
+| `make check` | Lint, types and tests |
+| `make eval-smoke` | The search-quality evaluation on made-up postings, with no API key |
+| `make eval` | The same on the real queries, once they are graded |
+| `make bench` | The scale benchmark |
 
-The operator's `/metrics` and `/status` pages, and an MCP server that lets an assistant search the postings, are described in [docs/MCP.md](docs/MCP.md).
+Every push runs the tests and the evaluation on made-up postings. A change that lowers the ranking score by more than the allowed amount fails the build. It has already blocked one: ranking fewer jobs per search was faster, but failed the check, so it was dropped ([decision 62](docs/DECISIONS.md)).
 
-The frozen corpus holds other companies' text, so it is not published. Queries, labels and posting ids are in [eval/](eval/), and `make eval-smoke` runs on made-up postings.
-
-## Real use
-
-TBD people, TBD searches, TBD saves between TBD and TBD. What I changed because of them: TBD.
+Deployment is described in [docs/DEPLOY.md](docs/DEPLOY.md), and the MCP server, `/metrics` and `/status` in [docs/MCP.md](docs/MCP.md).
 
 ## Limits
 
-- Relevance labels come from one person. Agreement with myself after 10+ days: kappa TBD.
-- Coverage is the TBD companies I listed, not the whole market.
-- TBD users is not a fairness evaluation.
-- TBD
+- Search quality is unmeasured, as above.
+- It covers the companies on the list, not the whole market.
+- Location, seniority and salary are read by rules, which miss unusual wording. "India only" therefore hides a few jobs that are in India.
+- There is one small server, and no automatic backups yet.
 
 ## Cost
 
-$0 a month: TBD host, Gemini free tier, GitHub Actions. On paid pricing, the LLM use would cost about $TBD a month.
+About $21 a month on AWS, paid from sign-up credits for now. Everything else it uses is free. Details are in [docs/DEPLOY.md](docs/DEPLOY.md).
 
-## Data and privacy
+## Privacy
 
-Postings come from public Greenhouse, Ashby and Lever job-board APIs, refreshed once a day and linked to the original. See [docs/SOURCES.md](docs/SOURCES.md) and [docs/PRIVACY.md](docs/PRIVACY.md). To have a company removed: TBD contact.
+No name or email is asked for. You can download or delete everything stored about you from the profile page. Search, chat and profile text are never written to the logs. More in [docs/PRIVACY.md](docs/PRIVACY.md).
