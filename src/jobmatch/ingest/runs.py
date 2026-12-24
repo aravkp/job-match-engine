@@ -19,6 +19,8 @@ from jobmatch.ingest.expire import (
     SourceRunStatus,
     count_active_postings,
     expire_missing_postings,
+    is_recent,
+    posting_age_cutoff,
 )
 from jobmatch.ingest.http import PoliteHttpClient
 from jobmatch.ingest.normalize import normalize_posting
@@ -290,9 +292,15 @@ def run_board_ingest(
             else None
         )
 
+        # Old postings are not loaded, but they still count as fetched: a complete fetch of a board full of old
+        # postings must not look like a short one to the expiry gate.
+        cutoff = posting_age_cutoff(active_config, now=clock() if clock is not None else datetime.now(UTC))
+        recent = [posting for posting in normalized if is_recent(posting.posted_at, cutoff)]
+        distinct_fetched = len({posting.external_id for posting in normalized})
+
         with pool.connection() as conn, conn.transaction():
             active_before = count_active_postings(conn, source_id=source_id)
-            upsert_summary = upsert_postings(conn, source_id, normalized)
+            upsert_summary = upsert_postings(conn, source_id, recent)
             # The gate counts distinct postings: duplicate IDs in one fetch must not make it look complete.
             expiry = expire_missing_postings(
                 conn,
@@ -300,7 +308,7 @@ def run_board_ingest(
                 run_id=opened_run.id,
                 run_started_at=db_run_started_at if db_run_started_at is not None else opened_run.started_at,
                 run_status=run_status,
-                fetched=upsert_summary.fetched,
+                fetched=distinct_fetched,
                 active_before=active_before,
                 ingest_config=active_config,
             )
@@ -350,6 +358,7 @@ def run_board_ingest(
         run_id=finished_run.id,
         status=finished_run.status,
         fetched=finished_run.fetched,
+        skipped_old=distinct_fetched - upsert_summary.fetched,
         inserted=finished_run.inserted,
         changed=finished_run.changed,
         expired=finished_run.expired,

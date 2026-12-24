@@ -109,6 +109,7 @@ def test_ingest_sql_queries_loadable() -> None:
         "get_previous_successful_run",
         "record_run_expiry",
         "mark_missing_with_threshold",
+        "expire_old_postings",
         "enqueue_posting_job",
         "count_active_postings",
         "get_posting_ingest_state",

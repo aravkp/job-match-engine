@@ -71,6 +71,7 @@ ingest:
   expire_after_missing_runs: 2
   min_fetch_ratio_for_expiry: 0.5
   expired_embedding_retention_days: 14
+  max_posting_age_days: 30          # older or undated postings are never shown (DECISIONS #63)
   user_agent_contact: https://github.com/aravkp/job-match-engine
 
 retrieval:

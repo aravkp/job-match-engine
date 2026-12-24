@@ -50,6 +50,17 @@ UPDATE postings SET
 WHERE source_id = %(source_id)s AND status = 'active' AND last_seen_at < %(run_started_at)s
 RETURNING id, status;
 
+-- Real sources only: made-up preview data has fixed dates.
+-- name: expire_old_postings
+UPDATE postings p
+SET status = 'expired'
+FROM sources s
+WHERE s.id = p.source_id
+  AND s.kind <> 'synthetic'
+  AND p.status = 'active'
+  AND (p.posted_at IS NULL OR p.posted_at < %(cutoff)s)
+RETURNING p.id;
+
 -- name: enqueue_posting_job
 INSERT INTO jobs (kind, dedupe_key, payload)
 VALUES (%(kind)s, %(dedupe_key)s, %(payload)s::jsonb)

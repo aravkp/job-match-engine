@@ -17,6 +17,7 @@ from jobmatch.config import IngestConfig, load_boards, load_limits
 from jobmatch.db.sql import get_query
 from jobmatch.ingest.adapters.base import BoardConfig
 from jobmatch.ingest.dedup import DedupRunSummary, dedup_all
+from jobmatch.ingest.expire import expire_old_postings
 from jobmatch.ingest.http import PoliteHttpClient
 from jobmatch.ingest.maintenance import delete_expired_posting_embeddings, refresh_lexeme_df
 from jobmatch.ingest.registry import AdapterRegistry
@@ -293,6 +294,8 @@ def trigger_ingest(
     reactivated_total = sum(report.reactivated for report in reports)
 
     with pool.connection() as conn, conn.transaction():
+        # Before dedup, so a recent duplicate of a posting that just became too old is promoted.
+        expired_total += expire_old_postings(conn, ingest_config=active_ingest_config, now=triggered_at)
         dedup_summary = dedup_all(conn)
         # Reactivated postings may come back without an embedding; dedup must see them once re-embedded.
         if inserted_total > 0 or changed_total > 0 or expired_total > 0 or reactivated_total > 0:

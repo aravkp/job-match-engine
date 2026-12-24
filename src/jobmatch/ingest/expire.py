@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal
 
 from psycopg import Connection
@@ -78,6 +78,28 @@ def evaluate_expiry_gate(
         return False, "below_min_fetch_ratio", min_required
 
     return True, "applied", min_required
+
+
+def posting_age_cutoff(ingest_config: IngestConfig, *, now: datetime) -> datetime | None:
+    """Oldest allowed posting date, or None when no age limit is configured."""
+    if ingest_config.max_posting_age_days is None:
+        return None
+    return now - timedelta(days=ingest_config.max_posting_age_days)
+
+
+def is_recent(posted_at: datetime | None, cutoff: datetime | None) -> bool:
+    """Whether a posting may be shown. An undated posting cannot be shown to be recent, so it is not."""
+    return cutoff is None or (posted_at is not None and posted_at >= cutoff)
+
+
+def expire_old_postings(conn: Connection[TupleRow], *, ingest_config: IngestConfig, now: datetime) -> int:
+    """Expire active postings past the age limit on every board, including boards that failed or were removed."""
+    cutoff = posting_age_cutoff(ingest_config, now=now)
+    if cutoff is None:
+        return 0
+    expired = len(conn.execute(get_query("expire_old_postings", "ingest.sql"), {"cutoff": cutoff}).fetchall())
+    log_event("ingest.expiry.old_postings", expired_count=expired, cutoff=cutoff.isoformat())
+    return expired
 
 
 def count_active_postings(conn: Connection[TupleRow], *, source_id: int) -> int:

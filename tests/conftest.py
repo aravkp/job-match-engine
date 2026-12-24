@@ -46,6 +46,17 @@ def _is_allowed_address(family: int, address: object) -> bool:
         return False
 
 
+@pytest.fixture(autouse=True)
+def no_posting_age_limit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fixture postings have fixed dates, so the age limit would make unrelated tests fail as time passes.
+
+    Tests of the limit itself opt back in with `@pytest.mark.posting_age_limit`.
+    """
+    if request.node.get_closest_marker("posting_age_limit") is None:
+        monkeypatch.setattr("jobmatch.ingest.expire.posting_age_cutoff", lambda config, *, now: None)
+        monkeypatch.setattr("jobmatch.ingest.runs.posting_age_cutoff", lambda config, *, now: None)
+
+
 @pytest.fixture(autouse=True, scope="session")
 def block_outbound_network() -> Iterator[None]:
     """Block all non-localhost, non-Unix outbound socket connections during tests."""

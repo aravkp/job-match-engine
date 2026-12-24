@@ -266,6 +266,8 @@ class IngestConfig(BaseModel):
     expire_after_missing_runs: int = Field(gt=0)
     min_fetch_ratio_for_expiry: float = Field(gt=0.0, le=1.0)
     expired_embedding_retention_days: int = Field(default=14, gt=0)
+    # Postings older than this, or with no stated date, are not loaded and are expired daily. None turns it off.
+    max_posting_age_days: int | None = Field(default=None, gt=0)
     user_agent_contact: str = Field(min_length=1)
 
 

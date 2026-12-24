@@ -69,6 +69,7 @@ ignore_missing_imports = true
 testpaths = ["tests"]
 markers = [
     "real_model: tests requiring downloaded ONNX model files in models/",
+    "posting_age_limit: keep the configured posting age limit on (off by default in tests)",
 ]
 
 [dependency-groups]
