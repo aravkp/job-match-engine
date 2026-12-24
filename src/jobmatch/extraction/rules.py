@@ -915,13 +915,41 @@ def _scoped_anywhere_indices(entries: list[_Entry]) -> set[int]:
     return scoped
 
 
+_PLACE_NAME_RE = re.compile(r"[^\W\d_a-z][^\W\d_]*(?:[ '’-][^\W\d_a-z][^\W\d_]*){0,3}")
+_NOT_PLACE_WORDS = frozenset({"not", "no", "non", "excluding", "except", "outside", "ex", "minus", "but"})
+
+
+def _unlisted_city_segment(text: str) -> _Segment | None:
+    """Read "Tirupati, India": a place name outside the city list, then a country written in full.
+
+    Only the country is taken. The place must look like a name, and any listed city or state inside it ("Greater
+    Noida") must be in that country; a workplace, region or excluding word makes the whole location unknown.
+    """
+    place, comma, country_text = text.strip().partition(",")
+    if not comma or _PLACE_NAME_RE.fullmatch(place.strip()) is None:
+        return None
+    country = _match_entries(country_text)
+    if country is None or len(country) != 1 or country[0].kind != "country" or len(country_text.strip()) <= 3:
+        return None
+    code = country[0].countries[0]
+    lowered = [token.casefold() for token in _location_tokens(place)]
+    if _NOT_PLACE_WORDS & set(lowered):
+        return None
+    for i in range(len(lowered)):
+        for size in range(1, min(_MAX_PHRASE_WORDS, len(lowered) - i) + 1):
+            entry = _PHRASES.get(tuple(lowered[i : i + size]))
+            if entry is not None and (entry.kind not in {"city", "state"} or code not in _city_candidates(entry)):
+                return None
+    return _Segment(countries=[code], place_countries=[code], has_place=True)
+
+
 def _parse_segment(text: str) -> _Segment | None:
     """Read one location; None when any word is unknown or a city disagrees with the state or country after it."""
     if _IANA_TZ_RE.search(text):
         return None
     entries = _match_entries(text)
     if entries is None:
-        return None
+        return _unlisted_city_segment(text)
     scoped_anywhere = _scoped_anywhere_indices(entries)
     segment = _Segment()
     meaningful = [(idx, entry) for idx, entry in enumerate(entries) if entry.kind != "filler"]
