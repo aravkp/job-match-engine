@@ -10,5 +10,11 @@ ashby:
   - {token: ramp, name: Ramp, hires_in_india: null}        # example; confirm with `boards check`
 lever:
   - {token: REPLACE_ME, name: REPLACE_ME, hires_in_india: null, region: global}   # global | eu
+smartrecruiters:                                            # https://careers.smartrecruiters.com/<token>
+  - {token: REPLACE_ME, name: REPLACE_ME, hires_in_india: true, country: in}   # one request per posting: set country
+recruitee:                                                  # https://<token>.recruitee.com
+  - {token: REPLACE_ME, name: REPLACE_ME, hires_in_india: null}
+jobicy:                                                     # token is Jobicy's region filter
+  - {token: apac, name: Jobicy}
 hn:
   - {token: whoishiring, name: "Hacker News: Who is hiring"}

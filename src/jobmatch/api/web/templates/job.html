@@ -22,7 +22,7 @@
       <a class="button" href="{{ job.apply_url }}" target="_blank" rel="noopener noreferrer">Apply</a>
       {% endif %}
       {% if job.source_url %}
-      <a class="button-secondary" href="{{ job.source_url }}" target="_blank" rel="noopener noreferrer">Original posting</a>
+      <a class="button-secondary" href="{{ job.source_url }}" target="_blank" rel="noopener noreferrer">{{ job.source_label }}</a>
       {% endif %}
     </div>
   {% set card = job %}

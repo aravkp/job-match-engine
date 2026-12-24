@@ -98,6 +98,16 @@ def sanitize_external_url(raw_url: str | None) -> str | None:
     return cleaned
 
 
+def source_link_label(url: str | None) -> str:
+    """Name the job site a link goes to. Jobicy's terms require the credit."""
+    host = (urlsplit(url).hostname or "").lower() if url else ""
+    if host == "jobicy.com" or host.endswith(".jobicy.com"):
+        return "View on Jobicy"
+    if host == "news.ycombinator.com":
+        return "View on Hacker News"
+    return "Original posting"
+
+
 def format_min_years(min_years: int | None) -> str:
     """Format minimum years of experience or 'not stated'."""
     if min_years is None:
@@ -170,6 +180,7 @@ class JobCardView:
     rank: int | None = None
     feedback_state: str | None = None
     posted_short: str | None = None
+    source_label: str = "Original posting"
 
 
 @dataclass(frozen=True)
@@ -200,6 +211,7 @@ class JobPageView:
     apply_url: str | None
     not_stated_labels: list[str]
     feedback_state: str | None = None
+    source_label: str = "Original posting"
 
 
 def to_job_card_view(
@@ -227,6 +239,7 @@ def to_job_card_view(
         rank=rank,
         feedback_state=feedback_state,
         posted_short=format_short_date(result.posted_at),
+        source_label=source_link_label(result.source_url),
     )
 
 
@@ -275,6 +288,7 @@ def to_job_page_view(detail: JobDetail, *, feedback_state: str | None = None) ->
         apply_url=sanitize_external_url(detail.apply_url),
         not_stated_labels=format_not_stated_list(missing),
         feedback_state=feedback_state,
+        source_label=source_link_label(detail.source_url),
     )
 
 

@@ -7,7 +7,7 @@ import math
 import secrets
 import time
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from importlib.metadata import PackageNotFoundError, version
 from types import TracebackType
@@ -154,6 +154,11 @@ class PoliteHttpClient:
     def min_interval_seconds(self) -> float:
         """Return the minimum interval enforced between requests to the same host."""
         return self._min_interval
+
+    def oldest_allowed_posting(self) -> datetime | None:
+        """Oldest posting date worth fetching, for sources that can filter by date; None when there is no limit."""
+        days = self._ingest_config.max_posting_age_days
+        return None if days is None else self._wall_clock() - timedelta(days=days)
 
     @property
     def fetched_boards(self) -> frozenset[str]:

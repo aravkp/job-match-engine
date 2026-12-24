@@ -261,6 +261,12 @@ def _as_source_kind(value: object) -> SourceKind | None:
         return "lever"
     if value == "hn":
         return "hn"
+    if value == "smartrecruiters":
+        return "smartrecruiters"
+    if value == "recruitee":
+        return "recruitee"
+    if value == "jobicy":
+        return "jobicy"
     return None
 
 

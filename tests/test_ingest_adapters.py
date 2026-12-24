@@ -41,8 +41,9 @@ def _fast_ingest_config() -> IngestConfig:
 
 
 def test_default_registry_contains_builtin_adapters() -> None:
-    assert DEFAULT_REGISTRY.kinds() == ("ashby", "greenhouse", "hn", "lever")
-    for kind in ("greenhouse", "ashby", "lever", "hn"):
+    kinds = ("ashby", "greenhouse", "hn", "jobicy", "lever", "recruitee", "smartrecruiters")
+    assert DEFAULT_REGISTRY.kinds() == kinds
+    for kind in kinds:
         assert kind in DEFAULT_REGISTRY
         adapter = DEFAULT_REGISTRY.get(kind)
         assert isinstance(adapter, SourceAdapter)

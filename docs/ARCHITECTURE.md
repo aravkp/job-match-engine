@@ -37,7 +37,7 @@ src/jobmatch/
   worker.py  cli.py  mcp_server.py
   db/                  pool.py, sql.py (loads queries/*.sql), migrations/env.py, migrations/versions/0001_initial_schema.py
   models/              Pydantic at the boundaries: posting.py, extraction.py, profile.py, search.py, agent.py
-  ingest/              adapters/{base,greenhouse,ashby,lever,hn}.py, http.py (polite client), registry.py, boards.py,
+  ingest/              adapters/{base,greenhouse,ashby,lever,hn,smartrecruiters,recruitee,jobicy}.py, http.py (polite client), registry.py, boards.py,
                        normalize.py, upsert.py, runs.py, expire.py, dedup.py, maintenance.py, seed.py, fixtures.py
   queue/               jobs.py (claim, complete, retry with backoff, dead-letter), schedule.py (daily run)
   extraction/          rules.py, llm.py, batching.py, merge.py (precedence), skills.py

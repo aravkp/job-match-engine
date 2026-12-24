@@ -31,6 +31,8 @@ class BoardConfig(BaseModel):
     hires_in_india: bool | None = None
     region: BoardRegion = "global"
     enabled: bool = True
+    # Two-letter code. Limits a SmartRecruiters board, which needs one request per posting, to one country.
+    country: str | None = Field(default=None, pattern=r"^[a-z]{2}$")
 
     @field_validator("kind", mode="before")
     @classmethod
@@ -172,8 +174,9 @@ def format_salary_range(
     interval: object = None,
 ) -> str | None:
     """Format structured salary bounds, currency, and interval into a readable pay string."""
-    min_num = _as_finite_number(min_value)
-    max_num = _as_finite_number(max_value)
+    # Boards send 0 when no pay is given, so 0 is not a salary.
+    min_num = _as_finite_number(min_value) or None
+    max_num = _as_finite_number(max_value) or None
     if min_num is None and max_num is None:
         return None
 

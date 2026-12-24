@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-SourceKind = Literal["greenhouse", "ashby", "lever", "hn"]
+SourceKind = Literal["greenhouse", "ashby", "lever", "hn", "smartrecruiters", "recruitee", "jobicy"]
 RemoteType = Literal["remote", "hybrid", "onsite"]
 
 

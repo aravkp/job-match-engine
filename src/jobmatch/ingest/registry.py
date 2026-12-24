@@ -9,7 +9,10 @@ from jobmatch.ingest.adapters.ashby import AshbyAdapter
 from jobmatch.ingest.adapters.base import BoardConfig, SourceAdapter
 from jobmatch.ingest.adapters.greenhouse import GreenhouseAdapter
 from jobmatch.ingest.adapters.hn import HNAdapter
+from jobmatch.ingest.adapters.jobicy import JobicyAdapter
 from jobmatch.ingest.adapters.lever import LeverAdapter
+from jobmatch.ingest.adapters.recruitee import RecruiteeAdapter
+from jobmatch.ingest.adapters.smartrecruiters import SmartRecruitersAdapter
 from jobmatch.ingest.http import DuplicateBoardFetchError, PoliteHttpClient
 from jobmatch.logging import log_event
 from jobmatch.models.posting import RawPosting
@@ -33,6 +36,9 @@ _DEFAULT_ADAPTER_FACTORIES: dict[str, Callable[[], SourceAdapter]] = {
     "ashby": AshbyAdapter,
     "lever": LeverAdapter,
     "hn": HNAdapter,
+    "smartrecruiters": SmartRecruitersAdapter,
+    "recruitee": RecruiteeAdapter,
+    "jobicy": JobicyAdapter,
 }
 
 

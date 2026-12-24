@@ -81,7 +81,7 @@
           <a class="button" href="{{ card.apply_url }}" target="_blank" rel="noopener noreferrer">Apply</a>
           {% endif %}
           {% if card.source_url %}
-          <a href="{{ card.source_url }}" target="_blank" rel="noopener noreferrer">Original posting</a>
+          <a href="{{ card.source_url }}" target="_blank" rel="noopener noreferrer">{{ card.source_label }}</a>
           {% endif %}
         </div>
         {% include "partials/card_feedback.html" %}
