@@ -21,7 +21,7 @@ Describe the job you want and get recent openings from company career pages, ran
 - **Needs no email or name.** An account is a random key. A resume can pre-fill your profile; it is read in memory and discarded.
 - **Works on a phone, in dark mode and with JavaScript off.**
 
-There is also a chat assistant built on Gemini. It is switched off on the live site for now, so chat falls back to plain search results.
+There is also an optional chat assistant built on Gemini's free tier. It finds and compares jobs, and links every job it mentions. It has a daily limit, and falls back to plain search results when that runs out.
 
 ## Results
 
