@@ -161,3 +161,9 @@ Add an entry when it happens, not from memory at the end. The best three go into
 - **Cause:** `search_submit` was `async def` but called the blocking search directly, so it held the event loop. `feedback_submit` and the sign-in check of the resume form did the same for shorter times.
 - **Fix:** the form is read in an async dependency and the handlers are plain `def`, which FastAPI runs in threads. Reranking is limited to one at a time (DECISIONS #65), because parallel reranks would all time out.
 - **Prevented by:** `tests/test_web_pages.py::test_web_search_and_feedback_never_block_the_event_loop` and `tests/test_search_rerank.py::test_a_second_rerank_while_one_is_running_skips_at_once_and_the_first_still_finishes`.
+
+### The first restore of a daily backup could not unlock its key (2026-12-27)
+- **Symptom:** with the right password, `scripts/restore.sh` stopped with "unable to get passphrase". The same command worked with its input set to `/dev/null` (60 of 60 tries) and failed without that (0 of 60).
+- **Cause:** `openssl` opens the terminal before it uses `-passin`. On macOS, with no terminal and a socket as standard input, that fails and the password is never read.
+- **Fix:** `restore.sh` gives `openssl cms` `/dev/null` as input. The backup itself was fine.
+- **Prevented by:** `tests/test_backup_restore.py::test_nightly_backup_encrypts_with_a_public_key_and_restore_opens_it`, which restores with a socket as input. It reproduces the failure on macOS only.

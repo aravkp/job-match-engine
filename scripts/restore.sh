@@ -126,7 +126,7 @@ if [[ "$SOURCE_URI" == *.dump.cms ]]; then
     -in "$LOCAL_ENC" \
     -out "$LOCAL_DUMP" \
     -inkey "$BACKUP_PRIVATE_KEY_FILE" \
-    -passin "${PASS_ARG[1]}"
+    -passin "${PASS_ARG[1]}" </dev/null  # openssl opens the terminal even with -passin; a socket stdin breaks it
 else
   openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 \
     -in "$LOCAL_ENC" \

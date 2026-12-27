@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import uuid
@@ -230,7 +231,18 @@ def test_nightly_backup_encrypts_with_a_public_key_and_restore_opens_it(tmp_path
     assert no_key.returncode != 0 and "BACKUP_PRIVATE_KEY_FILE" in no_key.stderr
     target["BACKUP_PRIVATE_KEY_FILE"] = str(key)
     assert _run_cmd([str(RESTORE_SCRIPT)], env={**target, "BACKUP_ENCRYPTION_KEY": "wrong"}).returncode != 0
-    restored = _run_cmd([str(RESTORE_SCRIPT)], env=target)
+    # A socket as stdin and no terminal: openssl on macOS then fails to unlock the key unless stdin is replaced.
+    ours, theirs = socket.socketpair()
+    with ours, theirs:
+        restored = subprocess.run(  # noqa: S603
+            [str(RESTORE_SCRIPT)],
+            env=target,
+            stdin=theirs,
+            capture_output=True,
+            text=True,
+            check=False,
+            start_new_session=True,
+        )
     assert restored.returncode == 0, restored.stderr
 
 
