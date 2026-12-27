@@ -665,12 +665,11 @@ input[type="checkbox"] {
 
 /* Signed-out home */
 .intro {
-  padding: 2.5rem 0 3rem;
+  padding: 1.25rem 0 1rem;
 }
 
 .intro h1 {
-  max-width: 18ch;
-  font-size: clamp(2rem, 6vw, 3rem);
+  font-size: clamp(1.5rem, 4vw, 2.25rem);
   line-height: 1.08;
   letter-spacing: -0.03em;
 }
@@ -678,10 +677,6 @@ input[type="checkbox"] {
 .intro-text {
   font-size: 1.125rem;
   color: var(--text-muted);
-}
-
-.intro .actions-row {
-  margin-top: 1.25rem;
 }
 
 .actions-row .button-secondary {

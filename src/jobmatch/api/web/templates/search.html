@@ -6,8 +6,7 @@
 {% if not signed_in %}
 <section class="intro" aria-labelledby="intro-heading">
   <h1 id="intro-heading">Search jobs straight from company careers pages</h1>
-  <p class="intro-text">Describe the work you want. Jobs are ranked by how well they match, and each one links to the original posting.</p>
-  <p class="intro-text">No account needed, and searches made without one are not stored. <a href="/signup">Create an account</a> to save jobs, get recommendations and use the chat assistant.</p>
+  <p class="intro-text">Describe the work you want. No account needed, and searches made without one are not stored. <a href="/signup">Create an account</a> to save jobs, get recommendations and use the chat assistant.</p>
 </section>
 {% else %}
 <h1 class="visually-hidden">Job search</h1>
@@ -17,7 +16,7 @@
   action="/"
   hx-post="/"
   hx-target="#search-results"
-  hx-swap="innerHTML"
+  hx-swap="innerHTML show:.search-form:top"
   hx-indicator="#search-loading, #search-results"
   hx-disabled-elt="find button[type='submit']"
   class="search-form"
