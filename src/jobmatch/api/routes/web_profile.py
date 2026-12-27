@@ -10,6 +10,7 @@ import json
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, Request, Response, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from jobmatch.api.auth import SESSION_COOKIE_NAME, AuthenticatedUser, try_authenticated_user
@@ -130,7 +131,7 @@ async def profile_resume_submit(
 ) -> Response:
     """Pre-fill the form from a resume. Nothing is saved; the user reviews the draft and presses Save."""
     try:
-        user = _signed_in_user(request, response, runtime, rate_limit=True)
+        user = await run_in_threadpool(_signed_in_user, request, response, runtime, rate_limit=True)
     except ApiError as exc:
         return _render_profile(
             request, runtime, form_state=ProfileFormState(), resume_error=exc.message, status_code=429

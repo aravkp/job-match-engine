@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import logging
@@ -9,6 +10,7 @@ from datetime import UTC, datetime
 from html.parser import HTMLParser
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from psycopg import Connection
 from psycopg.rows import TupleRow
@@ -16,6 +18,7 @@ from psycopg_pool import ConnectionPool
 
 from jobmatch.api.limits import InProcessRateLimiter
 from jobmatch.api.main import create_app
+from jobmatch.api.routes import web as web_routes
 from jobmatch.api.web.view import (
     SIGNUP_PRIVACY_TEXT,
     format_eligible_countries,
@@ -487,6 +490,44 @@ def test_search_js_off_htmx_unknown_filtering_xss_escaping_and_synthetic_banner(
     assert invalid_job_overflow.status_code == 404
     assert "text/html" in invalid_job_overflow.headers.get("content-type", "")
     assert "Job not found" in invalid_job_overflow.text
+
+
+def test_web_search_and_feedback_never_block_the_event_loop(
+    db_pool: ConnectionPool[Connection[TupleRow]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _make_app_config()
+    encoder = DeterministicFakeEncoder(cfg.limits.embedding)
+    ids = _insert_test_postings(db_pool, encoder)
+    ran_on_loop: dict[str, bool] = {}
+
+    def _spy(name: str) -> None:
+        real = getattr(web_routes, name)
+
+        def _wrapped(*args: object, **kwargs: object) -> object:
+            try:
+                asyncio.get_running_loop()
+                ran_on_loop[name] = True
+            except RuntimeError:
+                ran_on_loop[name] = False
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(web_routes, name, _wrapped)
+
+    client = TestClient(create_app(config=cfg, pool=db_pool, encoder=encoder), base_url="http://localhost")
+    assert client.post("/signup", data={"is_adult": "true", "consent": "true"}).status_code == 200
+    for name in ("try_authenticated_user", "execute_user_search", "execute_user_feedback"):
+        _spy(name)
+
+    assert client.post("/", data={"query": "python"}).status_code == 200
+    feedback = client.post(
+        "/feedback", data={"posting_id": str(ids["known"]), "kind": "save"}, headers={"HX-Request": "true"}
+    )
+    assert feedback.status_code == 200
+    assert ran_on_loop == {
+        "try_authenticated_user": False,
+        "execute_user_search": False,
+        "execute_user_feedback": False,
+    }
 
 
 def test_no_synthetic_banner_without_synthetic_source_and_unauth_search_blocked(

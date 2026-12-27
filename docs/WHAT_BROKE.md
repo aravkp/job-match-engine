@@ -155,3 +155,9 @@ Add an entry when it happens, not from memory at the end. The best three go into
 - **Cause:** `_parse_segment` accepted a two-letter code only straight after a city, because "IN" is also Indiana. With the state written in full between them, the whole location was rejected as unknown.
 - **Fix:** A code after a full state name is accepted when it is that state's own country, and still rejected otherwise ("Indiana, IN", "California, CA").
 - **Prevented by:** Accepting and rejecting cases in `tests/test_extraction_rules.py`.
+
+### One search froze every other page (2026-12-27)
+- **Symptom:** found by reading the code, before it was reported: while one web search ran (about 2.3 s on the live server), no other request was answered.
+- **Cause:** `search_submit` was `async def` but called the blocking search directly, so it held the event loop. `feedback_submit` and the sign-in check of the resume form did the same for shorter times.
+- **Fix:** the form is read in an async dependency and the handlers are plain `def`, which FastAPI runs in threads. Reranking is limited to one at a time (DECISIONS #65), because parallel reranks would all time out.
+- **Prevented by:** `tests/test_web_pages.py::test_web_search_and_feedback_never_block_the_event_loop` and `tests/test_search_rerank.py::test_a_second_rerank_while_one_is_running_skips_at_once_and_the_first_still_finishes`.

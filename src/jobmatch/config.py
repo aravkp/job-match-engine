@@ -156,6 +156,10 @@ class LlmFieldsEnabled(BaseModel):
     visa_sponsorship: bool = False
     skills: bool = False
 
+    def any_enabled(self) -> bool:
+        """Return whether LLM output is used for at least one field."""
+        return any(getattr(self, name) is True for name in type(self).model_fields)
+
     def is_enabled(self, field_name: str) -> bool:
         """Return whether LLM output is enabled for a logical field or salary column name."""
         if field_name in {"salary", "salary_min_inr", "salary_max_inr"}:

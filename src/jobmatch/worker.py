@@ -124,7 +124,10 @@ def create_default_handler_registry(
 ) -> HandlerRegistry:
     """Create a HandlerRegistry with extract (batched when LLM is available), embed, and dedup handlers."""
     registry = HandlerRegistry()
-    active_llm = build_llm_client(db=pool) if llm_client is None else llm_client
+    active_llm = llm_client
+    # With every field switched off the site ignores LLM output, so do not spend chat's daily quota on it.
+    if active_llm is None and load_limits().extraction.llm_fields_enabled.any_enabled():
+        active_llm = build_llm_client(db=pool)
     registry.register("extract", make_extract_handler())
     registry.register_batch("extract", make_extract_batch_handler(llm_client=active_llm))
     registry.register("embed", make_embed_handler())

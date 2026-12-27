@@ -17,7 +17,7 @@ llm:
   safety_margin: 0.9           # use at most 90 percent of each limit
 
   # Share of rpd per purpose. Switch to 'steady' when the first backfill is done.
-  budget_mode: backfill
+  budget_mode: steady
   budgets:
     backfill: {extract: 350, agent: 60, judge: 40}
     steady:   {extract: 100, agent: 300, judge: 50}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import threading
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -20,6 +21,7 @@ from jobmatch.embed.templates import truncate_description
 
 _PAD_SYMBOL = "[PAD]"
 RERANK_TIMEOUT_FLAG = "rerank_timeout"
+RERANK_BUSY_FLAG = "rerank_busy"
 RERANK_UNAVAILABLE_FLAG = "rerank_unavailable"
 
 
@@ -148,6 +150,7 @@ class OnnxReranker:
         self._batch_size = effective_batch
 
         self._clock = clock
+        self._busy = threading.Lock()
         self._scorer = scorer
         self._compiled_tokenizer: CompiledTokenizer | None = None
         self._session: ort.InferenceSession | None = None
@@ -236,7 +239,11 @@ class OnnxReranker:
         *,
         timeout_ms: int,
     ) -> tuple[list[RerankOutput], list[str]]:
-        """Score candidates against `query` within `timeout_ms`; return fused order on timeout."""
+        """Score candidates against `query` within `timeout_ms`; return fused order on timeout or when busy.
+
+        One rerank already uses every core, so two at once would both run out of time. A call that arrives while
+        another is running keeps the fused order straight away instead of waiting.
+        """
         if timeout_ms <= 0:
             raise ValueError("timeout_ms must be > 0")
         if not candidates:
@@ -246,6 +253,20 @@ class OnnxReranker:
         if not clean_query:
             return _fused_order_outputs(candidates), []
 
+        if not self._busy.acquire(blocking=False):
+            return _fused_order_outputs(candidates), [RERANK_BUSY_FLAG]
+        try:
+            return self._rerank_exclusive(clean_query, candidates, timeout_ms=timeout_ms)
+        finally:
+            self._busy.release()
+
+    def _rerank_exclusive(
+        self,
+        clean_query: str,
+        candidates: Sequence[RerankCandidate],
+        *,
+        timeout_ms: int,
+    ) -> tuple[list[RerankOutput], list[str]]:
         truncated_docs = [
             truncate_description(c.doc_text, max_tokens=self._doc_tokens) if c.doc_text.strip() else ""
             for c in candidates

@@ -13,7 +13,7 @@ from psycopg import Connection
 from psycopg.rows import TupleRow
 from psycopg_pool import ConnectionPool
 
-from jobmatch.config import QueueConfig
+from jobmatch.config import QueueConfig, load_limits
 from jobmatch.ingest.adapters.base import BoardConfig
 from jobmatch.ingest.runs import ensure_source
 from jobmatch.queue import ClaimedJob, DailyScheduler, FailureOutcome, claim_jobs, enqueue_job, fail_job, get_job
@@ -50,6 +50,23 @@ def test_handler_registry_has_default_kinds_and_validates_registrations() -> Non
     registry.register("embed", lambda conn, job: None, replace=True)
     with pytest.raises(UnknownJobKindError):
         registry.get("nonexistent")
+
+
+def test_default_registry_builds_no_llm_client_while_every_llm_field_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    built: list[object] = []
+    monkeypatch.setattr("jobmatch.worker.build_llm_client", lambda **kwargs: built.append(kwargs))
+    limits = load_limits()
+    assert not limits.extraction.llm_fields_enabled.any_enabled()
+    create_default_handler_registry()
+    assert built == []
+
+    flags = limits.extraction.llm_fields_enabled.model_copy(update={"seniority": True})
+    enabled = limits.model_copy(
+        update={"extraction": limits.extraction.model_copy(update={"llm_fields_enabled": flags})}
+    )
+    monkeypatch.setattr("jobmatch.worker.load_limits", lambda: enabled)
+    create_default_handler_registry()
+    assert len(built) == 1
 
 
 def test_worker_processes_registered_kinds_and_retries_until_dead_letter(

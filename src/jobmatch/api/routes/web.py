@@ -45,6 +45,12 @@ from jobmatch.profile.feedback import FeedbackKind, get_user_feedback_states
 
 router = APIRouter(tags=["web"], include_in_schema=False)
 
+
+async def _read_form(request: Request) -> FormData:
+    """Read the form body on the event loop, so handlers that block can be plain `def` and run in a thread."""
+    return await request.form()
+
+
 SIGNUP_ONCE_COOKIE_NAME = "jm_signup_once"
 templates = Jinja2Templates(directory=str(WEB_TEMPLATES_DIR))
 
@@ -384,9 +390,10 @@ def search_page(
 
 
 @router.post("/", response_class=HTMLResponse)
-async def search_submit(
+def search_submit(
     request: Request,
     response: Response,
+    form: Annotated[FormData, Depends(_read_form)],
     runtime: Annotated[AppRuntime, Depends(get_runtime)],
 ) -> HTMLResponse:
     """Handle search form submissions for both plain POST (no JS) and HTMX partial swaps."""
@@ -438,7 +445,6 @@ async def search_submit(
             status_code=status.HTTP_401_UNAUTHORIZED,
         )
 
-    form = await request.form()
     form_state, search_req, parse_error = parse_search_form(
         query=_form_str(form, "query"),
         remote_types=_form_str_list(form, "remote_types"),
@@ -832,9 +838,10 @@ def _render_card_feedback_partial(
 
 
 @router.post("/feedback", response_model=None)
-async def feedback_submit(
+def feedback_submit(
     request: Request,
     response: Response,
+    form: Annotated[FormData, Depends(_read_form)],
     runtime: Annotated[AppRuntime, Depends(get_runtime)],
 ) -> Response:
     """Handle Save/Dismiss/Unsave button submissions for both HTMX partial swaps and plain POST."""
@@ -891,7 +898,6 @@ async def feedback_submit(
             status_code=status.HTTP_401_UNAUTHORIZED,
         )
 
-    form = await request.form()
     posting_raw = _form_str(form, "posting_id").strip()
     kind_raw = _form_str(form, "kind").strip().lower()
     search_id_raw = _form_str(form, "search_id").strip()

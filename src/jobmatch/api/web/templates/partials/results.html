@@ -9,6 +9,8 @@
     Search is matching on keywords only right now, so some good matches may be missing.
     {% elif "rerank_timeout" in degraded %}
     The final ranking step ran out of time, so the order is rougher than usual. Searching again may help.
+    {% elif "rerank_busy" in degraded %}
+    The site is busy, so the final ranking step was skipped and the order is rougher than usual. Searching again may help.
     {% else %}
     The final ranking step was skipped, so the order is rougher than usual.
     {% endif %}

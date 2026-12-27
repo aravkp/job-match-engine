@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from jobmatch.embed.fetch import ModelFilesMissingError, verify_model_files
 from jobmatch.ingest.maintenance import refresh_lexeme_df
 from jobmatch.ingest.seed import DeterministicFakeEncoder
 from jobmatch.search.rerank import (
+    RERANK_BUSY_FLAG,
     RERANK_TIMEOUT_FLAG,
     RERANK_UNAVAILABLE_FLAG,
     OnnxReranker,
@@ -111,6 +113,49 @@ def test_timeout_after_first_batch_still_returns_the_whole_fused_order() -> None
     assert degraded == [RERANK_TIMEOUT_FLAG]
     assert [o.posting_id for o in outputs] == [1, 2, 3, 4]
     assert calls == [2, 2]
+
+
+def test_a_second_rerank_while_one_is_running_skips_at_once_and_the_first_still_finishes() -> None:
+    started, release = threading.Event(), threading.Event()
+
+    def _slow_scorer(query: str, docs: Sequence[str]) -> list[float]:
+        started.set()
+        assert release.wait(timeout=10)
+        return [float(i) for i in range(len(docs))]
+
+    reranker = OnnxReranker(scorer=_slow_scorer)
+    first: list[tuple[list[RerankOutput], list[str]]] = []
+    thread = threading.Thread(
+        target=lambda: first.append(reranker.rerank("python", _candidates(), timeout_ms=60_000)), daemon=True
+    )
+    thread.start()
+    try:
+        assert started.wait(timeout=10)
+        outputs, degraded = reranker.rerank("python", _candidates(), timeout_ms=60_000)
+        assert degraded == [RERANK_BUSY_FLAG]
+        assert [o.posting_id for o in outputs] == [1, 2, 3, 4]
+        assert all(o.score is None for o in outputs)
+    finally:
+        release.set()
+        thread.join(timeout=10)
+
+    assert first[0][1] == []
+    assert [o.posting_id for o in first[0][0]] == [4, 3, 2, 1]
+
+
+def test_a_scorer_error_does_not_leave_the_reranker_marked_busy() -> None:
+    calls: list[int] = []
+
+    def _fails_once(query: str, docs: Sequence[str]) -> list[float]:
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("boom")
+        return [0.0] * len(docs)
+
+    reranker = OnnxReranker(scorer=_fails_once)
+    with pytest.raises(RuntimeError, match="boom"):
+        reranker.rerank("python", _candidates(), timeout_ms=60_000)
+    assert reranker.rerank("python", _candidates(), timeout_ms=60_000)[1] == []
 
 
 def test_scores_order_candidates_and_ties_break_by_posting_id() -> None:

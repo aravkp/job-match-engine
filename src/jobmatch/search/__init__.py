@@ -5,6 +5,7 @@ from jobmatch.search.filters import build_posting_filter_sql
 from jobmatch.search.fulltext import FulltextSearchResult, build_fulltext_search_sql, fulltext_search
 from jobmatch.search.fusion import FusedCandidate, rrf_fuse
 from jobmatch.search.rerank import (
+    RERANK_BUSY_FLAG,
     RERANK_TIMEOUT_FLAG,
     RERANK_UNAVAILABLE_FLAG,
     NoopReranker,
@@ -25,6 +26,7 @@ __all__ = [
     "OnnxReranker",
     "PairScorer",
     "PostingRecord",
+    "RERANK_BUSY_FLAG",
     "RERANK_TIMEOUT_FLAG",
     "RERANK_UNAVAILABLE_FLAG",
     "RerankCandidate",
