@@ -637,6 +637,53 @@ def test_visitors_are_rate_limited_by_the_address_our_proxy_reports(
     assert not any("203.0.113" in key for key in runtime.anonymous_rate_limiter._buckets)
 
 
+class _MetaFinder(HTMLParser):
+    """Collect <meta> name/property -> content, as a link-preview bot reads them."""
+
+    def __init__(self, page: str) -> None:
+        super().__init__()
+        self.found: dict[str, str] = {}
+        self.feed(page)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = dict(attrs)
+        key = attr_map.get("property") or attr_map.get("name")
+        if tag == "meta" and key:
+            self.found[key] = attr_map.get("content") or ""
+
+
+def test_shared_links_carry_a_preview_with_an_absolute_image_and_escaped_posting_text(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+) -> None:
+    cfg = _make_app_config()
+    cfg.settings.public_base_url = "https://jobs.example.invalid/"
+    encoder = DeterministicFakeEncoder(cfg.limits.embedding)
+    ids = _insert_test_postings(db_pool, encoder)
+    client = TestClient(create_app(config=cfg, pool=db_pool, encoder=encoder), base_url="http://localhost")
+
+    home = _MetaFinder(client.get("/").text).found
+    assert home["og:title"] == "Job Sieve: search jobs straight from company careers pages"
+    assert home["og:description"] == home["description"] != ""
+    assert home["og:image"] == "https://jobs.example.invalid/static/link-preview.png"
+    assert home["twitter:card"] == "summary_large_image"
+
+    job = _MetaFinder(client.get(f"/jobs/{ids['known']}").text).found
+    assert job["og:title"] == "Python Backend Engineer at Examplecorp"
+    assert "Bengaluru, India" in job["og:description"]
+
+    hostile = client.get(f"/jobs/{ids['xss']}").text
+    assert "<script>alert" not in hostile and "<img src=x" not in hostile
+    assert "<script>alert('xss')</script>" in _MetaFinder(hostile).found["og:title"]  # text, not markup
+
+    for asset, kind in (
+        ("link-preview.png", "image/png"),
+        ("icon.svg", "image/svg"),
+        ("apple-touch-icon.png", "image/png"),
+    ):
+        resp = client.get(f"/static/{asset}")
+        assert resp.status_code == 200 and resp.headers["content-type"].startswith(kind)
+
+
 def test_a_degraded_search_says_so_in_a_quiet_line_not_an_alert(
     db_pool: ConnectionPool[Connection[TupleRow]],
 ) -> None:

@@ -6,7 +6,18 @@
   <meta name="color-scheme" content="light dark">
   <meta name="htmx-config" content='{"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"422|403|429|5..","swap":true},{"code":"[45]..","swap":false,"error":true}]}'>
   <title>{% block title %}Job Sieve{% endblock %}</title>
-  <link rel="icon" href="data:,">
+  <meta name="description" content="{% block description %}Describe the work you want and get recent openings from company careers pages, ranked by how well they fit. No account needed.{% endblock %}">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Job Sieve">
+  <meta property="og:title" content="{% block share_title %}{{ self.title() }}{% endblock %}">
+  <meta property="og:description" content="{{ self.description() }}">
+  <meta property="og:image" content="{{ base_url }}/static/link-preview.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Job Sieve: search jobs straight from company careers pages">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/htmx-2.0.4.min.js" defer></script>
 </head>

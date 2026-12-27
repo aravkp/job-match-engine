@@ -1,6 +1,8 @@
 {% extends "base.html" %}
 
 {% block title %}{{ job.title }} — {{ job.company }} — Job Sieve{% endblock %}
+{% block share_title %}{{ job.title }} at {{ job.company }}{% endblock %}
+{% block description %}{{ job.company }}{% if job.location_display != "not stated" %}, {{ job.location_display }}{% endif %}. See the details and apply on the original posting.{% endblock %}
 
 {% block content %}
 <p class="back-link"><a href="/">Back to search</a></p>

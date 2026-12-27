@@ -94,6 +94,7 @@ def _base_context(runtime: AppRuntime, *, signed_in: bool) -> dict[str, object]:
     return {
         "has_synthetic_data": _has_synthetic_data(runtime),
         "signed_in": signed_in,
+        "base_url": runtime.config.settings.public_base_url.rstrip("/"),
     }
 
 
