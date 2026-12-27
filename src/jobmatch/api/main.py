@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -126,6 +127,7 @@ def create_app(
                 max_size=10,
             )
             runtime.owns_pool = True
+            threading.Thread(target=search.warm_up_models, args=(runtime,), name="warm-up", daemon=True).start()
 
         try:
             yield

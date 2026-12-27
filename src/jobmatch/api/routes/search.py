@@ -103,6 +103,23 @@ def resolve_search_reranker(runtime: AppRuntime) -> Reranker:
         return unavailable
 
 
+def warm_up_models(runtime: AppRuntime) -> None:
+    """Load both models and run them once, so the first search after a restart is not the slow one."""
+    try:
+        retrieval = runtime.config.limits.retrieval
+        resolve_search_encoder(runtime).encode_query("warm up")
+        filler = "warm up " * retrieval.rerank_doc_tokens
+        candidates = [
+            RerankCandidate(posting_id=i, rrf_score=0.0, rrf_rank=i, doc_text=filler)
+            for i in range(1, retrieval.rerank_depth + 1)
+        ]
+        resolve_search_reranker(runtime).rerank("warm up", candidates, timeout_ms=60_000)
+    except Exception as exc:  # a failed warm-up must never stop the service; searches report their own state
+        log_event("api.warm_up.failed", error_type=type(exc).__name__)
+        return
+    log_event("api.warm_up.completed")
+
+
 def _build_search_service(runtime: AppRuntime, encoder: TextEncoder) -> SearchService:
     reranker = resolve_search_reranker(runtime)
     return SearchService(

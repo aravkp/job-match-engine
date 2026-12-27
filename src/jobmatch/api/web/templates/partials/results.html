@@ -3,20 +3,6 @@
   {{ error_message }}
 </div>
 {% elif has_searched %}
-  {% if degraded %}
-  <div class="alert alert-warn" role="status">
-    {% if "embedding_unavailable" in degraded %}
-    Search is matching on keywords only right now, so some good matches may be missing.
-    {% elif "rerank_timeout" in degraded %}
-    The final ranking step ran out of time, so the order is rougher than usual. Searching again may help.
-    {% elif "rerank_busy" in degraded %}
-    The site is busy, so the final ranking step was skipped and the order is rougher than usual. Searching again may help.
-    {% else %}
-    The final ranking step was skipped, so the order is rougher than usual.
-    {% endif %}
-  </div>
-  {% endif %}
-
   <p class="results-summary">
     {% if cards %}
     {{ cards | length }} {{ "job" if cards | length == 1 else "jobs" }}, best match first
@@ -24,6 +10,17 @@
     No jobs matched. Try fewer filters or a broader search.
     {% endif %}
   </p>
+  {% if degraded %}
+  <p class="results-note" role="status">
+    {% if "embedding_unavailable" in degraded %}
+    Matched on keywords only this time, so some good jobs may be missing.
+    {% elif "rerank_timeout" in degraded or "rerank_busy" in degraded %}
+    The site is busy, so this order is rougher than usual. Searching again may help.
+    {% else %}
+    The final ranking step was skipped, so this order is rougher than usual.
+    {% endif %}
+  </p>
+  {% endif %}
 
   {% if cards %}
   <div class="results-list">

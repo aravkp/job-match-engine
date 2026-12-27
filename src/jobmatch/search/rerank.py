@@ -239,7 +239,10 @@ class OnnxReranker:
         *,
         timeout_ms: int,
     ) -> tuple[list[RerankOutput], list[str]]:
-        """Score candidates against `query` within `timeout_ms`; return fused order on timeout or when busy.
+        """Score candidates against `query`; return fused order on timeout or when busy.
+
+        No batch starts after `timeout_ms`. If the last batch ends a little late, its scores are still used: the
+        time is already spent, so dropping a finished ranking would only make the answer worse.
 
         One rerank already uses every core, so two at once would both run out of time. A call that arrives while
         another is running keeps the fused order straight away instead of waiting.
@@ -282,10 +285,6 @@ class OnnxReranker:
             batch_candidates = candidates[start : start + self._batch_size]
             batch_docs = truncated_docs[start : start + self._batch_size]
             batch_scores = self._score_batch(clean_query, batch_docs)
-
-            if self._clock() > deadline:
-                return _fused_order_outputs(candidates), [RERANK_TIMEOUT_FLAG]
-
             for candidate, score in zip(batch_candidates, batch_scores, strict=True):
                 scored.append((score, candidate))
 

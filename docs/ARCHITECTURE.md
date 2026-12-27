@@ -178,7 +178,7 @@ Also handle: no candidates or a safety block, more than 3 parallel calls (answer
 |---|---|
 | One board down | Run marked failed, nothing expired, other boards continue |
 | LLM quota gone or key missing | Extraction waits, rules values used, chat returns plain search results |
-| Reranker over its time budget | Fused order returned, `degraded: ["rerank_timeout"]` |
+| Reranker over its time budget with batches still to run | Fused order returned, `degraded: ["rerank_timeout"]` |
 | Another rerank is already running | Fused order returned at once, `degraded: ["rerank_busy"]` |
 | Embedding model fails to load | `/readyz` fails; search falls back to full-text only |
 | Database down | 503 with a request id |

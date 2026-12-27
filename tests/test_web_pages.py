@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import io
 import logging
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from html.parser import HTMLParser
 from pathlib import Path
@@ -19,6 +20,7 @@ from psycopg_pool import ConnectionPool
 from jobmatch.api.limits import InProcessRateLimiter
 from jobmatch.api.main import create_app
 from jobmatch.api.routes import web as web_routes
+from jobmatch.api.routes.search import warm_up_models
 from jobmatch.api.web.view import (
     SIGNUP_PRIVACY_TEXT,
     format_eligible_countries,
@@ -33,6 +35,7 @@ from jobmatch.embed.handler import format_halfvec_literal
 from jobmatch.ingest.maintenance import refresh_lexeme_df
 from jobmatch.ingest.seed import DeterministicFakeEncoder
 from jobmatch.logging import configure_logging
+from jobmatch.search.rerank import RerankCandidate, RerankOutput
 
 
 def _make_app_config() -> AppConfig:
@@ -632,6 +635,43 @@ def test_visitors_are_rate_limited_by_the_address_our_proxy_reports(
 
     runtime = app.state.runtime
     assert not any("203.0.113" in key for key in runtime.anonymous_rate_limiter._buckets)
+
+
+def test_a_degraded_search_says_so_in_a_quiet_line_not_an_alert(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+) -> None:
+    class _TimedOut:
+        def rerank(
+            self, query: str, candidates: Sequence[RerankCandidate], *, timeout_ms: int
+        ) -> tuple[list[RerankOutput], list[str]]:
+            del query, timeout_ms
+            return [RerankOutput(posting_id=c.posting_id) for c in candidates], ["rerank_timeout"]
+
+    cfg = _make_app_config()
+    encoder = DeterministicFakeEncoder(cfg.limits.embedding)
+    _insert_test_postings(db_pool, encoder)
+    client = TestClient(create_app(config=cfg, pool=db_pool, encoder=encoder, reranker=_TimedOut()))
+    page = client.post("/", data={"query": "python"}, headers={"HX-Request": "true"}).text
+    assert "rougher than usual" in page
+    assert 'class="results-note"' in page
+    assert "alert-warn" not in page
+
+
+def test_warm_up_runs_both_models_and_survives_a_failure() -> None:
+    seen: list[int] = []
+
+    class _Counting:
+        def rerank(
+            self, query: str, candidates: Sequence[RerankCandidate], *, timeout_ms: int
+        ) -> tuple[list[RerankOutput], list[str]]:
+            del query, timeout_ms
+            seen.append(len(candidates))
+            raise RuntimeError("boom")
+
+    cfg = _make_app_config()
+    app = create_app(config=cfg, encoder=DeterministicFakeEncoder(cfg.limits.embedding), reranker=_Counting())
+    warm_up_models(app.state.runtime)
+    assert seen == [cfg.limits.retrieval.rerank_depth]
 
 
 def test_search_without_a_database_is_a_503_page_not_a_crash() -> None:

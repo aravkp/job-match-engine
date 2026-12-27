@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
@@ -98,21 +98,37 @@ def test_forced_timeout_returns_fused_order_with_rerank_timeout() -> None:
     assert all(o.score is None for o in outputs)
 
 
-def test_timeout_after_first_batch_still_returns_the_whole_fused_order() -> None:
-    clock = _FakeClock()
-    calls: list[int] = []
-
+def _timed_scorer(clock: _FakeClock, calls: list[int]) -> Callable[[str, Sequence[str]], list[float]]:
     def scorer(query: str, docs: Sequence[str]) -> list[float]:
         del query
         calls.append(len(docs))
-        clock.now += 1.5  # first batch fits in 2.5 s, the second runs over
-        return [1.0] * len(docs)
+        clock.now += 1.5  # one batch fits in 2.5 s, the second ends late
+        return [float(len(calls) * 10 + i) for i in range(len(docs))]
 
-    reranker = OnnxReranker(retrieval_config=load_limits().retrieval, scorer=scorer, clock=clock, batch_size=2)
+    return scorer
+
+
+def test_a_finished_ranking_is_used_even_when_its_last_batch_ends_late() -> None:
+    clock, calls = _FakeClock(), list[int]()
+    reranker = OnnxReranker(
+        retrieval_config=load_limits().retrieval, scorer=_timed_scorer(clock, calls), clock=clock, batch_size=2
+    )
+    outputs, degraded = reranker.rerank("python", _candidates(), timeout_ms=2500)
+    assert degraded == []
+    assert calls == [2, 2]
+    assert [o.posting_id for o in outputs] == [4, 3, 2, 1]
+
+
+def test_no_batch_starts_after_the_deadline_and_the_whole_fused_order_comes_back() -> None:
+    clock, calls = _FakeClock(), list[int]()
+    reranker = OnnxReranker(
+        retrieval_config=load_limits().retrieval, scorer=_timed_scorer(clock, calls), clock=clock, batch_size=1
+    )
     outputs, degraded = reranker.rerank("python", _candidates(), timeout_ms=2500)
     assert degraded == [RERANK_TIMEOUT_FLAG]
+    assert calls == [1, 1]
     assert [o.posting_id for o in outputs] == [1, 2, 3, 4]
-    assert calls == [2, 2]
+    assert all(o.score is None for o in outputs)
 
 
 def test_a_second_rerank_while_one_is_running_skips_at_once_and_the_first_still_finishes() -> None:

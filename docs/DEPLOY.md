@@ -70,6 +70,17 @@ At 500 requests a day (unconfirmed), keeping 350 for extraction and 8 postings p
 - Nightly `pg_dump`, encrypted, to object storage outside the VM. It contains user data, so never store it on GitHub. Test a restore in Phase 8.
 - External uptime check on `/readyz`.
 
+## Updating the server
+
+Run as root in the checkout, through SSM:
+
+```bash
+cd /home/ubuntu/job-match-engine
+sudo -u ubuntu git fetch -q origin && sudo -u ubuntu git show origin/main:scripts/deploy.sh > /root/deploy.sh && bash /root/deploy.sh
+```
+
+It builds `origin/main`, waits for `/readyz`, then deletes older rollback images and the build cache, keeping the version that was live before as `rollback-<commit>`. If the new version is not ready in 90 seconds, it puts the old one back.
+
 ## If you can spend a little
 
 1. **About $5 of Gemini credit, first.** It moves the project to the paid data terms, which removes the privacy limits above, and raises the request limits. At $0.30 and $2.50 per million input and output tokens, with about 1,200 in and 300 out per posting, $5 covers about 4,500 postings (estimate; confirm current prices). Set a hard budget cap.
