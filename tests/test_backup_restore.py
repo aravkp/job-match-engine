@@ -237,7 +237,7 @@ def test_nightly_backup_encrypts_with_a_public_key_and_restore_opens_it(tmp_path
         restored = subprocess.run(  # noqa: S603
             [str(RESTORE_SCRIPT)],
             env=target,
-            stdin=theirs,
+            stdin=theirs.fileno(),
             capture_output=True,
             text=True,
             check=False,
