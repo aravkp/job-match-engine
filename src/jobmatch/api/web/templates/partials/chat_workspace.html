@@ -8,7 +8,7 @@
 </div>
 {% endif %}
 
-<section class="panel" aria-label="Conversation">
+<section aria-label="Conversation">
   {% if turns %}
   <div class="chat-thread">
     {% for item in turns %}
@@ -66,7 +66,7 @@
     hx-target="#chat-workspace"
     hx-swap="innerHTML"
     hx-indicator="#chat-loading"
-    class="form-grid"
+    class="form-grid chat-composer"
   >
     <input type="hidden" name="conversation_id" value="{{ conversation_id }}">
     <div class="field">
