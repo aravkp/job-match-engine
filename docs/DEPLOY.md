@@ -90,7 +90,7 @@ To set it up on a new server, as root: put the public certificate in `/root/.job
 - Run one now: `systemctl start jobmatch-backup.service`
 - See the last result: `journalctl -u jobmatch-backup.service -n 20`
 
-A failed run is retried up to three times, 15 minutes apart. Nothing sends an alert yet, so look at the bucket now and then.
+A failed run is retried up to three times, 15 minutes apart. If no complete backup reaches the bucket for 27 hours, the CloudWatch alarm `jobsieve-backup-missing` sends an email through the SNS topic `jobsieve-alerts`. It counts matches of the EventBridge rule `jobsieve-backup-arrived` on the bucket, so it also works when the server is down. These three were made in the AWS account by hand, not by a script here.
 
 ## If you can spend a little
 
