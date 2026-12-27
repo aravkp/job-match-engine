@@ -93,6 +93,11 @@ def create_app(
     runtime = AppRuntime(
         config=resolved_config,
         rate_limiter=resolved_limiter,
+        anonymous_rate_limiter=InProcessRateLimiter(
+            max_requests=resolved_config.limits.api.anonymous_rate_limit_requests,
+            window_seconds=resolved_config.limits.api.rate_limit_window_seconds,
+            clock=rate_limit_clock,
+        ),
         encoder_factory=resolved_encoder_factory,
         ingest_runner=resolved_ingest_runner,
         pool=pool,

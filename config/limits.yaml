@@ -136,6 +136,7 @@ dedup:
 
 api:
   rate_limit_requests: 60
+  anonymous_rate_limit_requests: 30  # per network address, for searches and job pages without an account
   rate_limit_window_seconds: 60
   readyz_max_ingest_age_hours: 48.0
 

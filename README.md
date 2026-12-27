@@ -18,7 +18,7 @@ Describe the job you want and get recent openings from company career pages, ran
 - **Only shows recent jobs.** Anything older than 30 days, or with no date, is dropped.
 - **Has an "India only" switch**, plus filters for workplace, seniority, city, salary and where you can apply from.
 - **Recommends jobs** from a saved profile and from the jobs you save or dismiss.
-- **Needs no email or name.** An account is a random key. A resume can pre-fill your profile; it is read in memory and discarded.
+- **Needs no account to search**, and does not store those searches. An account adds saved jobs, recommendations and chat; it is a random key, with no email or name. A resume can pre-fill your profile; it is read in memory and discarded.
 - **Works on a phone, in dark mode and with JavaScript off.**
 
 There is also an optional chat assistant built on Gemini's free tier. It finds and compares jobs, and links every job it mentions. It has a daily limit, and falls back to plain search results when that runs out.

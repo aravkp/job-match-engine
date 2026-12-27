@@ -22,9 +22,12 @@ Limits of this approach: self-declaration is weak, and preferences such as skill
 | Profile | Skills, years, seniority, locations, salary floor | Same |
 | Resume text or file | **Never** | Memory only, during the request |
 | Searches and feedback | Query, filters, result ids, actions | Same as account |
+| Searches without an account | **Never** | Memory only, during the request |
 | Chat | Redacted messages, preferences | Same, or cleared by the user |
 
 There is no email or name, so a lost key cannot be recovered. Say that on the sign-up page.
+
+Searching and reading jobs need no account. Those requests are rate limited by a salted hash of the network address (IPv6 cut to its /64), held in memory only. The salt is random per process and never written down.
 
 ## Redaction
 

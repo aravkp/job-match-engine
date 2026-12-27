@@ -413,6 +413,7 @@ class ApiConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     rate_limit_requests: int = Field(default=60, gt=0)
+    anonymous_rate_limit_requests: int = Field(default=30, gt=0)
     rate_limit_window_seconds: float = Field(default=60.0, gt=0.0)
     readyz_max_ingest_age_hours: float = Field(default=48.0, gt=0.0)
 

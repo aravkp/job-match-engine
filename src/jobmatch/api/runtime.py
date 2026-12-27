@@ -43,6 +43,7 @@ class AppRuntime:
 
     config: AppConfig
     rate_limiter: InProcessRateLimiter
+    anonymous_rate_limiter: InProcessRateLimiter
     encoder_factory: Callable[[], TextEncoder]
     ingest_runner: IngestRunner
     pool: ConnectionPool[Connection[TupleRow]] | None = None
@@ -55,6 +56,8 @@ class AppRuntime:
     daily_turn_counter: DailyTurnCounter = field(default_factory=DailyTurnCounter)
     request_stats: RequestStats = field(default_factory=RequestStats)
     clock: Callable[[], datetime] = utc_now
+    # Random per process, so a visitor's rate-limit key cannot be turned back into a network address.
+    anonymous_key_salt: bytes = field(default_factory=lambda: secrets.token_bytes(32), repr=False)
     _encoder_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
     _reranker_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
     _llm_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)

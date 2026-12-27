@@ -7,15 +7,11 @@
 <section class="intro" aria-labelledby="intro-heading">
   <h1 id="intro-heading">Search jobs straight from company careers pages</h1>
   <p class="intro-text">Describe the work you want. Jobs are ranked by how well they match, and each one links to the original posting.</p>
-  <h2>Sign in or create an account to search</h2>
-  <p>Accounts use a random key with no email or name.</p>
-  <div class="actions-row">
-    <a class="button" href="/signup">Create an account</a>
-    <a class="button-secondary" href="/signin">Sign in with a key</a>
-  </div>
+  <p class="intro-text">No account needed, and searches made without one are not stored. <a href="/signup">Create an account</a> to save jobs, get recommendations and use the chat assistant.</p>
 </section>
 {% else %}
 <h1 class="visually-hidden">Job search</h1>
+{% endif %}
 <form
   method="post"
   action="/"
@@ -116,5 +112,4 @@
 <div id="search-results" aria-live="polite">
   {% include "partials/results.html" %}
 </div>
-{% endif %}
 {% endblock %}

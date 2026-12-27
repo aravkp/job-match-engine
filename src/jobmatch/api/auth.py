@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import secrets
 from dataclasses import dataclass
 from datetime import datetime
@@ -16,6 +17,7 @@ from psycopg.rows import TupleRow
 from psycopg_pool import ConnectionPool
 
 from jobmatch.api.errors import ApiError
+from jobmatch.api.limits import RateLimitDecision
 from jobmatch.api.runtime import AppRuntime, get_pool, get_runtime
 from jobmatch.db.sql import get_query
 
@@ -170,17 +172,12 @@ def authenticate_key_token(
     return user
 
 
-def _enforce_rate_limit(
-    response: Response,
-    runtime: AppRuntime,
-    user: AuthenticatedUser,
-) -> None:
-    decision = runtime.rate_limiter.check_and_record(f"user:{user.user_id}")
+def _apply_rate_limit(response: Response, decision: RateLimitDecision, *, message: str) -> None:
     if not decision.allowed:
         raise ApiError(
             status_code=429,
             code="rate_limited",
-            message="Rate limit exceeded. Try again later.",
+            message=message,
             headers={
                 "Retry-After": str(decision.retry_after_seconds),
                 "X-RateLimit-Limit": str(decision.limit),
@@ -190,6 +187,46 @@ def _enforce_rate_limit(
 
     response.headers["X-RateLimit-Limit"] = str(decision.limit)
     response.headers["X-RateLimit-Remaining"] = str(decision.remaining)
+
+
+def _enforce_rate_limit(
+    response: Response,
+    runtime: AppRuntime,
+    user: AuthenticatedUser,
+) -> None:
+    decision = runtime.rate_limiter.check_and_record(f"user:{user.user_id}")
+    _apply_rate_limit(response, decision, message="Rate limit exceeded. Try again later.")
+
+
+def _visitor_network(request: Request) -> str:
+    """Return the visitor's address, with IPv6 cut to its /64 (one household or phone holds a whole /64).
+
+    The last X-Forwarded-For entry is the one our own proxy wrote; earlier ones can be made up by the client.
+    """
+    forwarded = request.headers.getlist("x-forwarded-for")
+    candidate = forwarded[-1].rsplit(",", 1)[-1].strip() if forwarded else ""
+    if not candidate and request.client is not None:
+        candidate = request.client.host
+    try:
+        address = ipaddress.ip_address(candidate)
+    except ValueError:
+        return "unknown"
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return str(address.ipv4_mapped)
+        return str(ipaddress.ip_network((int(address), 64), strict=False))
+    return str(address)
+
+
+def enforce_anonymous_rate_limit(request: Request, response: Response, runtime: AppRuntime) -> None:
+    """Rate limit a visitor without an account. Only a salted hash of the address is held, in memory."""
+    digest = hmac.new(runtime.anonymous_key_salt, _visitor_network(request).encode("utf-8"), hashlib.sha256)
+    decision = runtime.anonymous_rate_limiter.check_and_record(digest.hexdigest())
+    _apply_rate_limit(
+        response,
+        decision,
+        message="Too many requests from your network. Wait a minute, then try again.",
+    )
 
 
 def require_authenticated_user(

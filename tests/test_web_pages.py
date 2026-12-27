@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from psycopg import Connection
+from psycopg import Connection, sql
 from psycopg.rows import TupleRow
 from psycopg_pool import ConnectionPool
 
@@ -299,7 +299,7 @@ def test_static_assets_and_signup_page_without_db() -> None:
     assert SIGNUP_PRIVACY_TEXT in signup_resp.text
     assert "I am 18 or older" in signup_resp.text
     assert "cannot be recovered" in signup_resp.text
-    assert "https://github.com/aravkp/job-match-engine" in signup_resp.text
+    assert "github.com" not in signup_resp.text
     assert "/static/htmx-2.0.4.min.js" in signup_resp.text
     assert "unpkg.com" not in signup_resp.text
     assert "cdn.jsdelivr.net" not in signup_resp.text
@@ -408,7 +408,7 @@ def test_search_js_off_htmx_unknown_filtering_xss_escaping_and_synthetic_banner(
     assert plain_search.status_code == 200
     assert "<!DOCTYPE html>" in plain_search.text
     assert "Made-up data notice:" in plain_search.text
-    assert "https://github.com/aravkp/job-match-engine" in plain_search.text
+    assert "github.com" not in plain_search.text
     assert "Python Backend Engineer" in plain_search.text
     assert "Python Platform Engineer" in plain_search.text
     assert "not stated" in plain_search.text
@@ -530,31 +530,113 @@ def test_web_search_and_feedback_never_block_the_event_loop(
     }
 
 
-def test_no_synthetic_banner_without_synthetic_source_and_unauth_search_blocked(
+def _count(pool: ConnectionPool[Connection[TupleRow]], table: str) -> int:
+    with pool.connection() as conn:
+        row = conn.execute(sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(table))).fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+def test_search_and_job_pages_work_without_an_account_and_store_nothing(
     db_pool: ConnectionPool[Connection[TupleRow]],
 ) -> None:
     cfg = _make_app_config()
     encoder = DeterministicFakeEncoder(cfg.limits.embedding)
     ids = _insert_test_postings(db_pool, encoder, include_synthetic_source=False)
+    anon = TestClient(create_app(config=cfg, pool=db_pool, encoder=encoder), base_url="http://localhost")
+
+    home = anon.get("/")
+    assert home.status_code == 200
+    assert 'id="query"' in home.text
+    assert "No account needed" in home.text
+    assert "Made-up data notice:" not in home.text
+
+    plain = anon.post("/", data={"query": "python"})
+    assert plain.status_code == 200
+    assert "<!DOCTYPE html>" in plain.text
+    partial = anon.post("/", data={"query": "python"}, headers={"HX-Request": "true"})
+    assert partial.status_code == 200
+    assert "<!DOCTYPE html>" not in partial.text
+    job = anon.get(f"/jobs/{ids['known']}")
+    assert job.status_code == 200
+    assert "Build Python FastAPI services" in job.text
+    for page in (plain, partial):
+        assert "Python Backend Engineer" in page.text
+        assert "<script>alert" not in page.text
+    for page in (home, plain, partial, job):
+        assert 'action="/feedback"' not in page.text  # saving needs an account
+        assert "github.com" not in page.text
+        assert "set-cookie" not in page.headers
+
+    # A stale or mistyped key searches as a visitor instead of failing.
+    stale = anon.post("/", data={"query": "python"}, headers={"Cookie": "jm_api_key=jm_gone"})
+    assert stale.status_code == 200
+    assert "Python Backend Engineer" in stale.text
+
+    assert _count(db_pool, "search_logs") == 0
+    assert _count(db_pool, "users") == 0
+
+
+def test_everything_except_web_search_still_needs_an_account(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+) -> None:
+    cfg = _make_app_config()
+    encoder = DeterministicFakeEncoder(cfg.limits.embedding)
+    ids = _insert_test_postings(db_pool, encoder)
+    anon = TestClient(create_app(config=cfg, pool=db_pool, encoder=encoder), base_url="http://localhost")
+
+    assert anon.get("/recommendations").status_code == 401
+    assert anon.post("/feedback", data={"posting_id": str(ids["known"]), "kind": "save"}).status_code == 401
+    assert anon.post("/v1/search", json={"query": "python"}).status_code == 401
+    assert anon.get(f"/v1/jobs/{ids['known']}").status_code == 401
+    assert _count(db_pool, "feedback_events") == 0
+
+
+def test_visitors_are_rate_limited_by_the_address_our_proxy_reports(
+    db_pool: ConnectionPool[Connection[TupleRow]],
+) -> None:
+    cfg = _make_app_config()
+    cfg.limits.api.anonymous_rate_limit_requests = 2
+    encoder = DeterministicFakeEncoder(cfg.limits.embedding)
+    ids = _insert_test_postings(db_pool, encoder)
     app = create_app(config=cfg, pool=db_pool, encoder=encoder)
+    client = TestClient(app, base_url="http://localhost")
 
-    anon = TestClient(app, base_url="http://localhost")
-    home_anon = anon.get("/")
-    assert home_anon.status_code == 200
-    assert "Sign in or create an account to search" in home_anon.text
-    assert "Made-up data notice:" not in home_anon.text
+    def search(forwarded: str) -> int:
+        return client.post("/", data={"query": "python"}, headers={"X-Forwarded-For": forwarded}).status_code
 
-    unauth_post = anon.post("/", data={"query": "python"})
-    assert unauth_post.status_code == 401
-    assert "Sign in required" in unauth_post.text
+    assert search("203.0.113.7") == 200
+    assert client.get(f"/jobs/{ids['known']}", headers={"X-Forwarded-For": "203.0.113.7"}).status_code == 200
+    limited = client.post("/", data={"query": "python"}, headers={"X-Forwarded-For": "203.0.113.7"})
+    assert limited.status_code == 429
+    assert "Too many requests from your network" in limited.text
+    assert "Sign out" not in limited.text
+    assert int(limited.headers["Retry-After"]) >= 1
+    assert client.get(f"/jobs/{ids['known']}", headers={"X-Forwarded-For": "203.0.113.7"}).status_code == 429
 
-    unauth_htmx = anon.post("/", data={"query": "python"}, headers={"HX-Request": "true"})
-    assert unauth_htmx.status_code == 401
-    assert unauth_htmx.headers.get("hx-redirect") == "/signin"
+    # A made-up earlier entry does not buy a new allowance; another visitor has their own.
+    assert search("198.51.100.1, 203.0.113.7") == 429
+    assert search("203.0.113.8") == 200
+    # One IPv6 /64 is one visitor.
+    assert [search(f"2001:db8:1:2::{n}") for n in (1, 2, 3)] == [200, 200, 429]
+    assert search("2001:db8:1:3::1") == 200
 
-    unauth_job = anon.get(f"/jobs/{ids['known']}")
-    assert unauth_job.status_code == 401
-    assert "Sign in required" in unauth_job.text
+    # Signing in moves a limited visitor to their own account's allowance.
+    assert client.post("/signup", data={"is_adult": "true", "consent": "true"}).status_code == 200
+    assert search("203.0.113.7") == 200
+
+    runtime = app.state.runtime
+    assert not any("203.0.113" in key for key in runtime.anonymous_rate_limiter._buckets)
+
+
+def test_search_without_a_database_is_a_503_page_not_a_crash() -> None:
+    cfg = _make_app_config()
+    client = TestClient(
+        create_app(config=cfg, encoder=DeterministicFakeEncoder(cfg.limits.embedding)), base_url="http://localhost"
+    )
+    resp = client.post("/", data={"query": "python"})
+    assert resp.status_code == 503
+    assert "Database is temporarily unavailable" in resp.text
 
 
 def test_no_safe_filter_in_api_code_or_templates() -> None:

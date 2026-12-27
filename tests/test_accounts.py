@@ -270,7 +270,7 @@ def test_privacy_page_matches_docs_privacy_md(app_client: tuple[TestClient, list
     text = " ".join(re.sub(r"<[^>]+>", " ", html.unescape(page.text)).split())
 
     rows = _what_we_store_rows()
-    assert len(rows) == 5
+    assert len(rows) == 6
     for row in rows:
         for cell in row:
             assert cell in text, cell
@@ -283,7 +283,9 @@ def test_privacy_page_matches_docs_privacy_md(app_client: tuple[TestClient, list
     assert "There is no email or name, so a lost key cannot be recovered." in text
     assert "emails, phone numbers, web profile links, Aadhaar-like and PAN-like numbers" in text
     assert "pattern-based and will miss things such as names" in text  # the limits of redaction
-    assert "Contact" in text and "Questions, or a request about your data" in text
+    assert "Requests about your data" in text
+    assert "Those searches are not stored" in text
+    assert "github.com" not in text
 
 
 def test_every_page_links_to_privacy(app_client: tuple[TestClient, list[int]]) -> None:

@@ -24,7 +24,7 @@ from jobmatch.embed.fetch import ModelFilesMissingError, ModelIntegrityError
 from jobmatch.embed.onnx_encoder import TextEncoder
 from jobmatch.logging import log_event
 from jobmatch.models.profile import Profile
-from jobmatch.models.search import Filters
+from jobmatch.models.search import Filters, SearchResponse
 from jobmatch.profile.feedback import resolve_profile_query_vector
 from jobmatch.profile.to_query import profile_to_query
 from jobmatch.search.rerank import (
@@ -233,6 +233,33 @@ def execute_user_search(
         degraded=search_response.degraded,
         stage_ms=search_response.stage_ms,
     )
+
+
+def execute_anonymous_search(
+    *,
+    body: SearchRequest,
+    runtime: AppRuntime,
+    pool: ConnectionPool[Connection[TupleRow]],
+) -> SearchResponse:
+    """Search for a visitor without an account. Nothing is stored: no search log, profile or feedback."""
+    if body.query is None:
+        raise ApiError(status_code=422, code="empty_query", message="Provide a non-empty query.")
+    service = _build_search_service(runtime, resolve_search_encoder(runtime))
+    with pool.connection() as conn:
+        search_response = service.search(
+            conn,
+            query=body.query,
+            profile=None,
+            filters=body.filters,
+            k=body.k,
+        )
+    log_event(
+        "api.search.anonymous.completed",
+        k=body.k,
+        result_count=len(search_response.results),
+        degraded_count=len(search_response.degraded),
+    )
+    return search_response
 
 
 def execute_user_recommendations(

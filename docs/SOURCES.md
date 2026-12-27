@@ -62,7 +62,7 @@ Take them from career pages of companies you would apply to; the token is the la
 - One fetch per board per day, 1 s between requests to the same host, honest User-Agent with a contact link.
 - Show the source and link to the original posting. Applications always happen on the employer's site.
 - Do not republish the corpus. Posting text stays out of the public repo.
-- Remove a company at once if asked. Put a contact line on the site.
+- Remove a company at once if asked. The contact is the project repository, given in the README and in the User-Agent; the site itself has no contact line (DECISIONS #67).
 - None of the three ATS docs we read state terms for aggregators. Silence is not permission, so keep use small and polite.
 
 ## Considered, not used now

@@ -86,7 +86,9 @@
           <a href="{{ card.source_url }}" target="_blank" rel="noopener noreferrer">{{ card.source_label }}</a>
           {% endif %}
         </div>
+        {% if signed_in %}
         {% include "partials/card_feedback.html" %}
+        {% endif %}
       </div>
     </article>
     {% endfor %}

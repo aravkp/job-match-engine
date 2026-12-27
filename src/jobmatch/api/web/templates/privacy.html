@@ -10,6 +10,7 @@
   <h2 id="summary-heading">In short</h2>
   <p>We store the skills and preferences you enter, your searches, and the jobs you save or dismiss, to rank jobs for you. We do not ask for your name or email. If you upload a resume, it is read on our server to pre-fill the form and is then discarded. You can export or delete everything at any time. You must be 18 or older.</p>
   <p>There is no email or name, so a lost key cannot be recovered.</p>
+  <p>You can search and read jobs without an account. Those searches are not stored. To stop one visitor overloading the site, we keep a scrambled form of your network address in memory, never on disk, and it is lost when the site restarts.</p>
 </section>
 
 <section class="panel" aria-labelledby="store-heading">
@@ -24,6 +25,7 @@
         <tr><td>Profile</td><td>Skills, years, seniority, locations, salary floor</td><td>Same</td></tr>
         <tr><td>Resume text or file</td><td><strong>Never</strong></td><td>Memory only, during the request</td></tr>
         <tr><td>Searches and feedback</td><td>Query, filters, result ids, actions</td><td>Same as account</td></tr>
+        <tr><td>Searches without an account</td><td><strong>Never</strong></td><td>Memory only, during the request</td></tr>
         <tr><td>Chat</td><td>Redacted messages, preferences</td><td>Same, or cleared by the user</td></tr>
       </tbody>
     </table>
@@ -57,16 +59,8 @@
   </ul>
 </section>
 
-<section class="panel" aria-labelledby="contact-heading">
-  <h2 id="contact-heading">Contact</h2>
-  <p>
-    Questions, or a request about your data:
-    {% if contact_url %}
-    <a href="{{ contact_url }}" rel="noopener noreferrer">{{ contact_url }}</a>.
-    {% else %}
-    open an issue on the project repository.
-    {% endif %}
-    Because accounts have no email or name, we can only act on an account through its key: use the export and delete buttons, which need no message to us.
-  </p>
+<section class="panel" aria-labelledby="requests-heading">
+  <h2 id="requests-heading">Requests about your data</h2>
+  <p>Because accounts have no email or name, we can only act on an account through its key: use the export and delete buttons on your profile page, which need no message to us.</p>
 </section>
 {% endblock %}

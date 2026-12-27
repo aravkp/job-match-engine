@@ -15,6 +15,7 @@ from starlette.datastructures import FormData
 from jobmatch.api.auth import (
     SESSION_COOKIE_NAME,
     authenticate_key_token,
+    enforce_anonymous_rate_limit,
     set_auth_cookie,
     should_use_secure_cookie,
     try_authenticated_user,
@@ -22,7 +23,11 @@ from jobmatch.api.auth import (
 from jobmatch.api.errors import ApiError
 from jobmatch.api.routes.feedback import execute_user_feedback
 from jobmatch.api.routes.jobs import fetch_job_detail
-from jobmatch.api.routes.search import execute_user_recommendations, execute_user_search
+from jobmatch.api.routes.search import (
+    execute_anonymous_search,
+    execute_user_recommendations,
+    execute_user_search,
+)
 from jobmatch.api.routes.users import create_account
 from jobmatch.api.runtime import AppRuntime, get_pool, get_runtime
 from jobmatch.api.schemas import FeedbackRequest
@@ -41,7 +46,7 @@ from jobmatch.api.web.view import (
 )
 from jobmatch.db.pool import DatabaseUnavailableError
 from jobmatch.ingest.maintenance import database_has_synthetic_data
-from jobmatch.profile.feedback import FeedbackKind, get_user_feedback_states
+from jobmatch.profile.feedback import FeedbackKind, PostingFeedbackState, get_user_feedback_states
 
 router = APIRouter(tags=["web"], include_in_schema=False)
 
@@ -88,7 +93,6 @@ def _has_synthetic_data(runtime: AppRuntime) -> bool:
 def _base_context(runtime: AppRuntime, *, signed_in: bool) -> dict[str, object]:
     return {
         "has_synthetic_data": _has_synthetic_data(runtime),
-        "contact_url": runtime.config.limits.ingest.user_agent_contact,
         "signed_in": signed_in,
     }
 
@@ -398,13 +402,17 @@ def search_submit(
 ) -> HTMLResponse:
     """Handle search form submissions for both plain POST (no JS) and HTMX partial swaps."""
     is_htmx = request.headers.get("hx-request", "").strip().lower() == "true"
+    anonymous = False
     try:
         user = try_authenticated_user(request, response, runtime, enforce_rate_limit=True)
+        anonymous = user is None
+        if anonymous:
+            enforce_anonymous_rate_limit(request, response, runtime)
     except ApiError as exc:
         return _render_search_view(
             request,
             runtime=runtime,
-            signed_in=True,
+            signed_in=not anonymous,
             form_state=SearchFormState(),
             cards=[],
             degraded=[],
@@ -426,23 +434,6 @@ def search_submit(
             error_message="Database is temporarily unavailable. Please try again shortly.",
             is_htmx=is_htmx,
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        )
-
-    if user is None:
-        if is_htmx:
-            return HTMLResponse(
-                content='<div class="alert alert-error" role="alert">Sign in required.</div>',
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                headers={"HX-Redirect": "/signin"},
-            )
-        return _render_error_page(
-            request,
-            runtime=runtime,
-            signed_in=False,
-            error_title="Sign in required",
-            error_message="Sign in with your account key or create an account to search jobs.",
-            show_auth_links=True,
-            status_code=status.HTTP_401_UNAUTHORIZED,
         )
 
     form_state, search_req, parse_error = parse_search_form(
@@ -464,7 +455,7 @@ def search_submit(
         return _render_search_view(
             request,
             runtime=runtime,
-            signed_in=True,
+            signed_in=not anonymous,
             form_state=form_state,
             cards=[],
             degraded=[],
@@ -475,26 +466,34 @@ def search_submit(
             headers=headers,
         )
 
-    pool = get_pool(runtime)
+    search_id = ""
+    feedback_states: dict[int, PostingFeedbackState] = {}
     try:
-        search_resp = execute_user_search(
-            body=search_req,
-            user_id=user.user_id,
-            runtime=runtime,
-            pool=pool,
-        )
-        with pool.connection() as conn:
-            feedback_states = get_user_feedback_states(
-                conn,
+        pool = get_pool(runtime)
+        if user is None:
+            anonymous_resp = execute_anonymous_search(body=search_req, runtime=runtime, pool=pool)
+            results, degraded = anonymous_resp.results, anonymous_resp.degraded
+        else:
+            search_resp = execute_user_search(
+                body=search_req,
                 user_id=user.user_id,
-                posting_ids=[item.posting_id for item in search_resp.results],
+                runtime=runtime,
+                pool=pool,
             )
+            results, degraded = search_resp.results, search_resp.degraded
+            search_id = str(search_resp.search_id)
+            with pool.connection() as conn:
+                feedback_states = get_user_feedback_states(
+                    conn,
+                    user_id=user.user_id,
+                    posting_ids=[item.posting_id for item in results],
+                )
     except ApiError as exc:
         merged_headers = {**headers, **(exc.headers or {})}
         return _render_search_view(
             request,
             runtime=runtime,
-            signed_in=True,
+            signed_in=not anonymous,
             form_state=form_state,
             cards=[],
             degraded=[],
@@ -508,7 +507,7 @@ def search_submit(
         return _render_search_view(
             request,
             runtime=runtime,
-            signed_in=True,
+            signed_in=not anonymous,
             form_state=form_state,
             cards=[],
             degraded=[],
@@ -525,19 +524,19 @@ def search_submit(
             rank=idx,
             feedback_state=feedback_states.get(item.posting_id),
         )
-        for idx, item in enumerate(search_resp.results, start=1)
+        for idx, item in enumerate(results, start=1)
     ]
     return _render_search_view(
         request,
         runtime=runtime,
-        signed_in=True,
+        signed_in=not anonymous,
         form_state=form_state,
         cards=cards,
-        degraded=search_resp.degraded,
+        degraded=degraded,
         has_searched=True,
         error_message=None,
         is_htmx=is_htmx,
-        search_id=str(search_resp.search_id),
+        search_id=search_id,
         next_path="/",
         headers=headers,
     )
@@ -554,13 +553,17 @@ def job_page(
     runtime: Annotated[AppRuntime, Depends(get_runtime)],
 ) -> HTMLResponse:
     """Render the full detail page for a single job posting."""
+    anonymous = False
     try:
         user = try_authenticated_user(request, response, runtime, enforce_rate_limit=True)
+        anonymous = user is None
+        if anonymous:
+            enforce_anonymous_rate_limit(request, response, runtime)
     except ApiError as exc:
         return _render_error_page(
             request,
             runtime=runtime,
-            signed_in=True,
+            signed_in=not anonymous,
             error_title="Rate limit exceeded" if exc.status_code == 429 else "Request error",
             error_message=exc.message,
             show_auth_links=False,
@@ -578,22 +581,11 @@ def job_page(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         )
 
-    if user is None:
-        return _render_error_page(
-            request,
-            runtime=runtime,
-            signed_in=False,
-            error_title="Sign in required",
-            error_message="Sign in with your account key or create an account to view this job posting.",
-            show_auth_links=True,
-            status_code=status.HTTP_401_UNAUTHORIZED,
-        )
-
     if not job_id.isascii() or not job_id.isdigit():
         return _render_error_page(
             request,
             runtime=runtime,
-            signed_in=True,
+            signed_in=not anonymous,
             error_title="Job not found",
             error_message="Invalid job identifier.",
             show_auth_links=False,
@@ -605,7 +597,7 @@ def job_page(
         return _render_error_page(
             request,
             runtime=runtime,
-            signed_in=True,
+            signed_in=not anonymous,
             error_title="Job not found",
             error_message="Job not found.",
             show_auth_links=False,
@@ -616,17 +608,19 @@ def job_page(
     try:
         pool = get_pool(runtime)
         detail = fetch_job_detail(pool, parsed_id)
-        with pool.connection() as conn:
-            feedback_state = get_user_feedback_states(
-                conn,
-                user_id=user.user_id,
-                posting_ids=[parsed_id],
-            ).get(parsed_id)
+        feedback_state: PostingFeedbackState | None = None
+        if user is not None:
+            with pool.connection() as conn:
+                feedback_state = get_user_feedback_states(
+                    conn,
+                    user_id=user.user_id,
+                    posting_ids=[parsed_id],
+                ).get(parsed_id)
     except ApiError as exc:
         return _render_error_page(
             request,
             runtime=runtime,
-            signed_in=True,
+            signed_in=not anonymous,
             error_title="Job not found" if exc.status_code == 404 else "Request error",
             error_message=exc.message,
             show_auth_links=False,
@@ -637,7 +631,7 @@ def job_page(
         return _render_error_page(
             request,
             runtime=runtime,
-            signed_in=True,
+            signed_in=not anonymous,
             error_title="Service unavailable",
             error_message="Database is temporarily unavailable. Please try again shortly.",
             show_auth_links=False,
@@ -649,7 +643,7 @@ def job_page(
         request,
         "job.html",
         context={
-            **_base_context(runtime, signed_in=True),
+            **_base_context(runtime, signed_in=not anonymous),
             "job": to_job_page_view(detail, feedback_state=feedback_state),
         },
         headers=_rate_limit_headers(response),
