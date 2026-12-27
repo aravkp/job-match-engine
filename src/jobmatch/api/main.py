@@ -136,7 +136,7 @@ def create_app(
                 runtime.owns_pool = False
 
     application = FastAPI(
-        title="Job Match Engine API",
+        title="Job Sieve API",
         version="0.1.0",
         lifespan=lifespan,
     )

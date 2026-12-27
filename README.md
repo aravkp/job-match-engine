@@ -1,4 +1,4 @@
-# Job matching engine
+# Job Sieve
 
 Describe the job you want and get recent openings from company career pages, ranked by how well they fit, with the reasons shown.
 

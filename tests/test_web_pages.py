@@ -289,6 +289,10 @@ def test_static_assets_and_signup_page_without_db() -> None:
     css_resp = client.get("/static/style.css")
     assert css_resp.status_code == 200
     assert "system-ui" in css_resp.text
+    for asset in ("source-serif-4-latin.woff2", "sieve.svg"):
+        assert f'url("/static/{asset}")' in css_resp.text
+        assert client.get(f"/static/{asset}").status_code == 200
+    assert "http" not in css_resp.text  # nothing loads from another host
 
     htmx_resp = client.get("/static/htmx-2.0.4.min.js")
     assert htmx_resp.status_code == 200
@@ -298,6 +302,7 @@ def test_static_assets_and_signup_page_without_db() -> None:
     assert signup_resp.status_code == 200
     assert SIGNUP_PRIVACY_TEXT in signup_resp.text
     assert "I am 18 or older" in signup_resp.text
+    assert "Job Sieve" in signup_resp.text
     assert "cannot be recovered" in signup_resp.text
     assert "github.com" not in signup_resp.text
     assert "/static/htmx-2.0.4.min.js" in signup_resp.text

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <meta name="htmx-config" content='{"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"422|403|429|5..","swap":true},{"code":"[45]..","swap":false,"error":true}]}'>
-  <title>{% block title %}Job Match Engine{% endblock %}</title>
+  <title>{% block title %}Job Sieve{% endblock %}</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/htmx-2.0.4.min.js" defer></script>
@@ -23,7 +23,7 @@
 
   <header class="site-header">
     <div class="container header-inner">
-      <a class="brand" href="/">Job Match Engine</a>
+      <a class="brand" href="/">Job Sieve</a>
       {% set path = request.url.path %}
       <nav class="primary-nav" aria-label="Primary">
         <a href="/"{% if path == "/" %} aria-current="page"{% endif %}>Search</a>
