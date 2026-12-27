@@ -25,6 +25,8 @@ Limits of this approach: self-declaration is weak, and preferences such as skill
 | Searches without an account | **Never** | Memory only, during the request |
 | Chat | Redacted messages, preferences | Same, or cleared by the user |
 
+Encrypted daily backups keep a copy for about 30 days and are then deleted automatically, so deleted data leaves the backups within that time. Backups are used only to recover from a failure. They are encrypted with a key that is not on the server. Restoring one brings back accounts deleted since it was taken, so prefer the newest backup (docs/RESTORE.md).
+
 There is no email or name, so a lost key cannot be recovered. Say that on the sign-up page.
 
 Searching and reading jobs need no account. Those requests are rate limited by a salted hash of the network address (IPv6 cut to its /64), held in memory only. The salt is random per process and never written down.

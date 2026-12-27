@@ -176,6 +176,64 @@ def test_backup_and_restore_stubbed_s3_and_tamper_checks(tmp_path: Path) -> None
     assert "Restored backup" in restore_res.stdout
 
 
+def test_nightly_backup_encrypts_with_a_public_key_and_restore_opens_it(tmp_path: Path) -> None:
+    """Fake docker and curl, real openssl: the server side holds only the certificate."""
+    openssl = shutil.which("openssl")
+    assert openssl is not None
+    fake_bin, store = tmp_path / "bin", tmp_path / "store"
+    fake_bin.mkdir()
+    store.mkdir()
+    payload = "SYNTHETIC_PGDUMP_PAYLOAD"
+    (fake_bin / "docker").write_text(
+        f'#!/usr/bin/env bash\nprintf "{payload}\\n"\nexit "${{FAKE_DUMP_EXIT:-0}}"\n', encoding="utf-8"
+    )
+    (fake_bin / "curl").write_text(
+        f'#!/usr/bin/env bash\nset -euo pipefail\nurl="${{!#}}"\n'
+        f'printf "%s\\n" "$*" >> "{tmp_path}/curl.log"\n'
+        'src=""; while [ $# -gt 0 ]; do [ "$1" = -T ] && src="$2"; shift; done\n'
+        f'if [ -n "$src" ]; then cp "$src" "{store}/${{url##*/}}"; exit 0; fi\n'
+        'case "$url" in */security-credentials/) echo role;;\n'
+        '  */role) echo \'{"AccessKeyId":"AKSYNTH","SecretAccessKey":"SKSYNTH","Token":"TKSYNTH"}\';;\n'
+        "  *) echo t;; esac\n",
+        encoding="utf-8",
+    )
+    (fake_bin / "pg_restore").write_text(f'#!/usr/bin/env bash\ngrep -q "{payload}" "${{!#}}"\n', encoding="utf-8")
+    for tool in fake_bin.iterdir():
+        tool.chmod(0o755)
+    key, cert = tmp_path / "key.pem", tmp_path / "cert.pem"
+    path = {"PATH": f"{fake_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}"}
+    unlock = {**path, "BACKUP_ENCRYPTION_KEY": "correct-horse-battery-staple"}
+    make_key = [openssl, "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-aes256"]
+    unlock_arg = "env:BACKUP_ENCRYPTION_KEY"
+    assert _run_cmd([*make_key, "-pass", unlock_arg, "-out", str(key)], env=unlock).returncode == 0
+    make_cert = [openssl, "req", "-x509", "-new", "-key", str(key), "-passin", unlock_arg, "-subj", "/CN=t"]
+    assert _run_cmd([*make_cert, "-out", str(cert)], env=unlock).returncode == 0
+
+    script = str(PROJECT_ROOT / "scripts" / "nightly_backup.sh")
+    server = {**path, "BACKUP_BUCKET": "synthetic", "BACKUP_REGION": "xx-test-1", "BACKUP_CERT_FILE": str(cert)}
+    too_small = _run_cmd([script], env=server)
+    assert too_small.returncode != 0 and "not uploading" in too_small.stderr
+    server["BACKUP_MIN_BYTES"] = "10"
+    assert _run_cmd([script], env={**server, "FAKE_DUMP_EXIT": "1"}).returncode != 0
+    assert list(store.iterdir()) == []  # neither a tiny nor a failed dump is uploaded
+
+    done = _run_cmd([script], env=server)
+    assert done.returncode == 0, done.stderr
+    calls = (tmp_path / "curl.log").read_text(encoding="utf-8")
+    assert "SKSYNTH" not in calls and "TKSYNTH" not in calls
+    assert calls.count("If-None-Match: *") == 2
+    (backup,) = store.glob("*.dump.cms")
+    assert payload.encode() not in backup.read_bytes()
+
+    target = {**unlock, "TARGET_DATABASE_URL": "postgresql://unused", "BACKUP_STORAGE_URI": str(store)}
+    no_key = _run_cmd([str(RESTORE_SCRIPT)], env=target)
+    assert no_key.returncode != 0 and "BACKUP_PRIVATE_KEY_FILE" in no_key.stderr
+    target["BACKUP_PRIVATE_KEY_FILE"] = str(key)
+    assert _run_cmd([str(RESTORE_SCRIPT)], env={**target, "BACKUP_ENCRYPTION_KEY": "wrong"}).returncode != 0
+    restored = _run_cmd([str(RESTORE_SCRIPT)], env=target)
+    assert restored.returncode == 0, restored.stderr
+
+
 def test_backup_and_restore_round_trip_between_databases(db_base_url: str, tmp_path: Path) -> None:
     pg_dump_bin = _find_pg_tool("pg_dump")
     pg_restore_bin = _find_pg_tool("pg_restore")

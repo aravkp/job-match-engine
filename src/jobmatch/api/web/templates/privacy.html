@@ -34,7 +34,8 @@
 
 <section class="panel" aria-labelledby="rights-heading">
   <h2 id="rights-heading">Export and delete</h2>
-  <p>On <a href="/profile">your profile page</a> you can download everything stored for your account as JSON, or delete the account and all its data at once. Through the API: <code>GET /v1/me/export</code> and <code>DELETE /v1/me</code>. Deletion cannot be undone.</p>
+  <p>On <a href="/profile">your profile page</a> you can download everything stored for your account as JSON, or delete the account and all its data from the live site at once. Through the API: <code>GET /v1/me/export</code> and <code>DELETE /v1/me</code>. Deletion cannot be undone.</p>
+  <p>Encrypted daily backups keep a copy for about 30 days and are then deleted automatically, so deleted data leaves the backups within that time. Backups are used only to recover from a failure.</p>
 </section>
 
 <section class="panel" aria-labelledby="redaction-heading">

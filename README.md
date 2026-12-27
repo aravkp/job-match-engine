@@ -108,7 +108,7 @@ Deployment is described in [docs/DEPLOY.md](docs/DEPLOY.md), and the MCP server,
 - Search quality is unmeasured, as above.
 - It covers the companies on the list, not the whole market.
 - Location, seniority and salary are read by rules, which miss unusual wording. "India only" therefore hides a few jobs that are in India.
-- There is one small server, and no automatic backups yet.
+- There is one small server. The database is backed up daily, encrypted, and nothing takes over if the server fails.
 
 ## Cost
 

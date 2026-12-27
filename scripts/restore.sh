@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Download, verify, decrypt, and pg_restore an encrypted backup created by scripts/backup.sh.
+# Download, verify, decrypt, and pg_restore an encrypted backup: *.dump.enc from scripts/backup.sh, or
+# *.dump.cms from scripts/nightly_backup.sh.
 # Usage:
 #   scripts/restore.sh [BACKUP_OBJECT_URI]
 # Required env:
 #   TARGET_DATABASE_URL (or DATABASE_URL)  Destination Postgres connection URL
-#   BACKUP_ENCRYPTION_KEY (or BACKUP_PASSPHRASE_FILE)
+#   BACKUP_ENCRYPTION_KEY (or BACKUP_PASSPHRASE_FILE); for *.dump.cms it unlocks the private key
+#   BACKUP_PRIVATE_KEY_FILE  Password-protected private key, only for *.dump.cms
 # Optional env:
 #   BACKUP_OBJECT_URI   Explicit backup object URI/path (if not passed as $1)
-#   BACKUP_STORAGE_URI  Folder or s3:// prefix; used to pick the latest *.dump.enc when no object is given
+#   BACKUP_STORAGE_URI  Folder or s3:// prefix; used to pick the latest backup when no object is given
 #   RESTORE_CLEAN       Set to 1 to pass --clean --if-exists to pg_restore
 #   ALLOW_MISSING_SHA256 Set to 1 to allow restoring when the .sha256 sidecar is absent
 #   PGBIN               Directory containing pg_restore (fallback: Postgres.app on macOS)
@@ -72,14 +74,14 @@ if [[ -z "$SOURCE_URI" ]]; then
   PREFIX="${BACKUP_STORAGE_URI%/}"
   if [[ "$PREFIX" == s3://* ]]; then
     command -v aws >/dev/null 2>&1 || die "aws CLI is required for s3:// BACKUP_STORAGE_URI"
-    LATEST_KEY="$(aws s3 ls "${PREFIX}/" | awk '$4 ~ /\.dump\.enc$/ {print $4}' | sort | tail -n 1)"
-    [[ -n "$LATEST_KEY" ]] || die "No .dump.enc backup found under ${PREFIX}/"
+    LATEST_KEY="$(aws s3 ls "${PREFIX}/" | awk '$4 ~ /\.dump\.(enc|cms)$/ {print $4}' | sort | tail -n 1)"
+    [[ -n "$LATEST_KEY" ]] || die "No .dump.enc or .dump.cms backup found under ${PREFIX}/"
     SOURCE_URI="${PREFIX}/${LATEST_KEY}"
   else
     LOCAL_DIR="${PREFIX#file://}"
     [[ -d "$LOCAL_DIR" ]] || die "Backup directory does not exist: $LOCAL_DIR"
-    LATEST_PATH="$(find "$LOCAL_DIR" -maxdepth 1 -type f -name '*.dump.enc' | LC_ALL=C sort | tail -n 1)"
-    [[ -n "$LATEST_PATH" ]] || die "No .dump.enc backup found in $LOCAL_DIR"
+    LATEST_PATH="$(find "$LOCAL_DIR" -maxdepth 1 -type f \( -name '*.dump.enc' -o -name '*.dump.cms' \) | LC_ALL=C sort | tail -n 1)"
+    [[ -n "$LATEST_PATH" ]] || die "No .dump.enc or .dump.cms backup found in $LOCAL_DIR"
     SOURCE_URI="$LATEST_PATH"
   fi
 fi
@@ -118,10 +120,19 @@ else
   die "Missing .sha256 sidecar for ${SOURCE_URI} (set ALLOW_MISSING_SHA256=1 to bypass integrity check)"
 fi
 
-openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 \
-  -in "$LOCAL_ENC" \
-  -out "$LOCAL_DUMP" \
-  "${PASS_ARG[@]}"
+if [[ "$SOURCE_URI" == *.dump.cms ]]; then
+  [[ -r "${BACKUP_PRIVATE_KEY_FILE:-}" ]] || die "BACKUP_PRIVATE_KEY_FILE must name a readable key for a .dump.cms backup"
+  openssl cms -decrypt -binary -inform DER \
+    -in "$LOCAL_ENC" \
+    -out "$LOCAL_DUMP" \
+    -inkey "$BACKUP_PRIVATE_KEY_FILE" \
+    -passin "${PASS_ARG[1]}"
+else
+  openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 \
+    -in "$LOCAL_ENC" \
+    -out "$LOCAL_DUMP" \
+    "${PASS_ARG[@]}"
+fi
 
 RESTORE_ARGS=(--no-owner --no-privileges --exit-on-error)
 if [[ "${RESTORE_CLEAN:-0}" == "1" ]]; then

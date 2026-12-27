@@ -81,6 +81,17 @@ sudo -u ubuntu git fetch -q origin && sudo -u ubuntu git show origin/main:script
 
 It builds `origin/main`, waits for `/readyz`, then deletes older rollback images and the build cache, keeping the version that was live before as `rollback-<commit>`. If the new version is not ready in 90 seconds, it puts the old one back.
 
+## Daily backups
+
+`jobmatch-backup.timer` runs `scripts/nightly_backup.sh` at 02:30 UTC. It encrypts a dump with a public certificate and adds it to a private S3 bucket under `nightly/`, where a lifecycle rule deletes it after 30 days. The instance role may only add new objects there: not read, replace or delete. The private key is kept off the server.
+
+To set it up on a new server, as root: put the public certificate in `/root/.jobmatch-backup-cert.pem`, put `BACKUP_BUCKET`, `BACKUP_REGION` and `BACKUP_CERT_FILE` in `/root/.jobmatch-backup.env`, then run `scripts/install_backup_timer.sh`.
+
+- Run one now: `systemctl start jobmatch-backup.service`
+- See the last result: `journalctl -u jobmatch-backup.service -n 20`
+
+A failed run is retried up to three times, 15 minutes apart. Nothing sends an alert yet, so look at the bucket now and then.
+
 ## If you can spend a little
 
 1. **About $5 of Gemini credit, first.** It moves the project to the paid data terms, which removes the privacy limits above, and raises the request limits. At $0.30 and $2.50 per million input and output tokens, with about 1,200 in and 300 out per posting, $5 covers about 4,500 postings (estimate; confirm current prices). Set a hard budget cap.

@@ -1,15 +1,16 @@
 # Restore drill
 
-An untested backup is not a backup. This drill restores the newest nightly backup into a throwaway database and checks it against the live one. It touches nothing that is running. Do it once before launch (PRD Phase 8), then after any change to `scripts/backup.sh`, the Postgres image or the bucket, and every three months.
+An untested backup is not a backup. This drill restores the newest nightly backup into a throwaway database and checks it against the live one. It touches nothing that is running. Do it once before launch (PRD Phase 8), then after any change to `scripts/nightly_backup.sh`, the Postgres image or the bucket, and every three months.
 
 Plan 30 to 60 minutes. Most of that is waiting.
 
 ## Before you start
 
-- **Where:** on the VM, or on your laptop if the VM is short of memory. The throwaway container needs about as much memory as the dump is large. On the VM, the live Postgres has `PG_SHARED_BUFFERS=3GB` of the 12 GB.
+- **Where:** on your laptop, since the private key must not be on the VM. The throwaway container needs about as much memory as the dump is large.
 - **What you need:**
-  - `BACKUP_ENCRYPTION_KEY`, from your password manager, not from the VM.
-  - The bucket credentials in `/root/.jobmatch-backup.env`.
+  - `BACKUP_ENCRYPTION_KEY`, from your password manager. It unlocks the private key and is never on the VM.
+  - The private key file, as `BACKUP_PRIVATE_KEY_FILE`. A locked copy is in the bucket at `key/backup-key.pem`.
+  - Your own AWS sign-in, to read the bucket. The VM can only add to it.
   - `pg_restore` 17 and the `aws` CLI.
   - Docker for the throwaway Postgres.
   - If the key is not in your password manager, stop here: that is the finding.
@@ -31,8 +32,7 @@ Keep a stopwatch running from step 1 and write down the time at the end of each 
    ```sh
    sudo -i
    cd /home/ubuntu/job-match-engine
-   set -a && . /root/.jobmatch-backup.env && set +a
-   ./scripts/backup.sh
+   systemctl start jobmatch-backup.service && journalctl -u jobmatch-backup.service -n 5
    ```
    Also note the time of the last *nightly* backup in the bucket (`aws s3 ls "$BACKUP_STORAGE_URI/"`). The gap between it and now is how much data a real failure would lose (the recovery point).
 
@@ -44,7 +44,7 @@ Keep a stopwatch running from step 1 and write down the time at the end of each 
    export DRILL_URL="postgresql://postgres:drill@127.0.0.1:55432/jobmatch"
    ```
 
-3. **Restore the newest backup.** `scripts/restore.sh` picks the newest `*.dump.enc` under `BACKUP_STORAGE_URI`, checks its SHA-256 sidecar, decrypts it in a private temporary folder and runs `pg_restore --exit-on-error`:
+3. **Restore the newest backup.** `scripts/restore.sh` picks the newest backup under `BACKUP_STORAGE_URI` (`s3://<bucket>/nightly`, or a folder you downloaded it to), checks its SHA-256 sidecar, decrypts it in a private temporary folder and runs `pg_restore --exit-on-error`:
    ```sh
    time TARGET_DATABASE_URL="$DRILL_URL" ./scripts/restore.sh
    ```
@@ -99,7 +99,7 @@ If anything failed, add it to `docs/WHAT_BROKE.md` (symptom, cause, fix, how it 
 | Failure | Likely cause |
 |---|---|
 | `SHA-256 mismatch` | A partial upload, or the wrong sidecar |
-| `bad decrypt` | Wrong `BACKUP_ENCRYPTION_KEY` |
+| `bad decrypt` | Wrong `BACKUP_ENCRYPTION_KEY`, or a private key that does not match the certificate on the VM |
 | `pg_restore: error: unsupported version` | `pg_dump` on the VM is newer than the drill's `pg_restore`; use client 17 on both |
 | `extension "vector" is not available` | The drill image is not `pgvector/pgvector` |
 | Counts differ | The nightly ingest ran during the drill; take a fresh backup and compare again |
