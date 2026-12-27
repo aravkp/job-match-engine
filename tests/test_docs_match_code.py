@@ -1,4 +1,4 @@
-"""The docs describe the code that exists: make commands, the module list, and the release queue's shape."""
+"""The docs describe the code that exists: make commands and the module list."""
 
 from __future__ import annotations
 
@@ -79,15 +79,3 @@ def test_architecture_eval_and_bench_files_exist() -> None:
         assert documented[top], f"no {top}/ files listed"
         missing = sorted(name for name in documented[top] if not (ROOT / top / name).is_file())
         assert not missing, f"docs/ARCHITECTURE.md lists {top}/ files that do not exist: {missing}"
-
-
-def test_release_queue_is_one_ordered_list_with_risk_and_rollback_for_each_step() -> None:
-    text = (ROOT / "autopilot" / "RELEASE-QUEUE.md").read_text(encoding="utf-8")
-    steps = re.split(r"^### ", text, flags=re.MULTILINE)[1:]
-    assert len(steps) >= 10
-    numbers = [int(re.match(r"(\d+)\.", step).group(1)) for step in steps]  # type: ignore[union-attr]
-    assert numbers == list(range(1, len(steps) + 1)), "steps must be numbered 1..N once, in order"
-    for number, step in zip(numbers, steps, strict=True):
-        assert "**Risk:**" in step, f"step {number} has no risk"
-        assert "**Rollback:**" in step, f"step {number} has no rollback"
-    assert "file:///" not in text, "links must be relative to the repo, not to one machine"

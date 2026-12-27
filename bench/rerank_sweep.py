@@ -2,7 +2,7 @@
 
 Runs hybrid search for made-up queries on a seeded throwaway database with the pinned ONNX reranker and records the
 rerank stage and total latency (p50, p95) per depth. The result names the host (OS, chip, cores; never its
-hostname) and the data. The real-host sweep on the deployment VM is the author's (RELEASE-QUEUE.md).
+hostname) and the data. The real-host sweep on the deployment VM is the author's.
 
     uv run python -m bench.rerank_sweep --database-url postgresql://...
 """

@@ -411,7 +411,7 @@ def test_years_and_salary_accept_any_non_negative_whole_number(
         resp = client.post("/profile", data={"years_experience": years, "min_salary_inr": salary})
         assert resp.status_code == 422 and "whole number of 0 or more" in resp.text
 
-    # Verifier finding (T24): 5000 digits made int() raise and returned a raw 500.
+    # Review finding: 5000 digits made int() raise and returned a raw 500.
     huge = client.post("/profile", data={"min_salary_inr": "9" * 5000})
     assert huge.status_code == 422 and "Minimum annual salary is too large." in huge.text
     edge = client.post("/profile", data={"min_salary_inr": str(MAX_SALARY_INR)})

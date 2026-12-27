@@ -4,7 +4,7 @@ The exact baseline orders by distance + 0.0, which no HNSW index can serve (see 
 scans every row. The approximate side forces the HNSW index (enable_seqscan and enable_sort off in its own
 transaction): on a small table the planner would otherwise sort every row and the "HNSW" numbers would be exact
 search measured twice. Every approximate query's plan is checked for the index, and the run fails if any plan
-lacks it. Run against a seeded throwaway database; the real-corpus run is the author's (RELEASE-QUEUE.md).
+lacks it. Run against a seeded throwaway database; the real-corpus run is the author's.
 
     uv run python -m bench.hnsw_recall --database-url postgresql://...
 """

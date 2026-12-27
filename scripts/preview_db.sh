@@ -1,14 +1,14 @@
 #!/bin/bash
 # A throwaway local Postgres for tests and the preview. Never connects to anything else.
-#   db.sh up DIR     start a fresh or existing cluster in DIR, print its DATABASE_URL
-#   db.sh down DIR   stop it
-#   db.sh url DIR    print the DATABASE_URL
+#   preview_db.sh up DIR     start a fresh or existing cluster in DIR, print its DATABASE_URL
+#   preview_db.sh down DIR   stop it
+#   preview_db.sh url DIR    print the DATABASE_URL
 # Postgres.app here is 18 with pgvector 0.8.1. Production is Postgres 17 with pgvector 1.0, so avoid
 # 18-only syntax and set hnsw.iterative_scan explicitly (it is off by default before pgvector 1.0).
 # DIR must be a short path: Unix socket paths are limited to about 100 characters.
 PGBIN=${PGBIN:-/Applications/Postgres.app/Contents/Versions/18/bin}
 cmd=$1; D=$2
-[ -n "$D" ] || { echo "usage: db.sh up|down|url DIR"; exit 1; }
+[ -n "$D" ] || { echo "usage: preview_db.sh up|down|url DIR"; exit 1; }
 url() { echo "postgresql://postgres@/jobmatch?host=$D"; }
 case "$cmd" in
   up)
@@ -25,5 +25,5 @@ case "$cmd" in
     url ;;
   down) "$PGBIN/pg_ctl" -D "$D/db" -m fast stop >/dev/null 2>&1; true ;;
   url) url ;;
-  *) echo "usage: db.sh up|down|url DIR"; exit 1 ;;
+  *) echo "usage: preview_db.sh up|down|url DIR"; exit 1 ;;
 esac

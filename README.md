@@ -49,7 +49,7 @@ Measured on a laptop with 10,000 made-up postings, so this shows how the design 
 
 The worst query matters: on random clustered vectors, the approximate index can miss most of the right answers for some searches.
 
-On the live site, a search takes a few seconds. Nearly all of that is the ranking model running on a small two-core server. [Measurements on that server](autopilot/evidence/rerank_sweep-2026-12-23.md) set how many jobs it ranks.
+On the live site, a search takes a few seconds. Nearly all of that is the ranking model running on a small two-core server. [Measurements on that server](docs/measurements/rerank_sweep-2026-12-23.md) set how many jobs it ranks.
 
 ## How it works
 

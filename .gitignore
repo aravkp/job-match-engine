@@ -21,6 +21,6 @@ reference/
 # macOS
 .DS_Store
 
-# Autopilot run state, logs and screenshots (see AUTOPILOT.md)
-.autopilot/
+# Local preview state, logs and screenshots
+.preview/
 .playwright-mcp/

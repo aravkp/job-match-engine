@@ -1,7 +1,7 @@
 .git/
 .github/
 .venv/
-.autopilot/
+.preview/
 .playwright-mcp/
 .pytest_cache/
 .mypy_cache/
@@ -27,6 +27,5 @@ bench/explain/*
 reference/
 tests/
 docs/
-autopilot/
 *.md
 !README.md

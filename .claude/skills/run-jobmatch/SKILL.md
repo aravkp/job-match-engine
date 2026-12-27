@@ -4,12 +4,12 @@ description: Run the job matching service locally on made-up data, sign in, and 
 ---
 # Running the app and looking at it
 
-    autopilot/web.sh start     # http://localhost:8010, its own Postgres in .autopilot/webdb, made-up postings
-    autopilot/web.sh stop      # always, when you are done
-    autopilot/web.sh reset     # throw the preview database away (accounts, profiles, feedback)
+    scripts/preview.sh start     # http://localhost:8010, its own Postgres in .preview/webdb, made-up postings
+    scripts/preview.sh stop      # always, when you are done
+    scripts/preview.sh reset     # throw the preview database away (accounts, profiles, feedback)
 
 What it sets up: migrations, then `jobmatch dev seed --if-empty` (made-up postings from T11 onwards), then uvicorn.
-There is no hot reload: run `start` again after each change. Logs are in `.autopilot/web.log`.
+There is no hot reload: run `start` again after each change. Logs are in `.preview/web.log`.
 There is no Gemini key, so chat shows its "assistant is resting" fallback. That is the expected look.
 `ADMIN_API_KEY` is `dev-admin-local` in the preview only; use it for `/admin/*` and `/metrics`.
 
